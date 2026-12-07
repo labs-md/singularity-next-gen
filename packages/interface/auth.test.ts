@@ -11,11 +11,15 @@ test("HTTP limits tokens and peer addresses and contains operation failures", as
     call: async () => { throw new Error("private detail"); },
   };
   const http = serveHttp(api, req => req.headers.has("Authorization") ?
-    { actor: { kind: "person", id: "reader" }, principal: null } : null, 0, { address: 4, token: 1 });
+{ actor: { kind: "person", id: "reader" }, principal: null } : null, 0, { address: 5, token: 1 });
   const call = (token: string) => fetch(new URL("read", http.url), {
     method: "POST", headers: { Authorization: token, "X-Forwarded-For": token }, body: "{}",
   });
   try {
+    const health = new URL("health", http.url);
+    const ready = await fetch(health);
+    expect(ready.status).toBe(204);
+    expect(await ready.text()).toBe("");
     const error = await call("first");
     expect(error.status).toBe(500);
     expect(await error.json()).toEqual({ error: "Internal error." });
@@ -26,6 +30,7 @@ test("HTTP limits tokens and peer addresses and contains operation failures", as
     expect((await fetch(http.url)).status).toBe(401);
     const address = await call("third");
     expect(address.status).toBe(429);
+    expect((await fetch(health)).status).toBe(429);
     expect(await address.json()).toHaveProperty("error");
   } finally {
     await http.stop(true);
