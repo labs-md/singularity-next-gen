@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { run, runPopulation } from "./runner";
 import { regress, regressionText } from "./regress";
 import { reportText } from "./report";
+import type { Scenario } from "./scenario";
 import type { World } from "./world";
 import { replay, whatif } from "./fork";
 import { compare, type Configure } from "./compare";
@@ -18,7 +19,6 @@ async function config(file: string | undefined): Promise<Configure> {
   if (typeof configure !== "function") throw new Error("Configuration must export a world transformation");
   return configure;
 }
-import type { Scenario } from "./scenario";
 
 async function main() {
   const { values, positionals } = parseArgs({ args: Bun.argv.slice(2), allowPositionals: true,
@@ -28,7 +28,7 @@ async function main() {
       all: { type: "boolean" }, out: { type: "string" } } });
   const [mode, file] = positionals;
   const allowed: Record<string, string[]> = {
-    run: ["scenario", "all", "seed"], regress: ["seeds"], population: ["days", "seed", "space"],
+    run: ["scenario", "all", "seed", "space"], regress: ["seeds"], population: ["days", "seed", "space"],
     replay: [], whatif: ["days", "seed", "at", "change"], compare: ["a", "b", "seeds", "days"],
   };
   if (!Object.hasOwn(allowed, mode)) throw new Error("Expected a simulator mode");
@@ -72,7 +72,7 @@ async function main() {
   }
   if (mode === "whatif") {
     if (!values.at) throw new Error("Expected --at");
-    const report = await whatif(file, world, values.at, await config(values.change), Number(values.days), seed ?? 1);
+    const report = await whatif(file, world, values.at, await config(values.change), Number(values.days ?? 7), seed ?? 1);
     await writeReport(out, report, ["Verified prefix through event " + report.head, "Baseline", reportText(report.baseline),
       "Changed", reportText(report.changed), "Changed minus baseline",
       ...report.differences.map(d => d.name + "  " + (d.difference ?? "n/a"))].join("\n") + "\n");
@@ -99,11 +99,12 @@ async function main() {
     await writeRun(out, result);
     return result.report.passed ? 0 : 1;
   }
+  if (values.space && values.all) throw new Error("Use --space with one scenario");
   const selected = scenarios.filter(s => values.all || s.name === values.scenario);
   if (!selected.length) throw new Error("No matching scenario");
   let passed = true;
   for (const [i, scenario] of selected.entries()) {
-    const result = await run(world, scenario, seed);
+    const result = await run(world, scenario, seed, { saveTo: values.space });
     const dir = values.all ? join(out, String(i + 1)) : out;
     await writeRun(dir, result);
     passed &&= result.report.passed;

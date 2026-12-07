@@ -1,6 +1,6 @@
 import { operations, type Caller } from "@singularity/interface";
 import { openKernel } from "@singularity/kernel";
-import { mkdtempSync, rmSync } from "node:fs";
+import { lstatSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clock } from "./clock";
@@ -19,8 +19,8 @@ import { measure } from "./measure";
 import { coverage } from "./coverage";
 import { copySpace, snapshotSpace } from "./snapshot";
 
-export async function run(world: World, scenario: Scenario, seed = scenario.seed) {
-  return execute(world, scenario, seed);
+export async function run(world: World, scenario: Scenario, seed = scenario.seed, options: { saveTo?: string } = {}) {
+  return execute(world, scenario, seed, undefined, options);
 }
 
 interface PopulationOptions {
@@ -48,9 +48,12 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
   if (!people.some(a => a.name === owner)) people.push(actor(owner));
   const observer: Caller = { actor: { id: owner, kind: "person" }, principal: null };
   const contexts = new Map<string, Context>();
-  const dir = mkdtempSync(join(tmpdir(), "sim-"));
+  if (options.saveTo && lstatSync(options.saveTo, { throwIfNoEntry: false })) {
+    throw new Error("Space output already exists");
+  }
+  const dir = prefix || options.saveTo ? mkdtempSync(join(tmpdir(), "sim-")) : undefined;
   try {
-    const file = join(dir, "space.db");
+    const file = dir ? join(dir, "space.db") : ":memory:";
     if (prefix) copySpace(prefix.file, file);
     const namespace = prefix ? "fork-" + prefix.head + "-" : "";
     // A fork keeps the identity stored in its copy; the generator only names a new space.
@@ -169,5 +172,5 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
       if (options.saveTo) snapshotSpace(file, options.saveTo, world.userspace);
       return { lines: log.lines, jsonl, report };
     } finally { kernel.space.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
 }
