@@ -13,6 +13,7 @@ export type AdministrationCommand = {
   | { type: "identity.register"; input: { id: string; kind: IdentityKind } }
   | { type: "identity.deactivate"; input: { id: string } }
   | { type: "identity.assign"; input: { id: string; roles: string[] } }
+  | { type: "identity.revokekey"; input: { id: string; device: string } }
   | { type: "identity.registerkey"; input: { id: string } & ApprovalKey }
   | { type: "role.set"; input: { id: string; permits: string[] } }
   | { type: "delegation.grant"; input: { agent: string; principal: string; cap: string[] } }
@@ -99,7 +100,17 @@ export function administer(space: Space, command: AdministrationCommand) {
       if (person.approvalKeys.some(key => key.device === device)) throw new AdministrationRefusal("Device already registered");
       const bytes = Buffer.from(publicKey, "base64");
       if (bytes.length !== 32 || bytes.toString("base64") !== publicKey) throw new AdministrationRefusal("Expected raw Ed25519 public key");
+      if (view.identities().some(holder => holder !== id && view.identity(holder)!.approvalKeys.some(key => key.publicKey === publicKey))) {
+        throw new AdministrationRefusal("Another identity already holds this public key");
+      }
       return record(identityStream(id), "identity.keyregistered", { device, publicKey });
+    }
+    case "identity.revokekey": {
+      const { id, device } = command.input;
+      if (!active(id, "person").approvalKeys.some(key => key.device === device)) {
+        throw new AdministrationRefusal("Unknown approval device");
+      }
+      return record(identityStream(id), "identity.keyrevoked", { device });
     }
     case "role.set": {
       const { id, permits } = command.input;

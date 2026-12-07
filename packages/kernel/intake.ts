@@ -19,6 +19,7 @@ const intent = { id, goal: id, why: id, check: id, owner: id, whatWouldChange: i
 const administration = {
   "identity.register": { id, kind: { type: "enum", values: ["agent", "person", "code", "connector"] } },
   "identity.deactivate": { id }, "identity.assign": { id, roles: names },
+  "identity.revokekey": { id, device: id },
   "identity.registerkey": { id, device: id, publicKey: id }, "role.set": { id, permits: names },
   "delegation.grant": { agent: id, principal: id, cap: names }, "delegation.revoke": { agent: id, principal: id },
   "intent.set": intent, "intent.change": intent, "intent.retire": { id },
@@ -99,10 +100,9 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
         (actor.kind !== "person" || !records.isOwner(authority))) {
       return refuse("outside_role", "Only an owner, acting in person, can change who owns the space.");
     }
-    // An approval key lets its holder approve as that person, so only the person can register one, in person.
-    if (type === "identity.registerkey" && isObject(command.input) &&
+    if ((type === "identity.registerkey" || type === "identity.revokekey") && isObject(command.input) &&
         (actor.kind !== "person" || command.input.id !== actor.id)) {
-      return refuse("outside_role", "A person can only register approval keys for themselves.");
+      return refuse("outside_role", "A person can only manage approval keys for themselves.");
     }
     const intent = command.intent && records.intent(command.intent.id);
     if (!admin && !intent?.active) return refuse("intent_inactive", "The command needs an active intent.");
@@ -148,9 +148,6 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       return { status: "accepted", events: [...result.events, receipt] };
     }
     if (admin) {
-      if (type === "identity.registerkey" && (actor.kind !== "person" || actor.id !== (command.input as { id: string }).id)) {
-        return refuse("approval_invalid", "A person must register their own approval key.");
-      }
       try { return { status: "accepted", events: [administer(space, command as AdministrationCommand)] }; }
       catch (error) {
         if (error instanceof AdministrationRefusal) return refuse("refused_by_module", error.message);

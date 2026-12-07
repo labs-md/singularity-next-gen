@@ -34,6 +34,7 @@ const fields = {
   "identity.registered": { kind: { type: "enum", values: ["person", "agent", "code", "connector"] } },
   "identity.deactivated": {},
   "identity.assigned": { roles: strings },
+  "identity.keyrevoked": { device: string },
   "identity.keyregistered": { device: string, publicKey: string },
   "role.set": { permits: strings },
   "delegation.granted": { agent: string, principal: string, cap: strings },
@@ -73,6 +74,10 @@ export function kernelRecords(space: Space, range: Range = {}) {
         if (event.type === "identity.deactivated") result.active = false;
         if (event.type === "identity.assigned") result.roles = (event.data as { roles: string[] }).roles;
         if (event.type === "identity.keyregistered") result.approvalKeys.push(event.data as ApprovalKey);
+        if (event.type === "identity.keyrevoked") {
+          const { device } = event.data as { device: string };
+          result.approvalKeys = result.approvalKeys.filter(key => key.device !== device);
+        }
         result.version = event.streamVersion;
       }
     }
@@ -118,5 +123,5 @@ export function kernelRecords(space: Space, range: Range = {}) {
     const holder = identity(person);
     return holder?.kind === "person" && holder.active && holder.roles.some(id => role(id)?.permits.includes("*"));
   }
-  return { identity, role, delegation, delegationPermits, intent, personPermits, isOwner, owners, grantsAll };
+  return { identities, identity, role, delegation, delegationPermits, intent, personPermits, isOwner, owners, grantsAll };
 }

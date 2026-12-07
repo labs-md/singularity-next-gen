@@ -376,3 +376,23 @@ test("approval binds to the stored id of a space, even when names match", async 
     expect(await kernel.intake(request)).toMatchObject({ status: "refused", code: "approval_invalid" });
   } finally { other.space.close(); }
 });
+
+test("only a person can revoke their own device and approvals use current keys", async () => {
+  const key = await registerDevice();
+  const keyPermits = [...permits, "identity.revokekey", "identity.registerkey"];
+  setup({ type: "role.set", input: { id: "writer", permits: keyPermits } });
+  setup({ type: "identity.register", input: { id: "q", kind: "person" } });
+  setup({ type: "identity.assign", input: { id: "q", roles: ["writer"] } });
+  setup({ type: "delegation.grant", input: { agent: "a", principal: "p", cap: keyPermits } });
+  expect(kernel.intake(held)).toEqual({ status: "held" });
+  const proof = await approval(key);
+  const revoke = { type: "identity.revokekey", input: { id: "p", device: "device" } };
+  refused(revoke, "outside_role");
+  refused({ ...revoke, actor: { ...person, id: "q" }, principal: null }, "outside_role");
+  const registered = kernel.space.read({ stream: "identity:p" }).at(-1)!.data as { publicKey: string };
+  refused({ type: "identity.registerkey", actor: { ...person, id: "q" }, principal: null,
+    input: { id: "q", device: "another", publicKey: registered.publicKey } }, "refused_by_module");
+  expect(kernel.intake({ ...command, ...revoke, actor: person })).toMatchObject({ status: "accepted" });
+  expect(await kernel.intake(proof)).toMatchObject({ status: "refused", code: "approval_invalid" });
+  expect(kernel.space.streamVersion("fact:a")).toBe(0);
+});

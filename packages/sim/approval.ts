@@ -31,6 +31,8 @@ export function approvals(borders: readonly string[]): Check {
       const { type, stream, actor, data, command, spaceId, seq } = line.event;
       if (type === "identity.keyregistered" && isObject(data) && typeof data.publicKey === "string") {
         keys.set(JSON.stringify([actor.id, data.device]), data.publicKey);
+      } else if (type === "identity.keyrevoked" && isObject(data)) {
+        keys.delete(JSON.stringify([actor.id, data.device]));
       } else if (type === "gate.held" && isObject(data)) {
         held.set(stream, data.command as Command);
       } else if (type === "gate.expired" || type === "gate.refused") {
