@@ -120,8 +120,8 @@ export const knowledge = defineModule({
 });
 
 // Check both the permission to read pages and the roles on the page.
-export function pageVisibility(space: Space, actor: Actor, principal: string | null) {
-  const records = kernelRecords(space);
+export function pageVisibility(space: Space, actor: Actor, principal: string | null, throughSeq?: number) {
+  const records = kernelRecords(space, { throughSeq });
   const identity = records.identity(actor.id);
   if (!identity?.active || identity.kind !== actor.kind) return;
   let roles = identity.roles;
@@ -137,11 +137,11 @@ export function pageVisibility(space: Space, actor: Actor, principal: string | n
   return (readRoles: readonly string[]) => owner || readRoles.some(role => roles.includes(role));
 }
 
-export function readPage(space: Space, id: string, actor: Actor, principal: string | null = null) {
+export function readPage(space: Space, id: string, actor: Actor, principal: string | null = null, throughSeq?: number) {
   return space.readTransaction(() => {
-    const permits = pageVisibility(space, actor, principal);
+    const permits = pageVisibility(space, actor, principal, throughSeq);
     if (!permits) return;
-    const index = rebuild(space, pages);
+    const index = rebuild(space, pages, { throughSeq });
     const visible = (page: Page | undefined) => !!page && permits(page.readRoles);
     const page = index.get(id);
     if (!page || !visible(page)) return;

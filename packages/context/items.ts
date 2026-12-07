@@ -1,11 +1,24 @@
 import type { Claim, SourceItem } from "@labs-md/unvrs";
-import type { ProjectionEvent, Space } from "@singularity/kernel";
+import type { Actor, ContextContribution, KernelModule, ProjectionEvent, Space } from "@singularity/kernel";
 
 export class ContextItems {
   private seq = 0;
-  readonly mentions = new Map<string, { item: string; id: string; recipient: string; principals: string[] }>();
+  private readonly contributions = new Map<string, ContextContribution>();
+  private readonly contributed = new Map<string, { event: ProjectionEvent; contribution: ContextContribution }>();
   private readonly items = new Map<string, SourceItem>();
   private readonly readRoles = new Map<string, readonly string[]>();
+
+  constructor(modules: readonly KernelModule[]) {
+    for (const module of modules) {
+      for (const [type, contribution] of Object.entries(module.context ?? {})) this.contributions.set(type, contribution);
+    }
+  }
+
+  canRead(space: Space, id: string, actor: Actor, principal: string | null) {
+    if (space.head() !== this.seq) this.refresh(space);
+    const entry = this.contributed.get(id);
+    return entry?.contribution.canRead(space, entry.event, actor, principal);
+  }
 
   pageRoles(space: Space, id: string) {
     if (space.head() !== this.seq) this.refresh(space);
@@ -28,13 +41,13 @@ export class ContextItems {
     const { stream, type } = event;
     const base = { id: stream, source: stream, version: String(event.streamVersion), author: event.actor.id,
       status: "accepted" as const };
+    const contribution = this.contributions.get(type);
+    if (contribution) {
+      this.contributed.set(stream, { contribution, event });
+      this.items.set(stream, { ...base, ...contribution.describe(event) });
+      return;
+    }
     switch (type) {
-      case "comment.mentioned": {
-        const mention = event.data as { item: string; id: string; recipient: string; principals: string[] };
-        this.mentions.set(stream, mention);
-        this.items.set(stream, { ...base, source: mention.item, title: "Comment mention", body: mention.id, role: "discussion.read" });
-        break;
-      }
       case "intent.set":
       case "intent.changed": {
         const { goal, why } = event.data as { goal: string; why: string };

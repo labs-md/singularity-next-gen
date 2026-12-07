@@ -12,9 +12,10 @@ export class SpaceContext implements ContextSource {
   readonly resolvers: ReadonlyMap<string, Resolver>;
   private readonly deliveries = new Set<() => Promise<void>>();
   private readonly stops = new Set<() => void>();
-  private readonly index = new ContextItems();
+  private readonly index: ContextItems;
 
   constructor(readonly kernel: Kernel, private readonly options: Options = {}) {
+    this.index = new ContextItems(kernel.modules);
     this.space = kernel.space.name;
     this.resolvers = options.resolvers ?? new Map();
   }
@@ -37,15 +38,8 @@ export class SpaceContext implements ContextSource {
     if (!identity) return false;
     const actor = { id: who.id, kind: identity.kind };
     const principal = who.principal ?? null;
-    if (item.id.startsWith("mention:")) {
-      const mention = this.index.mentions.get(item.id);
-      if (mention?.recipient !== who.id || !mention.principals.includes(principal ?? who.id)) return false;
-      const query = this.kernel.modules.find(module => module.name === "discussion")?.queries?.get("discussion.read");
-      return this.kernel.space.readTransaction(() => {
-        const thread = query?.run(this.kernel.space, { item: mention.item }, actor, principal) as { comments: { id: string }[] } | null;
-        return !!thread?.comments.some(comment => comment.id === mention.id);
-      });
-    }
+    const contributed = this.kernel.space.readTransaction(() => this.index.canRead(this.kernel.space, item.id, actor, principal));
+    if (contributed !== undefined) return contributed;
     if (item.id.startsWith("page:")) {
       const roles = this.index.pageRoles(this.kernel.space, item.id);
       return !!roles && !!pageVisibility(this.kernel.space, actor, principal)?.(roles);

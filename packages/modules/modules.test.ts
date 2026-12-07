@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -131,28 +131,66 @@ test("comment text has a size limit on add and edit", async () => {
   await refuse("comment.edit", note);
 });
 
+test("the discussion wrapper passes approval to its command route", async () => {
+  await accept("task.create", { id: "test", definitionOfDone: "Reviewed" });
+  const route = discussion.routes.get("comment.add")!;
+  const { itemRoute } = await import("./discussion");
+  const inner = { ...route, run: mock(route.run) };
+  const command = { id: "approval", actor: owner, principal: null, intent: { id: "goal" }, type: "comment.add",
+    expects: {}, input: { item: "task:test", id: "one", body: "Review" } };
+  itemRoute(inner, discussion.canRead).run(kernel.space, command, true);
+  expect(inner.run).toHaveBeenCalledWith(kernel.space, command, true);
+});
+
+test("offline mention cards require discussion access then and now", async () => {
+  const reader = { id: "reader", kind: "person" } as const;
+  const unread = () => discussion.queries.get("discussion.mentions")!.run(kernel.space, {}, reader, null);
+  await accept("identity.register", reader);
+  const permits = ["work.tasks", "mention.read"];
+  await accept("role.set", { id: "staff", permits });
+  await accept("identity.assign", { id: reader.id, roles: ["staff"] });
+  await accept("task.create", { id: "test", definitionOfDone: "Reviewed" });
+  const note = { item: "task:test", id: "one", body: "Review", mentions: [reader.id] };
+  await accept("comment.add", note);
+  await accept("role.set", { id: "staff", permits: [...permits, "discussion.read"] });
+  expect(unread()).toEqual([]);
+  await accept("comment.add", { ...note, id: "two" });
+  await accept("comment.edit", { ...note, id: "two" });
+  const cards = unread() as { item: string; id: string; notice: string }[];
+  expect(cards).toMatchObject([{ item: note.item, id: "two" }]);
+  await accept("role.set", { id: "staff", permits });
+  expect(unread()).toEqual([]);
+  await accept("role.set", { id: "staff", permits: [...permits, "discussion.read"] });
+  await accept("mention.read", cards[0], { actor: reader });
+  expect(unread()).toEqual([]);
+});
+
 test("mention push checks the recipient and current parent access at delivery", async () => {
   const { createDriver, SpaceContext } = await import("../context");
-  const context = new SpaceContext(kernel);
+  const modules = kernel.modules.map(module => module === discussion ? { ...module, name: "threads" } : module);
+  const context = new SpaceContext({ ...kernel, modules });
   const driver = createDriver(context);
   const seen: string[] = [];
   const watch = (id: string, principal?: string) => driver.push({ who: { id, principal }, types: ["comment.mentioned"] },
     card => { seen.push(id + "/" + card.item.body); });
   await accept("identity.register", { id: "reader", kind: "person" });
-  await accept("role.set", { id: "staff", permits: ["page.read"] });
+  await accept("role.set", { id: "staff", permits: ["page.read", "discussion.read"] });
   await accept("identity.assign", { id: "reader", roles: ["staff"] });
-  await accept("delegation.grant", { agent: agent.id, principal: owner.id, cap: ["page.read"] });
+  await accept("delegation.grant", { agent: agent.id, principal: owner.id, cap: ["page.read", "discussion.read"] });
   await accept("page.create", { id: "guide", title: "Guide", body: "", readRoles: [] });
   watch("reader");
   watch(agent.id, owner.id);
   watch(owner.id);
   const note = { id: "first", item: "page:guide", body: "Review", mentions: [agent.id, agent.id, "reader", "unknown"] };
-  await accept("comment.add", note);
-  expect(kernel.space.read().filter(e => e.type === "comment.mentioned").map(e => e.data)).toMatchObject([{ recipient: agent.id }]);
+  const result = await send("comment.add", note);
+  const expected = [agent.id, "reader", "unknown"].map(recipient => ({ id: note.id, item: note.item, recipient }));
+  expect(result.status === "accepted" && result.events.filter(e => e.type === "comment.mentioned").map(e => e.data)).toEqual(expected);
+  expect(kernel.space.read().filter(e => e.type === "comment.mentioned").map(e => e.data)).toEqual(expected);
   await accept("page.setpermissions", { id: "guide", readRoles: ["staff"] });
   await context.flush();
   expect(seen).toEqual(["worker/first"]);
   expect(await driver.recall({ id: "reader" }, "mention")).toEqual([]);
+  await accept("comment.edit", { ...note, mentions: [agent.id] });
   await accept("comment.edit", { ...note, mentions: ["reader", agent.id] });
   await accept("delegation.revoke", { agent: agent.id, principal: owner.id });
   await context.flush();

@@ -58,7 +58,13 @@ export interface ProjectionQuery {
   run(space: Space, input: Record<string, unknown>, actor: Actor, principal: string | null): unknown;
 }
 
+export interface ContextContribution {
+  describe(event: ProjectionEvent): { source: string; title: string; body: string; role: string };
+  canRead(space: Space, event: ProjectionEvent, actor: Actor, principal: string | null): boolean;
+}
+
 export interface KernelModule {
+  context?: Readonly<Record<string, ContextContribution>>;
   projections?: Readonly<Record<string, Projection<unknown>>>;
   queries?: ReadonlyMap<string, ProjectionQuery>;
   name: string;

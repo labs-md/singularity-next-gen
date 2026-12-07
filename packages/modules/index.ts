@@ -4,15 +4,15 @@ import { readPage } from "./knowledge";
 
 export { createDiscussion, matchesAttachment, type ItemReader } from "./discussion";
 export const discussion = createDiscussion(new Map<string, ItemReader>([
-  ["page", (space, id, actor, principal) => !!readPage(space, id, actor, principal)],
-  ["task", (space, id, actor, principal) => {
-    const records = kernelRecords(space);
+  ["page", (space, id, actor, principal, throughSeq) => !!readPage(space, id, actor, principal, throughSeq)],
+  ["task", (space, id, actor, principal, throughSeq) => {
+    const records = kernelRecords(space, { throughSeq });
     const identity = records.identity(actor.id);
     if (!identity?.active || identity.kind !== actor.kind) return false;
     const permitted = actor.kind === "person"
       ? (principal === null || principal === actor.id) && records.personPermits(actor.id, "work.tasks")
       : principal !== null && records.delegationPermits(actor.id, principal, "work.tasks");
-    return permitted && space.readLatest({ stream: "task:" + id }).some(event => event.type === "task.created");
+    return permitted && space.readLatest({ throughSeq, stream: "task:" + id }).some(event => event.type === "task.created");
   }],
 ]));
 
