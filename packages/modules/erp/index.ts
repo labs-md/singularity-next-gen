@@ -65,10 +65,11 @@ interface Books {
   ledger: Ledger;
   movements: Map<string, Movement>;
 }
-// Money leaving the business crosses a border. A transfer between two of the business's own cash
-// accounts does not.
+// Any movement out of a cash account crosses a border, including a move into another cash account:
+// an account's kind is chosen by whoever opens it, so "our own account" cannot be trusted without a
+// person's approval.
 function paysOut({ ledger }: Books, { input }: { input: Movement }) {
-  return ledger.accounts.get(input.credit)?.kind === "cash" && ledger.accounts.get(input.debit)?.kind !== "cash";
+  return ledger.accounts.get(input.credit)?.kind === "cash";
 }
 
 function checkPosting({ ledger, movements }: Books, input: Movement) {

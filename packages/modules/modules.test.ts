@@ -318,11 +318,11 @@ test("impossible payouts are refused before the gate writes a hold", async () =>
   await refuse("purchase.record", { ...payout, proof: { pointer: "receipt", sha256: "" } });
 });
 
-test("moving money between the business's own cash accounts is not a payout", async () => {
+test("money out of any cash account waits for approval, even into another cash account", async () => {
   await account("cash", "cash");
   await account("reserve", "cash");
   await account("income", "general");
   await accept("movement.post", { id: "in", debit: "cash", credit: "income", amount: 5 });
-  const transfer = await send("movement.post", { id: "move", debit: "reserve", credit: "cash", amount: 3 });
-  expect(transfer.status).toBe("accepted");
+  // An account's kind is chosen by whoever opens it, so a "cash" account can be a supplier's account.
+  expect((await send("movement.post", { id: "move", debit: "reserve", credit: "cash", amount: 3 })).status).toBe("held");
 });

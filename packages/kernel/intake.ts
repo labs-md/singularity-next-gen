@@ -203,9 +203,13 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     const gate = space.read({ stream: gateStream(id) });
     const last = gate.at(-1);
     if (last?.type === "gate.approved") {
-      return { status: "accepted", events: space.read().filter(e => e.command === id && !e.stream.startsWith("gate:")) };
+      return { status: "accepted", events: space.eventsOfCommand(id).filter(e => !e.stream.startsWith("gate:")) };
     }
     if (last && last.type !== "gate.held") return refuse("gate_closed", "The held command was closed: " + last.type);
+    const held = last && (last.data as { command: Command }).command;
+    if (held?.expiresAt && Date.parse(held.expiresAt) <= now().getTime()) {
+      return refuse("gate_closed", "The approval deadline has passed.");
+    }
     return { status: "held" };
   }
 
@@ -218,18 +222,29 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
         if (error instanceof TypeError) return refuse("invalid_input", error.message);
         throw error;
       }
-      // Command ids belong to their caller: one caller can never use up another caller's ids.
-      const key = JSON.stringify([command.actor?.kind, command.actor?.id, command.id]);
-      const saved = space.commandReceipt(key);
+      // Command ids are unique per space. Clients must use unpredictable ids (random UUIDs), so no
+      // caller can claim an id another caller will use.
+      const saved = space.commandReceipt(command.id);
       if (saved) {
         if (saved.content !== content) return refuse("invalid_input", "Command id already used.");
         const result: CommandResult = JSON.parse(saved.result);
         return result.status === "held" ? heldOutcome(command.id) : result;
       }
+      // A command recorded before receipts existed: never run it twice.
+      if (space.hasRecordedCommand(command.id)) {
+        const gate = space.read({ stream: gateStream(command.id) });
+        if (gate[0]?.type === "gate.held" &&
+            canonicalJson((gate[0].data as { command: Command }).command) === canonicalJson(command)) {
+          return heldOutcome(command.id);
+        }
+        return refuse("invalid_input", "Command id already used.");
+      }
+      const before = space.head();
       const result = handle(command, verified);
-      // Only a decision that changed the space is final. A refusal is not stored, so a retry is
-      // decided again against the facts at that moment, and unknown callers write nothing.
-      if (result.status !== "refused") space.saveCommandReceipt(key, content, JSON.stringify(result));
+      // Only a decision that changed the space is final, including a refusal that closed a held
+      // command. A refusal that changed nothing is not stored: a retry is decided again against the
+      // facts at that moment, and unknown callers write nothing.
+      if (result.status !== "refused" || space.head() !== before) space.saveCommandReceipt(command.id, content, JSON.stringify(result));
       return result;
     });
   }

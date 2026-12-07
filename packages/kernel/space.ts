@@ -197,6 +197,14 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
         return db.query<{ content: string; result: string }, [string]>(
           "SELECT content, result FROM command_receipts WHERE id = ?").get(id);
       },
+      /** The sequence number of the last event, or 0 for an empty log. */
+      head() { return db.query<{ head: number }, []>("SELECT head FROM space").get()!.head; },
+      // Uses the events_command index: the same expression as the index.
+      eventsOfCommand(id: string): Event[] {
+        return db.query<{ envelope: string }, [string]>(
+          "SELECT envelope FROM events WHERE json_extract(envelope, '$.command') = ? ORDER BY seq").all(id)
+          .map(row => JSON.parse(row.envelope));
+      },
       hasRecordedCommand(id: string) {
         return !!db.query("SELECT 1 FROM events WHERE json_extract(envelope, '$.command') = ? LIMIT 1").get(id);
       },
