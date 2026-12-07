@@ -1,3 +1,4 @@
+import { isObject } from "@singularity/kernel";
 import { expect, test } from "bun:test";
 import { eventIntent, logVerifies, run, signedRelease, type Context, type Line } from "@singularity/sim";
 import { bookingRules, borders, money, scoreboard } from "./reference";
@@ -27,6 +28,10 @@ test("each checker detects a broken trace", async () => {
   expect(bookingRules.inspect([booking])).toContain("Missing deposit for request-a");
   expect(eventIntent.inspect([{ ...booking, event: { ...booking.event, intent: null } }])).toHaveLength(1);
   expect(borders.inspect([booking])).toContain("Missing hold for booking.confirmed");
+  // Cash leaving the business without a hold must be caught, even when nothing else is wrong.
+  const cashOut: Line = { ...booking, event: { ...booking.event, type: "movement.posted", command: "pay-out",
+    data: { id: "pay-out", debit: "supplies", credit: "cash", amount: 100 } } };
+  expect(borders.inspect([cashOut])).toContain("Missing hold for cash payment");
   const missingApproval = lines.filter(l => l.kind !== "event" || l.event.type !== "gate.approved");
   expect(borders.inspect(missingApproval).length).toBeGreaterThan(0);
   expect(signedRelease.inspect(missingApproval).length).toBeGreaterThan(0);
@@ -36,6 +41,14 @@ test("each checker detects a broken trace", async () => {
   }
   expect(money.inspect(replaceObservation("erp.ledger", { accounts: { cash: { balance: 1 } }, receivables: 0 })))
     .toEqual(["Ledger totals differ"]);
+  // A ledger that balances but holds cash the bank never sent is caught.
+  const ledger = lines.findLast(l => l.kind === "result" && l.operation === "erp.ledger")!;
+  if (ledger.kind !== "result" || !isObject(ledger.output) || !isObject(ledger.output.value)) throw new Error("Expected a ledger");
+  const value = ledger.output.value as { accounts: Record<string, { balance: number; kind: string }>; receivables: number };
+  const inflated = { ...value, accounts: { ...value.accounts,
+    cash: { ...value.accounts.cash!, balance: value.accounts.cash!.balance + 500 },
+    sales: { ...value.accounts.sales!, balance: value.accounts.sales!.balance - 500 } } };
+  expect(money.inspect(replaceObservation("erp.ledger", inflated))).toEqual(["Cash does not match what the bank sent"]);
   expect(logVerifies.inspect(replaceObservation("kernel.verifyLog", { ok: false }))).toHaveLength(1);
   expect(scoreboard.inspect(replaceObservation("rental.requests", {}))).toContain("Unexpected or missing inquiry request-a");
 });

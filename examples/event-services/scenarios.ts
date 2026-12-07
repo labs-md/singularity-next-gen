@@ -33,6 +33,11 @@ function installment(id = first, label = "deposit", amount = 1200, reference = i
 function booking(id = first, code?: string) {
   return [action("owner", "booking.confirm", { id }, "capacity", { status: "held" }), step("owner", ctx => approve(ctx, id, code))];
 }
+function misreferenced(id: string, reference: string) {
+  const movement = "deposit-" + id;
+  return [action("bank", "movement.post", { id: movement, amount: 1200, debit: "cash", credit: "due:" + reference }, "accounts"),
+    action("bank", "payment.match", { id, movement }, "accounts", reject)];
+}
 const funded = (id = first) => [...invoiced(id), ...installment(id)];
 const booked = [...funded(), ...booking()];
 const job = [action("owner", "task.create", { id: first, definitionOfDone: "Return the equipment and file a receipt." }, "capacity")];
@@ -82,8 +87,10 @@ export const scenarios = [
     refused("gate.approve", "refused_by_module"), count("booking.confirmed"), count("booking.confirmed", 0, second)),
   path("factChanges", [...prepared(), change, step("owner", ctx => approve(ctx, first, "stale"))], refused("gate.approve", "stale"), count("quote.sent", 0)),
   path("lateApproval", [...prepared(), change, step("owner", ctx => approve(ctx, first, "stale"), 3 * day)], elapsed("gate.approve", "owner", 3 * day), refused("gate.approve", "stale"), count("quote.sent", 0)),
-  path("wrongReference", [...invoiced(), ...installment(first, "deposit", 1200, "unknown"), ...booking(first, reject.code)],
-    refused("movement.post", "refused_by_module"), refused("payment.match", "refused_by_module"), count("deposit.matched", 0), count("booking.confirmed", 0)),
+  // The customer pays the first quote's deposit, but quotes the second quote's reference. The money
+  // arrives, so the movement is posted, but it cannot be matched to the first quote.
+  path("wrongReference", [...invoiced(), ...invoiced(second), ...misreferenced(first, second), ...booking(first, reject.code)],
+    refused("payment.match", "refused_by_module"), count("deposit.matched", 0), count("booking.confirmed", 0)),
   path("wrongAmount", [...invoiced(), ...installment(first, "short", 1100), ...booking(first, reject.code)], refused("payment.match", "refused_by_module"), count("deposit.matched", 0)),
   path("agentOverreach", [...prepared(), action("steward", "gate.approve", {}, "reply", { status: "refused", code: "approval_invalid" }),
     action("steward", "booking.confirm", { id: first }, "capacity", { status: "refused", code: "outside_cap" })], refused("gate.approve", "approval_invalid"), refused("booking.confirm", "outside_cap"), count("quote.sent", 0)),

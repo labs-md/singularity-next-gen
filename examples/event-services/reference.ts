@@ -151,6 +151,25 @@ export const money: Check = {
       net += account.balance;
       if (account.kind === "receivable") outstanding += account.balance;
     }
-    return net === 0 && outstanding === ledger.receivables ? [] : ["Ledger totals differ"];
+    if (net !== 0 || outstanding !== ledger.receivables) return ["Ledger totals differ"];
+    // Reconcile cash with the outside world: what the bank actually sent in, minus the cash the
+    // business paid out. The ledger agreeing with itself is not enough.
+    let sentIn = 0;
+    let paidOut = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i]!;
+      if (l.kind === "action" && l.caller.actor.id === "bank" && l.operation === "movement.post" &&
+          isObject(l.input) && isObject(l.input.input) && l.input.input.debit === "cash") {
+        const reply = lines.slice(i + 1).find(r => r.kind === "result" && r.operation === l.operation && r.caller.actor.id === "bank");
+        if (reply?.kind === "result" && isObject(reply.output) && reply.output.status === "accepted") {
+          sentIn += Number(l.input.input.amount);
+        }
+      }
+      if (l.kind === "event" && l.event.type === "movement.posted" && isObject(l.event.data) && l.event.data.credit === "cash") {
+        paidOut += Number(l.event.data.amount);
+      }
+    }
+    const cash = isObject(ledger.accounts.cash) ? Number(ledger.accounts.cash.balance) : 0;
+    return cash === sentIn - paidOut ? [] : ["Cash does not match what the bank sent"];
   },
 };
