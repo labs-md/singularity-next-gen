@@ -1,3 +1,18 @@
+import type { run } from "../packages/sim/runner";
+
+type Result = Awaited<ReturnType<typeof run>>;
+
+export function faultEvidence({ report, lines }: Result) {
+  return report.passed ? lines.filter(line => line.kind === "fault") : [];
+}
+
+export function monthFailures(milestones: Readonly<Record<string, string>>, { report, lines }: Result) {
+  const prefix = report.world + " seed " + report.seed + " ";
+  const events = new Set(lines.flatMap(l => l.kind === "event" && !l.historical ? [l.event.type] : []));
+  return [...report.checks.flatMap(c => c.findings.map(f => prefix + c.name + ": " + f)),
+    ...Object.entries(milestones).filter(([, type]) => !events.has(type)).map(([name]) => prefix + "missing " + name)];
+}
+
 export type Part = { name: string; status: "PASS" | "FAIL" | "SKIP"; evidence: string; ms: number };
 
 export async function measurePart(name: string, run: () => Promise<string>, skip?: string): Promise<Part> {

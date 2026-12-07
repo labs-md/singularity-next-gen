@@ -1,70 +1,65 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as rental from "../examples/event-services/world";
-import * as studio from "../examples/personal-training/world";
-import { run, runPopulation } from "../packages/sim/runner";
-import { faultNames, type FaultName } from "../packages/sim/world";
+import type { FaultName } from "../packages/sim/world";
 import type { compare } from "../packages/sim/compare";
 import type { whatif } from "../packages/sim/fork";
-import { measurePart, summarize, type Part } from "./acceptance-report";
+import { faultEvidence, monthFailures, measurePart, summarize, type Part } from "./acceptance-report";
 
+await Promise.all(["json", "txt"].map(ext => rm("acceptance/report." + ext, { force: true })));
+const [rental, studio, { run, runPopulation }, { faultNames }] = await Promise.all([
+  import("../examples/event-services/world"), import("../examples/personal-training/world"),
+  import("../packages/sim/runner"), import("../packages/sim/world"),
+]);
 const worlds = [rental, studio];
 const scratch = await mkdtemp(join(tmpdir(), "acceptance-"));
 const parts: Part[] = [];
-async function command(args: string[]) {
+async function command(args: string[], label = args.join(" "), reportFile?: string) {
   const child = Bun.spawn(args, { stdout: "ignore", stderr: "inherit" });
   const code = await child.exited;
-  if (code !== 0) throw new Error(args.slice(0, 3).join(" ") + " exited with " + code);
+  if (code !== 0) {
+    const detail = reportFile ? await Bun.file(reportFile).text().catch(() => "") : "";
+    throw new Error(label + " exited with " + code + (detail ? "\n" + detail.trim() : ""));
+  }
 }
 
 async function sim(args: string[]) {
-  await command(["bun", "packages/sim/cli.ts", ...args, "--out", scratch]);
+  const reportFile = join(scratch, "report.txt");
+  await rm(reportFile, { force: true });
+  const label = args.includes("--scenario") ? "scenario " + args[args.indexOf("--scenario") + 1] : "sim " + args[0];
+  await command(["bun", "packages/sim/cli.ts", ...args, "--out", scratch], label, reportFile);
   return Bun.file(join(scratch, "report.json")).json();
 }
 
 async function months() {
   const failures: string[] = [];
   for (const world of worlds) {
+    const milestones = world.default.milestones;
+    if (!milestones || !Object.keys(milestones).length) throw new Error(world.default.name + " declares no milestones");
     for (let seed = 1; seed <= 100; seed++) {
-      const { report } = await runPopulation(world.default, 30, seed);
-      if (!report.passed) failures.push(world.default.name + " seed " + seed + " " +
-        report.checks.filter(c => c.findings.length).map(c => c.name + ": " + c.findings.join(", ")).join(", "));
+      const result = await runPopulation(world.default, 30, seed);
+      failures.push(...monthFailures(milestones, result));
     }
   }
   if (failures.length) throw new Error(failures.join("; "));
-  return "Both worlds passed 30 days for each seed from 1 to 100.";
+  return "Both worlds reached every milestone and passed all checks over 30 days for each seed from 1 to 100.";
 }
 
-// A hit counts only in the directed scenario for that fault, with all its expectations passing.
-const points: Partial<Record<FaultName, string[]>> = {
-  doubleBooking: ["slot.conflict"], staffDeclines: ["assignment.declined", "coach.declined"],
-  factChanges: ["approval.stale-refused", "client.changed-time"], wrongReference: ["payment.wrong-reference", "payment.unmatched"],
-  lateApproval: ["approval.stale-refused"], lateMessage: ["payment.unfunded-booking"],
-};
-
 async function faults() {
-  const evidence: string[] = [], missing: string[] = [];
-  for (const fault of faultNames) {
-    let covered = false, found = false;
-    for (const world of worlds) {
-      const name = world === studio && fault === "lateMessage" ? "latePayment" : fault;
-      const scenario = world.scenarios.find(s => s.name === name);
-      if (!scenario) continue;
-      found = true;
-      const { report } = await run(world.default, scenario);
-      if (!report.passed) throw new Error(world.default.name + "/" + fault + " failed");
-      const hit = report.coverage.find(p => p.hit && (p.name === fault || points[fault]?.includes(p.name)));
-      if (hit) {
-        evidence.push(fault + "=" + world.default.name + "/" + name + "/" + hit.name);
-        covered = true;
-        break;
+  const evidence = new Map<FaultName, string>();
+  for (const world of worlds) {
+    for (const scenario of world.scenarios) {
+      const result = await run(world.default, scenario);
+      const label = world.default.name + "/" + scenario.name;
+      if (!result.report.passed) throw new Error(label + ": " + result.report.checks.flatMap(c => c.findings).join(", "));
+      for (const line of faultEvidence(result)) {
+        if (!evidence.has(line.name)) evidence.set(line.name, label + "/" + line.actor + "/" + line.task);
       }
     }
-    if (!covered) missing.push(fault + (found ? " (no matching cover point hit)" : " (no scenario)"));
   }
-  if (missing.length) throw new Error("Missing: " + missing.join(", ") + ". Hits: " + evidence.join(", "));
-  return evidence.join(", ");
+  const missing = faultNames.filter(name => !evidence.has(name));
+  if (missing.length) throw new Error("Missing fault firings: " + missing.join(", "));
+  return faultNames.map(name => name + "=" + evidence.get(name)).join(", ");
 }
 
 async function copies() {
@@ -93,8 +88,7 @@ try {
   parts.push(await measurePart("Replay, what-if and compare", copies));
   parts.push(await measurePart("Shadow to live", async () => {
     for (const name of ["shadow-to-live", "shadow-premature-switch"]) {
-      await command(["bun", "packages/sim/cli.ts", "run", "--world", rental.default.name,
-        "--scenario", name, "--out", scratch]);
+      await sim(["run", "--world", rental.default.name, "--scenario", name]);
     }
     return "Live work succeeded and premature activation was refused.";
   }));

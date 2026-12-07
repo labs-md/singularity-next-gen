@@ -12,6 +12,8 @@ export default world({
   borders: [{ operation: "movement.post", when: input => isObject(input) && input.credit === "cash" }],
   observations: ["studio.sessions", "studio.credits", "erp.ledger"].map(operation => ({ operation, input: {} })),
   faults: { lateMessage: 0.15, wrongReference: 0.1, staffDeclines: 0.12, factChanges: 0.25, doubleBooking: 0.25 },
+  milestones: { payment: "movement.posted", package: "package.matched", booking: "session.booked",
+    confirmation: "session.confirmed", completion: "session.closed", charge: "session.charged" },
   invariants: [scoreboard, promises, cash], measurements: studioMeasurements,
   coverage: {
     "desk.budget-exhausted": l => l.kind === "result" && l.caller.actor.id === "desk-worker" && isObject(l.output) && l.output.code === "budget_exhausted",
