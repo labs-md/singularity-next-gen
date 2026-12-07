@@ -11,7 +11,7 @@ test("HTTP limits tokens and peer addresses and contains operation failures", as
     call: async () => { throw new Error("private detail"); },
   };
   const http = serveHttp(api, req => req.headers.has("Authorization") ?
-{ actor: { kind: "person", id: "reader" }, principal: null } : null, 0, { address: 5, token: 1 });
+    { actor: { kind: "person", id: "reader" }, principal: null } : null, 0, { address: 5, token: 1 });
   const call = (token: string) => fetch(new URL("read", http.url), {
     method: "POST", headers: { Authorization: token, "X-Forwarded-For": token }, body: "{}",
   });
