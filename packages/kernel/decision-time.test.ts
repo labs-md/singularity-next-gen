@@ -76,8 +76,9 @@ test("decide receives the time its events carry, even while the clock moves", as
   const opened = kernel.space.read().filter(e => e.type === "door.opened");
   expect(opened).toHaveLength(2);
   // Both events of the decision carry exactly the time the release decision saw.
-  expect(opened.map(e => e.at)).toEqual([seen.at(-1), seen.at(-1)]);
-  expect(opened.map(e => e.data)).toEqual([seen.at(-1), seen.at(-1)]);
+  const released = seen.at(-1)!;
+  expect(opened.map(e => e.at)).toEqual([released, released]);
+  expect(opened.map(e => e.data)).toEqual([released, released]);
   expect(kernel.space.verifyLog()).toEqual({ ok: true });
 });
 
