@@ -103,7 +103,8 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
           fault: name => {
             // An actor naming an unknown fault would otherwise never see it fire.
             if (!isFaultName(name)) throw new Error("Unknown fault " + name);
-            return days !== undefined && faults.draw() < (world.faults?.[name] ?? 0);
+            if (days === undefined) return scenario.faults?.includes(name) ?? false;
+            return faults.draw() < (world.faults?.[name] ?? 0);
           },
           caller, now: time.now, random: random(seed, "actor", a.name),
           key: caller.actor.kind === "person" ? personKey(seed, a.name, prefix ? "simulated-" + namespace + seed : undefined) : undefined,

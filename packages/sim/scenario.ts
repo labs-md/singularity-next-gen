@@ -1,5 +1,6 @@
 import { isObject } from "@singularity/kernel";
 import type { Behavior } from "./actor";
+import type { FaultName } from "./world";
 import type { Check } from "./invariants";
 
 export interface Step { actor: string; after?: number; run: Behavior }
@@ -7,6 +8,7 @@ export interface Scenario {
   name: string;
   world: string;
   seed: number;
+  faults?: readonly FaultName[];
   steps: readonly Step[];
   expect?: readonly Check[];
 }
