@@ -8,7 +8,7 @@ const destination = process.env.SNG_INSTALL;
 if (!destination) throw new Error("Set SNG_INSTALL to the deployment directory.");
 const root = resolve(destination);
 const build = await Bun.build({
-  entrypoints: [join(import.meta.dir, "../server/main.ts")],
+  entrypoints: [join(import.meta.dir, "../packages/server/main.ts")],
   target: "bun",
 });
 if (!build.success) throw new AggregateError(build.logs, "Service build failed.");

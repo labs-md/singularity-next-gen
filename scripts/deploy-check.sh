@@ -33,7 +33,7 @@ start() {
   echo "Service did not start" >&2
   return 1
 }
-bun packages/deploy/alchemy.run.ts
+(cd deploy && bun install --frozen-lockfile && bun run typecheck && bun alchemy.run.ts)
 bun "$service" init "$scratch/data"
 start
 bun "$service" bootstrap "$scratch/data" owner

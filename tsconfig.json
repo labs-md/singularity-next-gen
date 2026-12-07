@@ -13,5 +13,5 @@
   "include": [
     "**/*.ts", "**/*.tsx", "**/*.mts", "**/*.cts"
   ],
-  "exclude": ["vendor", "**/node_modules"]
+  "exclude": ["deploy", "vendor", "**/node_modules"]
 }

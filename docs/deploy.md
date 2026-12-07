@@ -7,7 +7,7 @@ umask 077
 bun install --frozen-lockfile
 export SNG_INSTALL="$PWD/install"
 export SPACE_DIR="$PWD/data/team"
-bun packages/deploy/alchemy.run.ts
+(cd deploy && bun install --frozen-lockfile && bun alchemy.run.ts)
 bun "$SNG_INSTALL/service.js" init "$SPACE_DIR"
 bun "$SNG_INSTALL/service.js" bootstrap "$SPACE_DIR" owner
 ```

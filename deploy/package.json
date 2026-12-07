@@ -1,0 +1,11 @@
+{
+  "name": "@singularity/deploy",
+  "private": true,
+  "type": "module",
+  "scripts": { "typecheck": "bun --bun tsc --noEmit" },
+  "devDependencies": {
+    "@types/bun": "^1.4.5",
+    "alchemy": "0.94.0",
+    "typescript": "^7.0.2"
+  }
+}
