@@ -48,7 +48,7 @@ A summary. The full description is in [docs/architecture.md](docs/architecture.m
 | Interfaces | One interface (MCP, CLI and HTTP) used by every client: the app, messaging channels and any agent. |
 | Direction | Stewards that turn intent into commands for one area each, and the roles that carry permissions. |
 | Kernel | Intents, command intake, the gate, the event log and its catalog, projections, subscriptions. No business words. |
-| Modules | Where business vocabulary lives. Standard modules (CRM, ERP, work and knowledge) ship with every userspace and are replaceable. |
+| Modules | Where business vocabulary lives. Standard modules (CRM, ERP, work, knowledge and discussion) ship with every userspace and are replaceable. |
 | Drivers | Worker harnesses, and connectors to outside services. |
 | Workers | Whoever does a task: agents, people or code. |
 | Userspace | Your intents, rules and modules. This is where a business or a person lives. |

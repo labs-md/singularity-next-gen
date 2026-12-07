@@ -2,6 +2,8 @@
 
 **Actor.** Whoever issues a command: a person, an agent or code.
 
+**Attachment.** A reference from an item to a file stored elsewhere. Its address locates the file. Its SHA-256 digest lets a reader check the contents.
+
 **Boot card.** What the context fabric delivers when a person or an agent starts work: who they are, who they act for, the space, the task and the rules.
 
 **Capacity.** What the kernel knows about who and what can work, and when: people, agents, machines and equipment.
@@ -15,6 +17,8 @@
 **Connector.** A driver that translates between an outside service and events.
 
 **Context fabric.** The part of the system that delivers the right context at the right time to every layer. Its contract is defined by the kernel. Its default driver is UNVRS.
+
+**Discussion.** The standard module for comments, mentions and attachments on an item. A mention directs a comment notification to a person or an agent who can read that item.
 
 **Driver.** An implementation of a kernel contract that can be swapped, such as a worker harness, a connector or the context fabric.
 
