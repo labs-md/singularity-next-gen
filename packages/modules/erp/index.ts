@@ -84,6 +84,11 @@ function checkPosting({ ledger, movements }: Books, input: Movement) {
       !Number.isSafeInteger(ledger.payables + input.amount)) return "Payables exceed integer precision.";
 }
 
+// Proof is a reference to a file kept elsewhere, never the file itself: short, printable, and not inline data.
+function isPointer(value: string) {
+  return value.length <= 2048 && /^[A-Za-z0-9][\x21-\x7e]*$/.test(value) && !/^data:/i.test(value);
+}
+
 export const erp = defineModule({
   name: "erp",
   projections: { ledger, movements, purchases },
@@ -107,7 +112,7 @@ export const erp = defineModule({
       const { proof, ...posting } = input;
       const credit = state.ledger.accounts.get(input.credit);
       if (credit?.kind !== "payable" && credit?.kind !== "cash") return { refusal: "Expected a cash or payable account." };
-      if (!proof.pointer.trim() || !/^[a-f0-9]{64}$/.test(proof.sha256)) return { refusal: "Expected a proof pointer and SHA-256 digest." };
+      if (!isPointer(proof.pointer) || !/^[a-f0-9]{64}$/.test(proof.sha256)) return { refusal: "Expected a proof pointer and SHA-256 digest." };
       const refusal = checkPosting(state, posting);
       if (refusal) return { refusal };
       return { events: [

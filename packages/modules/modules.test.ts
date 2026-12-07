@@ -45,7 +45,7 @@ test("records parties, message values and deal stages at each version", async ()
   const party = { id: "customer", name: "Customer", kind: "person" } as const;
   const conversation = { id: "inquiry", party: party.id };
   const message = { id: conversation.id, text: "See previous message", values: { guests: 12, options: ["morning"] } };
-  const deal = { id: "order", party: party.id, stage: "inquiry" };
+  const deal = { id: "order", party: party.id, stage: "lead" };
   await refuse("conversation.open", conversation);
   await refuse("deal.open", deal);
   await refuse("conversation.record", message);
@@ -69,13 +69,19 @@ test("records parties, message values and deal stages at each version", async ()
     ],
   });
   await refuse("deal.open", { ...deal, stage: "" });
+  await refuse("deal.open", { ...deal, stage: "won" });
   await accept("deal.open", deal);
   const throughSeq = kernel.space.read().at(-1)!.seq;
   await refuse("deal.open", deal);
-  await refuse("deal.stage", { id: deal.id, stage: "" });
-  await accept("deal.stage", { id: deal.id, stage: "won" });
+  // Only the standard pipeline: lead, qualified, proposal, then won or lost. Won and lost are final.
+  for (const stage of ["", "banana", "won", "proposal", "lead"]) await refuse("deal.stage", { id: deal.id, stage });
+  for (const stage of ["qualified", "proposal", "qualified", "proposal", "won"]) await accept("deal.stage", { id: deal.id, stage });
+  for (const stage of ["lost", "lead", "qualified"]) await refuse("deal.stage", { id: deal.id, stage });
   expect(rebuild(kernel.space, crm.projections.deals, { throughSeq }).get(deal.id)).toEqual(deal);
   expect(rebuild(kernel.space, crm.projections.deals).get(deal.id)).toEqual({ ...deal, stage: "won" });
+  await accept("deal.open", { ...deal, id: "second" });
+  await accept("deal.stage", { id: "second", stage: "lost" });
+  await refuse("deal.stage", { id: "second", stage: "qualified" });
 });
 
 async function account(id: string, kind: string) {
@@ -139,8 +145,11 @@ test("rejects invalid accounts, movements and proof without writing partial even
   }
   await refuse("movement.post", { ...invoice, debit: "sales", credit: "first" });
   await refuse("movement.post", { ...invoice, debit: "supplier" });
+  // Proof is a short reference to a file kept elsewhere, never the file's contents.
   for (const proof of [{ pointer: "", sha256: purchase.proof.sha256 }, { pointer: "receipt", sha256: "invalid" },
-    { ...purchase.proof, bytes: "contents" }]) {
+    { ...purchase.proof, bytes: "contents" }, { ...purchase.proof, pointer: "data:image/png;base64,AAAA" },
+    { ...purchase.proof, pointer: "x".repeat(2049) }, { ...purchase.proof, pointer: "two words" },
+    { ...purchase.proof, pointer: "line\nbreak" }]) {
     await refuse("purchase.record", { ...purchase, proof });
   }
   await refuse("purchase.record", { ...purchase, credit: "first" });

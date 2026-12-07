@@ -48,6 +48,13 @@ const deals: Projection<Map<string, Deal>> = {
   },
 };
 
+// The standard pipeline. Won and lost are final. A userspace with a different sales process uses its own module.
+export const dealStages = ["lead", "qualified", "proposal", "won", "lost"] as const;
+export type DealStage = (typeof dealStages)[number];
+const nextStages: Record<DealStage, readonly DealStage[]> = {
+  lead: ["qualified", "lost"], qualified: ["proposal", "lost"], proposal: ["won", "lost", "qualified"], won: [], lost: [],
+};
+
 export const crm = defineModule({
   name: "crm",
   projections: { parties, conversations, deals },
@@ -77,12 +84,15 @@ export const crm = defineModule({
     "deal.open": { schema: deal, decide({ parties, deals }, { input }) {
       if (!parties.has(input.party)) return { refusal: "Unknown party." };
       if (!input.id.trim() || deals.has(input.id)) return { refusal: "Expected a new deal id." };
-      if (!input.stage.trim()) return { refusal: "Expected a deal stage." };
+      if (input.stage !== "lead") return { refusal: "A deal opens as a lead." };
       return record("deal.opened", "deal:" + input.id, input);
     } },
     "deal.stage": { schema: stage, decide({ deals }, { input }) {
-      if (!deals.has(input.id)) return { refusal: "Unknown deal." };
-      if (!input.stage.trim()) return { refusal: "Expected a deal stage." };
+      const current = deals.get(input.id);
+      if (!current) return { refusal: "Unknown deal." };
+      if (!nextStages[current.stage as DealStage]?.includes(input.stage as DealStage)) {
+        return { refusal: "A deal cannot move from " + current.stage + " to " + input.stage + "." };
+      }
       return record("deal.staged", "deal:" + input.id, input);
     } },
   },
