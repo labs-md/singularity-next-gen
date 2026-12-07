@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openKernel, rebuild, type Command } from "@singularity/kernel";
-import { crm, knowledge, readPage, work } from "./index";
+import { crm, erp, knowledge, readPage, work } from "./index";
 
 let dir: string;
 let kernel: ReturnType<typeof openKernel>;
@@ -28,7 +28,7 @@ async function refuse(type: string, input: unknown, changes?: Partial<Command>) 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "modules-"));
   seq = 0;
-  kernel = openKernel(join(dir, "space.db"), [work, knowledge, crm], {
+  kernel = openKernel(join(dir, "space.db"), [work, knowledge, crm, erp], {
     clock: () => new Date(0), idGenerator: () => "event-" + ++seq,
   });
   kernel.bootstrap(owner.id);
@@ -42,7 +42,7 @@ afterEach(() => {
 });
 
 test("records parties, message values and deal stages at each version", async () => {
-  const party = { id: "customer", name: "Customer", kind: "person" };
+  const party = { id: "customer", name: "Customer", kind: "person" } as const;
   const conversation = { id: "inquiry", party: party.id };
   const message = { id: conversation.id, text: "See previous message", values: { guests: 12, options: ["morning"] } };
   const deal = { id: "order", party: party.id, stage: "inquiry" };
@@ -54,7 +54,7 @@ test("records parties, message values and deal stages at each version", async ()
   await refuse("party.create", { ...party, name: " " });
   await accept("party.create", party);
   await refuse("party.create", party);
-  const organization = { ...party, id: "supplier", kind: "organization" };
+  const organization = { ...party, id: "supplier", kind: "organization" } as const;
   await accept("party.create", organization);
   expect([...rebuild(kernel.space, crm.projections.parties).values()]).toEqual([party, organization]);
   await accept("conversation.open", conversation);
@@ -76,6 +76,86 @@ test("records parties, message values and deal stages at each version", async ()
   await accept("deal.stage", { id: deal.id, stage: "won" });
   expect(rebuild(kernel.space, crm.projections.deals, { throughSeq }).get(deal.id)).toEqual(deal);
   expect(rebuild(kernel.space, crm.projections.deals).get(deal.id)).toEqual({ ...deal, stage: "won" });
+});
+
+async function account(id: string, kind: string) {
+  await accept("account.open", { id, name: id, kind });
+}
+const invoice = { id: "invoice", debit: "first", credit: "sales", amount: 120 };
+const purchase = { id: "supplies", debit: "expense", credit: "supplier", amount: 35,
+  proof: { pointer: "documents/receipt", sha256: "a".repeat(64) } };
+
+test("each posting balances and totals track open accounts through partial and full settlement", async () => {
+  await account("first", "receivable");
+  await account("second", "receivable");
+  await account("sales", "general");
+  await account("cash", "cash");
+  await account("expense", "general");
+  await account("supplier", "payable");
+  await accept("movement.post", invoice);
+  await accept("movement.post", { ...invoice, debit: "second", id: "other", amount: 80 });
+  await accept("movement.post", { id: "partial", debit: "cash", credit: "first", amount: 20 });
+  await accept("movement.post", { id: "settle", debit: "cash", credit: "second", amount: 80 });
+  await accept("purchase.record", purchase);
+  await accept("movement.post", { id: "refund", debit: "supplier", credit: "expense", amount: 5 });
+  const postings = kernel.space.read().filter(event => event.type === "movement.posted");
+  expect(postings).toHaveLength(6);
+  const expected = [[120, 0], [200, 0], [180, 0], [100, 0], [100, 35], [100, 30]];
+  for (const [i, event] of postings.entries()) {
+    const before = rebuild(kernel.space, erp.projections.ledger, { throughSeq: event.seq - 1 });
+    const after = rebuild(kernel.space, erp.projections.ledger, { throughSeq: event.seq });
+    const { debit, credit, amount } = event.data as typeof invoice;
+    expect(after.accounts.get(debit)!.balance - before.accounts.get(debit)!.balance).toBe(amount);
+    expect(after.accounts.get(credit)!.balance - before.accounts.get(credit)!.balance).toBe(-amount);
+    const balances = [...after.accounts.values()];
+    expect(balances.reduce((sum, a) => sum + a.balance, 0)).toBe(0);
+    expect(after.receivables).toBe(balances.filter(a => a.kind === "receivable").reduce((sum, a) => sum + a.balance, 0));
+    expect([after.receivables, after.payables]).toEqual(expected[i]!);
+  }
+  expect(rebuild(kernel.space, erp.projections.purchases).get(purchase.id)).toEqual(purchase);
+  await refuse("purchase.record", purchase);
+  await refuse("movement.post", { ...invoice, id: purchase.id });
+  for (const type of ["movement.post", "purchase.record"]) {
+    const payout = { id: "payment", debit: "expense", credit: "cash", amount: 10 };
+    const input = type === "movement.post" ? payout : { ...payout, proof: purchase.proof };
+    expect((await send(type, input)).status).toBe("held");
+    expect(rebuild(kernel.space, erp.projections.movements).has(payout.id)).toBe(false);
+    expect(rebuild(kernel.space, erp.projections.purchases).has(payout.id)).toBe(false);
+  }
+});
+
+test("rejects invalid accounts, movements and proof without writing partial events", async () => {
+  await refuse("account.open", { id: "first", name: " ", kind: "receivable" });
+  await account("first", "receivable");
+  await refuse("account.open", { id: "first", name: "duplicate", kind: "general" });
+  await refuse("movement.post", invoice);
+  await account("sales", "general");
+  await account("supplier", "payable");
+  await account("expense", "general");
+  await refuse("movement.post", { ...invoice, credit: invoice.debit });
+  for (const amount of [0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await refuse("movement.post", { ...invoice, amount });
+    await refuse("purchase.record", { ...purchase, amount });
+  }
+  await refuse("movement.post", { ...invoice, debit: "sales", credit: "first" });
+  await refuse("movement.post", { ...invoice, debit: "supplier" });
+  for (const proof of [{ pointer: "", sha256: purchase.proof.sha256 }, { pointer: "receipt", sha256: "invalid" },
+    { ...purchase.proof, bytes: "contents" }]) {
+    await refuse("purchase.record", { ...purchase, proof });
+  }
+  await refuse("purchase.record", { ...purchase, credit: "first" });
+});
+
+test("keeps open balances exact at the safe integer limit", async () => {
+  await account("first", "receivable");
+  await account("second", "receivable");
+  await account("sales", "general");
+  await account("other", "general");
+  await accept("movement.post", { ...invoice, amount: Number.MAX_SAFE_INTEGER });
+  await refuse("movement.post", { ...invoice, id: "overflow", amount: 1 });
+  await refuse("movement.post", { id: "total-overflow", debit: "second", credit: "other", amount: 1 });
+  await accept("movement.post", { id: "transfer", debit: "second", credit: "first", amount: 2 });
+  expect(rebuild(kernel.space, erp.projections.ledger).receivables).toBe(Number.MAX_SAFE_INTEGER);
 });
 
 const task = { id: "review", definitionOfDone: "Publish review notes" };
