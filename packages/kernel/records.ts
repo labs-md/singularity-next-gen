@@ -105,9 +105,14 @@ export function kernelRecords(space: Space, range: Range = {}) {
     return holder?.kind === "person" && holder.active &&
       holder.roles.some(id => { const permits = role(id)?.permits ?? []; return permits.includes(type) || permits.includes("*"); });
   }
+  function identities() {
+    return space.readLatest(range).filter(e => e.type === "identity.registered").map(e => e.stream.slice("identity:".length));
+  }
+  function grantsAll(roleId: string) { return !!role(roleId)?.permits.includes("*"); }
+  function owners() { return identities().filter(isOwner); }
   function isOwner(person: string) {
     const holder = identity(person);
     return holder?.kind === "person" && holder.active && holder.roles.some(id => role(id)?.permits.includes("*"));
   }
-  return { identity, role, delegation, delegationPermits, intent, personPermits, isOwner };
+  return { identity, role, delegation, delegationPermits, intent, personPermits, isOwner, owners, grantsAll };
 }

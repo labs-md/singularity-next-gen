@@ -190,3 +190,46 @@ test("subscribers receive events at their latest version", () => {
   const event = kernel.space.subscribe("totals", ["fact.added"]).next();
   expect(event).toMatchObject({ type: "fact.added", v: 2, data: 2 });
 });
+
+test("ownership can only be changed by an owner in person, and a space always keeps an owner", () => {
+  const fresh = openKernel(join(dir, "owners.db"), [facts], { clock: () => new Date(0), idGenerator: () => crypto.randomUUID() });
+  try {
+    fresh.bootstrap("o");
+    const run = (as: string, type: string, input: unknown, kind: "person" | "agent" = "person", principal: string | null = null) =>
+      fresh.intake({ id: crypto.randomUUID(), actor: { kind, id: as }, principal, type, input, intent: null, expects: {} });
+    const ok = (result: unknown) => expect(result).toMatchObject({ status: "accepted" });
+    const no = (result: unknown, code: string) => expect(result).toMatchObject({ status: "refused", code });
+    ok(run("o", "identity.register", { id: "m", kind: "person" }));
+    ok(run("o", "role.set", { id: "admin", permits: ["identity.assign", "role.set", "identity.deactivate", "identity.registerkey"] }));
+    ok(run("o", "identity.assign", { id: "m", roles: ["admin"] }));
+
+    // A manager with every administration permission still cannot touch ownership.
+    no(run("m", "identity.assign", { id: "m", roles: ["admin", "owner"] }), "outside_role");
+    no(run("m", "role.set", { id: "owner", permits: [] }), "outside_role");
+    no(run("m", "role.set", { id: "all", permits: ["*"] }), "outside_role");
+    no(run("m", "identity.deactivate", { id: "o" }), "outside_role");
+    no(run("m", "identity.assign", { id: "o", roles: [] }), "outside_role");
+
+    // An approval key can only be registered by its person, in person.
+    const key = "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=";
+    no(run("m", "identity.registerkey", { id: "o", device: "d", publicKey: key }), "outside_role");
+    ok(run("m", "identity.registerkey", { id: "m", device: "d", publicKey: key }));
+
+    // An agent acting for the owner cannot change ownership either.
+    ok(run("o", "identity.register", { id: "bot", kind: "agent" }));
+    ok(run("o", "delegation.grant", { agent: "bot", principal: "o", cap: ["identity.assign", "identity.registerkey"] }));
+    no(run("bot", "identity.assign", { id: "m", roles: ["owner"] }, "agent", "o"), "outside_role");
+    no(run("bot", "identity.registerkey", { id: "o", device: "bot", publicKey: key }, "agent", "o"), "outside_role");
+
+    // The last owner cannot be removed, by anyone, including themselves.
+    no(run("o", "identity.deactivate", { id: "o" }), "refused_by_module");
+    no(run("o", "identity.assign", { id: "o", roles: [] }), "refused_by_module");
+    no(run("o", "role.set", { id: "owner", permits: ["fact.add"] }), "refused_by_module");
+
+    // With a second owner, the first can step down.
+    ok(run("o", "identity.assign", { id: "m", roles: ["admin", "owner"] }));
+    ok(run("o", "identity.deactivate", { id: "o" }));
+    no(run("m", "identity.deactivate", { id: "m" }), "refused_by_module");
+    expect(fresh.space.verifyLog()).toEqual({ ok: true });
+  } finally { fresh.space.close(); }
+});

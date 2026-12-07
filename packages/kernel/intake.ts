@@ -47,6 +47,16 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
   const space = openSpace(path, { ...options, catalog });
   const records = kernelRecords(space);
 
+  // Changes that could create, remove or reshape an owner.
+  function touchesOwnership(type: string, input: Record<string, unknown>) {
+    const id = typeof input.id === "string" ? input.id : "";
+    const list = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+    if (type === "role.set") return list(input.permits).includes("*") || records.grantsAll(id);
+    if (type === "identity.assign") return records.isOwner(id) || list(input.roles).some(records.grantsAll);
+    if (type === "identity.deactivate") return records.isOwner(id);
+    return false;
+  }
+
   function handle(command: Command): CommandResult {
     if (!isObject(command) || !isObject(command.actor) || typeof command.type !== "string") {
       return refuse("invalid_input", "Expected a command with an actor and a type.");
@@ -72,9 +82,14 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
         isObject(command.input) && command.input.principal !== authority) {
       return refuse("not_delegated", "A person can only delegate their own authority.");
     }
-    if (admin && type === "role.set" && isObject(command.input) && Array.isArray(command.input.permits) &&
-        command.input.permits.includes("*") && !records.isOwner(authority)) {
-      return refuse("outside_role", "Only an owner can grant every permission.");
+    if (admin && isObject(command.input) && touchesOwnership(type, command.input) &&
+        (actor.kind !== "person" || !records.isOwner(authority))) {
+      return refuse("outside_role", "Only an owner, acting in person, can change who owns the space.");
+    }
+    // An approval key lets its holder approve as that person, so only the person can register one, in person.
+    if (type === "identity.registerkey" && isObject(command.input) &&
+        (actor.kind !== "person" || command.input.id !== actor.id)) {
+      return refuse("outside_role", "A person can only register approval keys for themselves.");
     }
     const intent = command.intent && records.intent(command.intent.id);
     if (!admin && !intent?.active) return refuse("intent_inactive", "The command needs an active intent.");

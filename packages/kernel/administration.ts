@@ -60,6 +60,11 @@ export function administer(space: Space, command: AdministrationCommand) {
       }
     }
   }
+  // A space that has an owner must keep at least one active owner after any change.
+  function keepAnOwner(stillOwner: (person: string) => boolean) {
+    const owners = view.owners();
+    if (owners.length && !owners.some(stillOwner)) throw new AdministrationRefusal("The space must keep an active owner");
+  }
   switch (command.type) {
     case "identity.register": {
       const { id, kind } = command.input;
@@ -69,6 +74,7 @@ export function administer(space: Space, command: AdministrationCommand) {
     case "identity.deactivate": {
       const { id } = command.input;
       active(id);
+      keepAnOwner(person => person !== id);
       return record(identityStream(id), "identity.deactivated", {});
     }
     case "identity.assign": {
@@ -80,6 +86,7 @@ export function administer(space: Space, command: AdministrationCommand) {
         if (!role) throw new AdministrationRefusal("Unknown role");
         observed[roleStream(name)] = role.version;
       }
+      keepAnOwner(person => person !== id || assigned.some(view.grantsAll));
       return record(identityStream(id), "identity.assigned", { roles: assigned });
     }
     case "identity.registerkey": {
@@ -93,7 +100,9 @@ export function administer(space: Space, command: AdministrationCommand) {
     }
     case "role.set": {
       const { id, permits } = command.input;
-      return record(roleStream(id), "role.set", { permits: names(permits) });
+      const next = names(permits);
+      keepAnOwner(person => view.identity(person)!.roles.some(name => name === id ? next.includes("*") : view.grantsAll(name)));
+      return record(roleStream(id), "role.set", { permits: next });
     }
     case "delegation.grant":
     case "delegation.revoke": {
