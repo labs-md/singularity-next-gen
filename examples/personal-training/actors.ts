@@ -45,7 +45,7 @@ export const clients = population("client", { count: 2, interval: 2 * day,
       if (!ctx.populationRun || row.client !== ctx.caller.actor.id || ctx.random.draw() >= 0.12) return;
       ctx.after(Date.parse(row.slot) - ctx.now().getTime() - 3_600_000, async ctx => {
         const result = await ctx.command("session.cancel", { id: row.id }, { intent });
-        if (isObject(result) && (result.status === "accepted" || result.message === "Expected the client of a confirmed session.")) return;
+        if (isObject(result) && (result.status === "accepted" || result.message === "Expected the client of an open session.")) return;
         throw new Error("Unexpected cancellation result.");
       });
     },

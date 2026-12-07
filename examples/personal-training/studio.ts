@@ -1,8 +1,7 @@
 import { defineModule, type Projection } from "@singularity/kernel";
-import { erp } from "@singularity/modules";
-import { object, record, string } from "../../packages/modules/schema";
+import { erp, object, record, string } from "@singularity/modules";
 
-export const terms = { sessions: 2, unit: 137, coachFee: 53 };
+export const terms = { sessions: 2, unit: 137, coachFee: 53, sessionMinutes: 60, lateCancelHours: 24 };
 export const hours = { "coach-dawn": 9, "coach-dusk": 17 } as const;
 const byId = object({ id: string });
 const booking = object({ id: string, client: string, coach: string, slot: string });
@@ -21,6 +20,7 @@ const sessions: Projection<Map<string, Session>> = {
       case "session.moved": return new Map(rows).set(row.id, { ...row, slot: data.slot, state: "pending" });
       case "session.confirmed": return new Map(rows).set(row.id, { ...row, state: "confirmed" });
       case "session.declined": return new Map(rows).set(row.id, { ...row, state: "declined" });
+      case "session.released": return new Map(rows).set(row.id, { ...row, state: "cancelled" });
       case "session.cancelled": return new Map(rows).set(row.id, { ...row, state: "late-cancel" });
       case "session.closed": return new Map(rows).set(row.id, { ...row, state: data.outcome });
       default: return rows;
@@ -45,11 +45,12 @@ const active = (row: Session) => row.state === "pending" || row.state === "confi
 function available(rows: Map<string, Session>, credits: Map<string, number>, client: string) {
   return (credits.get(client) ?? 0) - [...rows.values()].filter(row => row.client === client && active(row)).length;
 }
-function slotError(rows: Map<string, Session>, coach: string, slot: string, except?: string) {
+function slotError(rows: Map<string, Session>, coach: string, slot: string, now: Date, except?: string) {
   const date = new Date(slot);
   if (!Object.hasOwn(hours, coach) || date.toJSON() !== slot || date.getUTCHours() !== hours[coach as keyof typeof hours] ||
       !slot.endsWith(":00:00.000Z")) return "Outside coach hours.";
-  if ([...rows.values()].some(row => row.id !== except && row.coach === coach && row.slot === slot && row.state !== "declined")) {
+  if (date < now) return "Slot is in the past.";
+  if ([...rows.values()].some(row => row.id !== except && row.coach === coach && row.slot === slot && !["declined", "cancelled"].includes(row.state))) {
     return "Coach slot taken.";
   }
 }
@@ -62,6 +63,7 @@ export const studio = defineModule({
     "session.booked": { v: 1, schema: booking }, "session.moved": { v: 1, schema: change },
     "session.confirmed": { v: 1, schema: byId }, "session.declined": { v: 1, schema: byId },
     "session.closed": { v: 1, schema: outcome }, "session.charged": { v: 1, schema: clientOnly },
+    "session.released": { v: 1, schema: byId },
     "reminder.drafted": { v: 1, schema: byId }, "session.cancelled": { v: 1, schema: byId },
   },
   commands: {
@@ -76,29 +78,33 @@ export const studio = defineModule({
       if (count < 1) return { refusal: "No unused sessions to return." };
       return record("package.returned", "package:" + input.client, { ...input, count });
     } },
-    "session.book": { schema: booking, decide({ sessions, credits }, { input }) {
+    "session.book": { schema: booking, decide({ sessions, credits }, { input }, { now }) {
       if (!input.id.trim() || sessions.has(input.id)) return { refusal: "Expected a new session." };
       if (available(sessions, credits, input.client) < 1) return { refusal: "No available package credit." };
-      const refusal = slotError(sessions, input.coach, input.slot);
+      const refusal = slotError(sessions, input.coach, input.slot, now);
       return refusal ? { refusal } : record("session.booked", "session:" + input.id, input);
     } },
-    "session.move": { schema: change, decide({ sessions }, { input, actor }) {
+    "session.move": { schema: change, decide({ sessions }, { input, actor }, { now }) {
       const row = sessions.get(input.id);
       if (!row || !active(row) || ![row.client, row.coach].includes(actor.id)) return { refusal: "Expected the client or coach of an open session." };
-      const refusal = slotError(sessions, row.coach, input.slot, row.id);
+      const refusal = slotError(sessions, row.coach, input.slot, now, row.id);
       return refusal ? { refusal } : record("session.moved", "session:" + row.id, input);
     } },
-    "session.cancel": { schema: byId, decide({ sessions }, { input, actor }) {
+    "session.cancel": { schema: byId, decide({ sessions }, { input, actor }, { now }) {
       const row = sessions.get(input.id);
-      if (row?.state !== "confirmed" || row.client !== actor.id) return { refusal: "Expected the client of a confirmed session." };
+      if (!row || !active(row) || row.client !== actor.id) return { refusal: "Expected the client of an open session." };
+      const remaining = Date.parse(row.slot) - now.getTime();
+      if (remaining <= 0) return { refusal: "Session has started." };
+      if (remaining > terms.lateCancelHours * 3_600_000) return record("session.released", "session:" + row.id, input);
       return { events: [...record("session.cancelled", "session:" + row.id, input).events,
         ...record("session.charged", "package:" + row.client, { client: row.client }).events] };
     } },
     "session.confirm": coachDecision("session.confirmed"),
     "session.decline": coachDecision("session.declined"),
-    "session.close": { schema: outcome, decide({ sessions }, { actor, input }) {
+    "session.close": { schema: outcome, decide({ sessions }, { actor, input }, { now }) {
       const row = sessions.get(input.id);
       if (row?.state !== "confirmed" || actor.id !== row.coach) return { refusal: "Only the assigned coach can close a confirmed session." };
+      if (now.getTime() < Date.parse(row.slot)) return { refusal: "Session has not started." };
       return { events: [...record("session.closed", "session:" + row.id, input).events,
         ...record("session.charged", "package:" + row.client, { client: row.client }).events] };
     } },

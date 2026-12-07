@@ -1,4 +1,5 @@
 import { canonicalJson, isObject } from "@singularity/kernel";
+import { terms } from "./studio";
 import type { Check, Line } from "@singularity/sim";
 
 function observation(lines: readonly Line[], operation: string) {
@@ -28,6 +29,7 @@ export const scoreboard: Check = { name: "studio-scoreboard", inspect(lines) {
       if (type === "session.moved") { row.slot = String(data.slot); row.state = "pending"; }
       if (type === "session.confirmed") row.state = "confirmed";
       if (type === "session.declined") row.state = "declined";
+      if (type === "session.released") row.state = "cancelled";
       if (type === "session.closed" || type === "session.cancelled") {
         row.state = type === "session.closed" ? String(data.outcome) : "late-cancel";
         credits.set(row.client, (credits.get(row.client) ?? 0) - 1);
@@ -40,8 +42,8 @@ export const scoreboard: Check = { name: "studio-scoreboard", inspect(lines) {
     const row = sessions.get(id);
     function available(target: string) {
       const time = target === "coach-dawn" ? "09" : target === "coach-dusk" ? "17" : "";
-      return time && slot.endsWith("T" + time + ":00:00.000Z") &&
-        ![...sessions.values()].some(s => s.id !== id && s.coach === target && s.slot === slot && s.state !== "declined");
+      return time && Date.parse(slot) >= Date.parse(l.at) && slot.endsWith("T" + time + ":00:00.000Z") &&
+        ![...sessions.values()].some(s => s.id !== id && s.coach === target && s.slot === slot && !["declined", "cancelled"].includes(s.state));
     }
     switch (l.operation) {
       case "movement.post":
@@ -49,7 +51,7 @@ export const scoreboard: Check = { name: "studio-scoreboard", inspect(lines) {
         break;
       case "package.match": {
         const key = String(data.movement), receipt = payments.get(key);
-        if (!matched.has(key) && receipt?.account === "advance-" + client && receipt.amount === 274) {
+        if (["owner", "books"].includes(actor) && !matched.has(key) && receipt?.account === "advance-" + client && receipt.amount === 274) {
           credits.set(client, (credits.get(client) ?? 0) + 2);
           matched.add(key);
         }
@@ -69,19 +71,23 @@ export const scoreboard: Check = { name: "studio-scoreboard", inspect(lines) {
         if (row?.coach === actor && row.state === "pending") row.state = l.operation === "session.confirm" ? "confirmed" : "declined";
         break;
       case "session.cancel":
-        if (row?.client === actor && row.state === "confirmed") {
+        if (row?.client === actor && open(row) && l.at < row.slot) {
+          if (Date.parse(row.slot) - Date.parse(l.at) > terms.lateCancelHours * 3_600_000) {
+            row.state = "cancelled";
+            break;
+          }
           row.state = "late-cancel";
           credits.set(row.client, credits.get(row.client)! - 1);
         }
         break;
       case "session.close":
-        if (row?.coach === actor && row.state === "confirmed") {
+        if (row?.coach === actor && row.state === "confirmed" && l.at >= row.slot) {
           row.state = String(data.outcome);
           credits.set(row.client, credits.get(row.client)! - 1);
         }
         break;
       case "package.return":
-        if (free(client) > 0) credits.set(client, credits.get(client)! - free(client));
+        if (actor === "owner" && free(client) > 0) credits.set(client, credits.get(client)! - free(client));
         break;
     }
   }
@@ -106,7 +112,8 @@ export const promises: Check = { name: "coach-slot-promised-once", inspect(lines
     if (line.kind !== "event" || !isObject(line.event.data)) continue;
     const { type, data } = line.event;
     const id = String(data.id);
-    if (type === "session.declined") appointments.delete(id);
+    if (type === "session.closed" && line.event.at < (appointments.get(id)?.slot ?? "")) findings.push("Closed before session start");
+    if (type === "session.declined" || type === "session.released") appointments.delete(id);
     if (type !== "session.booked" && type !== "session.moved") continue;
     const coach = type === "session.booked" ? String(data.coach) : appointments.get(id)?.coach;
     if (!coach) { findings.push("Moved an unknown appointment"); continue; }

@@ -125,8 +125,9 @@ Run a quarter of studio activity with `bun run sim population --world personal-t
 Two coaches each offer one hour daily, at 09:00 and 17:00 UTC respectively. Each matched advance buys two
 sessions. A booking reserves one credit. A coach declining releases the reservation. A change of time
 requires fresh confirmation. Attendance, a no-show or a client reporting a late cancellation consumes
-one credit. Returning unused credits earns a cash refund. An attended session earns a coach fee.
-The owner signs outgoing cash movements. The scheduling steward drafts internal reminders and proposes
+one credit. The late window starts 24 hours before the slot. Earlier cancellations release the reservation.
+Only the assigned coach can close a session once it starts. Returning unused credits earns a cash refund. An attended session earns a coach fee.
+The owner signs outgoing cash movements. The simulator flags owner-approved payments above the amount owed. The scheduling steward drafts internal reminders and proposes
 bookings in shadow mode. The bookkeeper matches each bank receipt once.
 
 Utilisation divides attended hours by available hours. The no-show rate divides absences by attended
