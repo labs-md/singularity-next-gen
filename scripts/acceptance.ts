@@ -4,30 +4,27 @@ import { join } from "node:path";
 import type { FaultName } from "../packages/sim/world";
 import type { compare } from "../packages/sim/compare";
 import type { whatif } from "../packages/sim/fork";
-import { faultEvidence, monthFailures, measurePart, summarize, type Part } from "./acceptance-report";
+import type { Part } from "./acceptance-report";
 
 await Promise.all(["json", "txt"].map(ext => rm("acceptance/report." + ext, { force: true })));
-const [rental, studio, { run, runPopulation }, { faultNames }] = await Promise.all([
+const [rental, studio, { run, runPopulation }, { faultNames }, { faultEvidence, monthFailures, measurePart, summarize }] = await Promise.all([
   import("../examples/event-services/world"), import("../examples/personal-training/world"),
-  import("../packages/sim/runner"), import("../packages/sim/world"),
+  import("../packages/sim/runner"), import("../packages/sim/world"), import("./acceptance-report"),
 ]);
 const worlds = [rental, studio];
 const scratch = await mkdtemp(join(tmpdir(), "acceptance-"));
 const parts: Part[] = [];
-async function command(args: string[], label = args.join(" "), reportFile?: string) {
-  const child = Bun.spawn(args, { stdout: "ignore", stderr: "inherit" });
-  const code = await child.exited;
+async function command(args: string[], label = args.join(" ")) {
+  const child = Bun.spawn(args, { stdout: "pipe", stderr: "inherit" });
+  const [code, detail] = await Promise.all([child.exited, new Response(child.stdout).text()]);
   if (code !== 0) {
-    const detail = reportFile ? await Bun.file(reportFile).text().catch(() => "") : "";
     throw new Error(label + " exited with " + code + (detail ? "\n" + detail.trim() : ""));
   }
 }
 
 async function sim(args: string[]) {
-  const reportFile = join(scratch, "report.txt");
-  await rm(reportFile, { force: true });
   const label = args.includes("--scenario") ? "scenario " + args[args.indexOf("--scenario") + 1] : "sim " + args[0];
-  await command(["bun", "packages/sim/cli.ts", ...args, "--out", scratch], label, reportFile);
+  await command(["bun", "packages/sim/cli.ts", ...args, "--out", scratch], label);
   return Bun.file(join(scratch, "report.json")).json();
 }
 
@@ -37,8 +34,12 @@ async function months() {
     const milestones = world.default.milestones;
     if (!milestones || !Object.keys(milestones).length) throw new Error(world.default.name + " declares no milestones");
     for (let seed = 1; seed <= 100; seed++) {
-      const result = await runPopulation(world.default, 30, seed);
-      failures.push(...monthFailures(milestones, result));
+      try {
+        const result = await runPopulation(world.default, 30, seed);
+        failures.push(...monthFailures(milestones, result));
+      } catch (error) {
+        failures.push(world.default.name + " seed " + seed + " " + String(error));
+      }
     }
   }
   if (failures.length) throw new Error(failures.join("; "));
@@ -49,8 +50,8 @@ async function faults() {
   const evidence = new Map<FaultName, string>();
   for (const world of worlds) {
     for (const scenario of world.scenarios) {
-      const result = await run(world.default, scenario);
       const label = world.default.name + "/" + scenario.name;
+      const result = await run(world.default, scenario).catch(error => { throw new Error(label + ": " + String(error)); });
       if (!result.report.passed) throw new Error(label + ": " + result.report.checks.flatMap(c => c.findings).join(", "));
       for (const line of faultEvidence(result)) {
         if (!evidence.has(line.name)) evidence.set(line.name, label + "/" + line.actor + "/" + line.task);
