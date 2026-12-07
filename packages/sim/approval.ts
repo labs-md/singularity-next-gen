@@ -23,6 +23,7 @@ export function approvals(borders: readonly string[]): Check {
     const findings: string[] = [];
     // What the simulator saw itself, independent of the ids the system writes: when a border
     // command is answered "held", that interaction must record a hold and nothing else.
+    let submitted: unknown;
     let heldBorder: { operation: string; gateHeld: boolean } | undefined;
     function endInteraction() {
       for (const id of executed) findings.push("Held command executed without approval: " + id);
@@ -33,11 +34,21 @@ export function approvals(borders: readonly string[]): Check {
     for (const line of lines) {
       if (line.kind === "action") {
         endInteraction();
+        submitted = isObject(line.input) ? line.input.id : undefined;
         if (isObject(line.input) && typeof line.input.id === "string") operationOf.set(line.input.id, line.operation);
       }
-      if (line.kind === "result" && crosses.has(line.operation) && isObject(line.output)) {
-        if (line.output.status === "accepted") findings.push("Border command accepted without a hold: " + line.operation);
-        if (line.output.status === "held") heldBorder = { operation: line.operation, gateHeld: false };
+      if (line.kind === "result" && crosses.has(line.operation)) {
+        if (!isObject(line.output)) {
+          findings.push("Border command answered without a hold: " + line.operation);
+          continue;
+        }
+        // A border command is held or refused. Any other answer means it ran without a hold,
+        // unless it is a retry of a command a person already approved.
+        const { status } = line.output;
+        if (status === "held") heldBorder = { operation: line.operation, gateHeld: false };
+        else if (status !== "refused" && !(typeof submitted === "string" && approved.has(submitted))) {
+          findings.push("Border command " + (typeof status === "string" ? status : "answered") + " without a hold: " + line.operation);
+        }
       }
       if (line.kind !== "event") continue;
       const { type, stream, actor, data, command, spaceId, seq } = line.event;

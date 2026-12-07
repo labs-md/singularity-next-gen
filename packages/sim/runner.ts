@@ -9,7 +9,7 @@ import { scheduler } from "./schedule";
 import { personKey } from "./keys";
 import { actor, type Context } from "./actor";
 import { trace, type Item } from "./trace";
-import { eventIntent, logVerifies, type Check } from "./invariants";
+import { eventIntent, eventsBelongToCommands, logVerifies, type Check } from "./invariants";
 import { approvals } from "./approval";
 import { port } from "./port";
 import type { World } from "./world";
@@ -136,7 +136,7 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
       const checks = [];
       const steps: Check = { name: "scenario-steps-complete", inspect: () => stepFailures, exercised: () => scenario.steps.length > 0 };
       const actorWork: Check = { name: "actor-work-complete", inspect: () => actorFailures };
-      for (const rule of [actorWork, steps, eventIntent, approvals(world.borders), logVerifies, ...world.invariants ?? [], ...scenario.expect ?? []]) {
+      for (const rule of [actorWork, steps, eventIntent, eventsBelongToCommands, approvals(world.borders), logVerifies, ...world.invariants ?? [], ...scenario.expect ?? []]) {
         const findings = rule.inspect(log.lines);
         const vacuous = !findings.length && rule.exercised && !rule.exercised(log.lines);
         const check = { name: rule.name, findings, ...(vacuous ? { vacuous: true } : {}) };

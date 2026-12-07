@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { actor, approvals, reportText, run, type Context, type Line, type World } from "../index";
+import { mkdtempSync, rmSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { actor, approvals, eventsBelongToCommands, reportText, run, type Context, type Line, type World } from "../index";
 import world, { scenarios } from "./world";
 
 const empty = { ...scenarios[0], steps: [], expect: [] };
@@ -47,6 +50,41 @@ test("a runaway actor cannot starve the process after the run closes", async () 
   await new Promise(resolve => setTimeout(resolve, 20));
   stop = true;
   expect(spins).toBeGreaterThan(before);
+});
+
+test("the command line exits after reporting a runaway actor", () => {
+  const out = mkdtempSync(join(tmpdir(), "runaway-"));
+  try {
+    for (const args of [["run", "--scenario", "runaway"], ["regress", "--seeds", "2"]]) {
+      const child = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli.ts"), ...args,
+        "--world", join(import.meta.dir, "runaway.ts"), "--out", join(out, args[0]!)], { timeout: 20_000 });
+      expect(child.signalCode).toBeFalsy();
+      expect(child.exitCode).toBe(1);
+      expect(existsSync(join(out, args[0]!, "report.json"))).toBe(true);
+    }
+  } finally { rmSync(out, { recursive: true, force: true }); }
+}, 45_000);
+
+test("an event the system writes later, under no id or another id, belongs to no command", async () => {
+  const { lines } = await run(world, scenarios[0]);
+  const sent = lines.find(l => l.kind === "event" && l.event.type === "signal.sent");
+  if (sent?.kind !== "event") throw new Error("The scenario must send a signal");
+  expect(eventsBelongToCommands.inspect(lines)).toEqual([]);
+  for (const command of [null, "different"]) {
+    // No approval: the system runs the held command on its own during a later interaction.
+    const broken = lines.filter(l => l !== sent && (l.kind !== "event" || l.event.type !== "gate.approved"));
+    const later = broken.findLastIndex(l => l.kind === "action" && l.operation === "gate.held");
+    broken.splice(later + 1, 0, { ...sent, event: { ...sent.event, command } });
+    expect(eventsBelongToCommands.inspect(broken)).toEqual(["Event " + sent.event.seq + " (signal.sent) does not belong to gate.held"]);
+  }
+});
+
+test("a border command answered with anything but held or refused fails", async () => {
+  const { lines } = await run(world, scenarios[0]);
+  for (const output of [{ status: "done" }, { status: "executed" }, "ok", null]) {
+    const broken: Line[] = lines.map(l => l.kind === "result" && l.operation === "signal.send" ? { ...l, output } : l);
+    expect(approvals(world.borders).inspect(broken)).toContainEqual(expect.stringMatching(/^Border command \w+ without a hold: signal.send$/));
+  }
 });
 
 test("detached call chains finish before the next step and keep their reactions", async () => {

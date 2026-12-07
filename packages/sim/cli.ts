@@ -35,7 +35,7 @@ async function main() {
     await mkdir(dir, { recursive: true });
     await Promise.all([Bun.write(join(dir, "report.json"), JSON.stringify(report, null, 2) + "\n"),
       Bun.write(join(dir, "report.txt"), text)]);
-    process.stdout.write(text);
+    await new Promise<void>(resolve => process.stdout.write(text, () => resolve()));
   }
   if (mode === "regress") {
     const report = await regress(world, scenarios, Number(values.seeds ?? 10));
@@ -64,6 +64,10 @@ async function main() {
 }
 
 if (import.meta.main) {
-  try { process.exitCode = await main(); }
-  catch (error) { console.error(error instanceof Error ? error.message : error); process.exitCode = 1; }
+  let code: number;
+  try { code = await main(); }
+  catch (error) { console.error(error instanceof Error ? error.message : error); code = 1; }
+  // Exit once the report is written: an actor that keeps calling after its run closed must not
+  // keep the process alive.
+  process.exit(code);
 }
