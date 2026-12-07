@@ -145,6 +145,14 @@ async function session(transport: "cli" | "http" | "mcp") {
       expect((await call(name, args)).value).toEqual(name === "work.project"
         ? { open: [], inProgress: [], done: [], cancelled: [] } : []);
     }
+    // Views over the space's work show where tasks stand, never what they contain.
+    await command("project.create", { id: "dispatch", title: "Dispatch" });
+    await command("task.create", { id: "late-check", definitionOfDone: "Secret test procedure", project: "dispatch",
+      dueAt: new Date(86_400_000).toISOString(), checklist: ["Hidden step"] });
+    const listed = { id: "late-check", status: "open", intent: "goal", project: "dispatch", dueAt: new Date(86_400_000).toISOString(), steps: 1 };
+    expect((await call("work.project", { id: "dispatch" })).value.open).toEqual([listed]);
+    expect((await call("work.duesoon", {})).value).toEqual([listed]);
+    expect(JSON.stringify((await call("work.project", { id: "dispatch" })).value)).not.toContain("Secret");
 
     // Derive a repeatable test key from a public seed.
     const seed = new Bun.CryptoHasher("sha256").update("public interface parity fixture").digest();

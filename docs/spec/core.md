@@ -145,6 +145,9 @@ Proof makes a task done. A started assignment makes it in progress. A task with 
 and no current assignments is cancelled. Other tasks are open.
 `work.overdue` lists open and in-progress tasks due before the space clock.
 `work.duesoon` lists those due from now through seven days ahead, inclusive.
+`work.mine` returns the caller's own tasks in full. `work.project`, `work.overdue` and `work.duesoon` cover other
+people's work, so they return a summary of each task (id, status, intent, project, schedule and the number of
+checklist steps); its definition of done, proof and checklist steps still require `work.tasks`.
 
 ## 5. The interface
 

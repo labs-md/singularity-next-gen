@@ -200,14 +200,22 @@ function taskRows(space: Space, actor: string) {
 }
 
 const list = { type: "array", items: { type: "object" } };
+// Views over other people's work show where each task stands, not what it contains: the
+// definition of done, the proof and the checklist steps stay behind `work.tasks`.
+function summary(task: Task & { status: string }) {
+  return { id: task.id, status: task.status, intent: task.intent.id,
+    ...(task.project ? { project: task.project } : {}), ...(task.dueAt ? { dueAt: task.dueAt } : {}),
+    ...(task.plannedStart ? { plannedStart: task.plannedStart } : {}),
+    ...(task.checklist ? { steps: task.checklist.length } : {}) };
+}
 const empty = object({});
 const views: Record<string, ProjectionQuery> = {
   "work.mine": { schema: empty, outputSchema: list, permission: "work.mine",
     run: (space, _, actor) => taskRows(space, actor.id).filter(r => r.mine && r.task.status !== "done").map(r => r.task) },
   "work.project": { schema: idOnly, permission: "work.project", outputSchema: { type: "object" },
     run(space, { id }, actor) {
-      const groups: Record<string, Task[]> = { open: [], inProgress: [], done: [], cancelled: [] };
-      for (const { task } of taskRows(space, actor.id)) if (task.project === id) groups[task.status]!.push(task);
+      const groups: Record<string, ReturnType<typeof summary>[]> = { open: [], inProgress: [], done: [], cancelled: [] };
+      for (const { task } of taskRows(space, actor.id)) if (task.project === id) groups[task.status]!.push(summary(task));
       return groups;
     } },
 };
@@ -218,7 +226,7 @@ for (const name of ["work.overdue", "work.duesoon"]) {
       if (!task.dueAt || task.status === "done" || task.status === "cancelled") return false;
       const remaining = Date.parse(task.dueAt) - now;
       return name === "work.overdue" ? remaining < 0 : remaining >= 0 && remaining <= 7 * 86_400_000;
-    });
+    }).map(summary);
   } };
 }
 export const work = { ...module, queries: new Map([...module.queries, ...Object.entries(views)]) };
