@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openKernel, rebuild, type Command } from "@singularity/kernel";
-import { knowledge, readPage, work } from "./index";
+import { crm, knowledge, readPage, work } from "./index";
 
 let dir: string;
 let kernel: ReturnType<typeof openKernel>;
@@ -28,7 +28,7 @@ async function refuse(type: string, input: unknown, changes?: Partial<Command>) 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "modules-"));
   seq = 0;
-  kernel = openKernel(join(dir, "space.db"), [work, knowledge], {
+  kernel = openKernel(join(dir, "space.db"), [work, knowledge, crm], {
     clock: () => new Date(0), idGenerator: () => "event-" + ++seq,
   });
   kernel.bootstrap(owner.id);
@@ -39,6 +39,43 @@ beforeEach(async () => {
 afterEach(() => {
   kernel.space.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("records parties, message values and deal stages at each version", async () => {
+  const party = { id: "customer", name: "Customer", kind: "person" };
+  const conversation = { id: "inquiry", party: party.id };
+  const message = { id: conversation.id, text: "See previous message", values: { guests: 12, options: ["morning"] } };
+  const deal = { id: "order", party: party.id, stage: "inquiry" };
+  await refuse("conversation.open", conversation);
+  await refuse("deal.open", deal);
+  await refuse("conversation.record", message);
+  await refuse("deal.stage", { id: deal.id, stage: "won" });
+  await refuse("party.create", { ...party, kind: "unknown" });
+  await refuse("party.create", { ...party, name: " " });
+  await accept("party.create", party);
+  await refuse("party.create", party);
+  const organization = { ...party, id: "supplier", kind: "organization" };
+  await accept("party.create", organization);
+  expect([...rebuild(kernel.space, crm.projections.parties).values()]).toEqual([party, organization]);
+  await accept("conversation.open", conversation);
+  await refuse("conversation.open", conversation);
+  await refuse("conversation.record", { ...message, values: [] });
+  await refuse("conversation.record", { ...message, text: "" });
+  await accept("conversation.record", message);
+  await accept("conversation.record", { ...message, values: { guests: 8 } });
+  expect(rebuild(kernel.space, crm.projections.conversations).get(conversation.id)).toEqual({
+    ...conversation, messages: [
+      { text: message.text, values: message.values }, { text: message.text, values: { guests: 8 } },
+    ],
+  });
+  await refuse("deal.open", { ...deal, stage: "" });
+  await accept("deal.open", deal);
+  const throughSeq = kernel.space.read().at(-1)!.seq;
+  await refuse("deal.open", deal);
+  await refuse("deal.stage", { id: deal.id, stage: "" });
+  await accept("deal.stage", { id: deal.id, stage: "won" });
+  expect(rebuild(kernel.space, crm.projections.deals, { throughSeq }).get(deal.id)).toEqual(deal);
+  expect(rebuild(kernel.space, crm.projections.deals).get(deal.id)).toEqual({ ...deal, stage: "won" });
 });
 
 const task = { id: "review", definitionOfDone: "Publish review notes" };
