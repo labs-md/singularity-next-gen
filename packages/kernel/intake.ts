@@ -78,7 +78,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     }
   }
 
-  const now = space.clock;
+  const now = () => space.now();
   type Verified = Awaited<ReturnType<typeof verifyApproval>>;
   function handle(command: Command, verified?: Verified, approved = false): CommandResult {
     if (!isObject(command) || !isObject(command.actor) || typeof command.type !== "string") {

@@ -109,6 +109,21 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
     );
     function streamVersion(stream: string) { return version.get(stream)!.version; }
 
+    // One time per write: the first read inside a transaction pins it, so a decision and every
+    // event it appends carry the same time. It is never earlier than the last event.
+    let pinned: string | undefined;
+    function now(): string {
+      if (pinned !== undefined) return pinned;
+      const time = clock().toISOString();
+      const last = db.query<{ at: string }, []>("SELECT at FROM events ORDER BY seq DESC LIMIT 1").get()?.at ?? "";
+      const at = time < last ? last : time;
+      if (db.inTransaction) pinned = at;
+      return at;
+    }
+    function released<T>(run: () => T): T {
+      try { return run(); } finally { if (!db.inTransaction) pinned = undefined; }
+    }
+
     const appendBatch = db.transaction((inputs: readonly EventInput[], expects: Readonly<Record<string, number>>) => {
       for (const [stream, expected] of Object.entries(expects)) {
         const actual = streamVersion(stream);
@@ -136,8 +151,8 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
         const id = idGenerator();
         if (typeof id !== "string" || !id) throw new Error("Invalid event id");
         // Event times never go backwards, so reading through a time always returns a prefix of the log.
-        const now = clock().toISOString();
-        const at = now < last ? last : now;
+        const time = now();
+        const at = time < last ? last : time;
         last = at;
         const fields = { space: name, spaceId, seq: ++seq, id, at, type, v, stream,
           streamVersion: streamVersion(stream) + 1, actor, principal, intent, command, data, prev };
@@ -205,12 +220,8 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
         return db.query<{ content: string; result: string }, [string]>(
           "SELECT content, result FROM command_receipts WHERE id = ?").get(id);
       },
-      /** The time the next event will carry: the clock, never earlier than the last event. */
-      now() {
-        const now = clock().toISOString();
-        const last = db.query<{ at: string }, []>("SELECT at FROM events ORDER BY seq DESC LIMIT 1").get()?.at ?? "";
-        return new Date(now < last ? last : now);
-      },
+      /** The time the next event will carry: the clock, never earlier than the last event, and fixed for one write. */
+      now() { return new Date(now()); },
       /** The sequence number of the last event, or 0 for an empty log. */
       head() { return db.query<{ head: number }, []>("SELECT head FROM space").get()!.head; },
       // Uses the events_command index: the same expression as the index.
@@ -233,12 +244,12 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
         return () => closeListeners.delete(listener);
       },
       // Keep intake checks and the resulting append on the same writable snapshot.
-      transaction<T>(run: () => T): T { return db.transaction(run).immediate(); },
+      transaction<T>(run: () => T): T { return released(() => db.transaction(run).immediate()); },
       append(input: EventInput, expects: Readonly<Record<string, number>> = {}) {
-        return appendBatch.immediate([input], expects)[0];
+        return released(() => appendBatch.immediate([input], expects)[0]);
       },
       appendBatch(inputs: readonly EventInput[], expects: Readonly<Record<string, number>> = {}) {
-        return appendBatch.immediate(inputs, expects);
+        return released(() => appendBatch.immediate(inputs, expects));
       },
       // Projection events have upcast data. Hashes belong only to stored envelopes.
       readLatest(range?: Parameters<typeof read>[0]) { return read(range).map(latest); },

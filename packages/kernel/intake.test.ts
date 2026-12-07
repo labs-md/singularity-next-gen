@@ -127,6 +127,7 @@ test("historical projections replay latest schemas through inclusive sequence an
     e.type === "fact.added" ? [...state, e.data as number] : state };
   const old = kernel.space.append({ ...command, type: "fact.added", v: 1, data: "2", command: "previous",
     stream: "fact:a", intent: { id: "i", v: 1 } });
+  tick++; // Time passes before the next command.
   kernel.intake(command);
   expect(rebuild(kernel.space, count, { throughSeq: old.seq - 1 })).toEqual([]);
   expect(rebuild(kernel.space, count, { throughTime: new Date(old.at) })).toEqual([2]);

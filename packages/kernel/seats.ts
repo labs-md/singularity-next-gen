@@ -34,7 +34,7 @@ type Case = { caseId: string };
 const binding = (holder: string, task: string) => "seat-binding:" + JSON.stringify([holder, task]);
 function invalid(message: string): CommandResult { return { status: "refused", code: "invalid_input", message }; }
 function budgetPeriod(space: Space) {
-  const today = space.clock().toISOString().slice(0, 10);
+  const today = space.now().toISOString().slice(0, 10);
   const latest = space.read({ afterSeq: Math.max(0, space.head() - 1) })[0]?.at.slice(0, 10);
   return latest && latest > today ? latest : today;
 }

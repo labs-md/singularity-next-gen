@@ -94,7 +94,7 @@ defineModule({
 ```
 
 - `decide` is pure. It reads projection state and returns events or a refusal. It never writes.
-- `decide` also receives `now`: the time the resulting events will carry (the space's clock, never earlier than the last event). For a held command it is the time of release, so a time rule (for example "attendance only after the session starts") is checked when the command actually runs. Modules never read the wall clock themselves, so simulated time and replays stay exact.
+- `decide` also receives `now`: the time the resulting events will carry (the space's clock, never earlier than the last event). The kernel reads the time once per write, so a decision and every event it appends carry exactly the same time; approval deadlines and seat budget days use the same time. For a held command it is the time of release, so a time rule (for example "attendance only after the session starts") is checked when the command actually runs. Modules never read the wall clock themselves, so simulated time and replays stay exact.
 - Intake runs `decide` before the border rule. A refusal appends nothing. Only a successful decision can be held for approval. The gate discards the proposed events and decides again at approval time.
 - The kernel appends the events atomically with their stream versions. A conflicting concurrent append is refused, never merged.
 - **Projections** are pure reducers. The kernel can rebuild any projection from the log, as of any `seq` or time.

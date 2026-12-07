@@ -33,7 +33,7 @@ export function recordedHold(space: Space, id: string) {
 
 export function pending(space: Space, id: string) {
   const hold = recordedHold(space, id);
-  if (hold && !expired(hold.command, space.clock())) return hold;
+  if (hold && !expired(hold.command, space.now())) return hold;
 }
 
 export async function verifyApproval(space: Space, actor: string, proof: ApprovalProof) {
