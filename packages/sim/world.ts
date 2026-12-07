@@ -22,12 +22,15 @@ export interface World {
   borders: readonly string[];
   stepLimits?: { simulatedMs?: number; realMs?: number };
 }
-const faultNames = new Set(["duplicateMessage", "lateMessage", "wrongReference", "wrongAmount",
-  "factChanges", "lateApproval", "agentOverreach", "workerSilent", "workerWrong", "staffDeclines", "doubleBooking"]);
+export const faultNames = ["duplicateMessage", "lateMessage", "wrongReference", "wrongAmount", "factChanges",
+  "lateApproval", "agentOverreach", "workerSilent", "workerWrong", "staffDeclines", "doubleBooking"] as const;
+export type FaultName = typeof faultNames[number];
+const known = new Set<string>(faultNames);
+export function isFaultName(name: string): name is FaultName { return known.has(name); }
 
 export function validateFaults(definition: World) {
   for (const [name, rate] of Object.entries(definition.faults ?? {})) {
-    if (!faultNames.has(name)) throw new Error("Unknown fault " + name);
+    if (!isFaultName(name)) throw new Error("Unknown fault " + name);
     if (!Number.isFinite(rate) || rate < 0 || rate > 1) throw new Error("Invalid fault rate for " + name);
   }
 }

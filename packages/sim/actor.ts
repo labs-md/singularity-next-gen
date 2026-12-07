@@ -2,6 +2,7 @@ import type { Caller } from "@singularity/interface";
 import type { Command, Event } from "@singularity/kernel";
 import type { personKey } from "./keys";
 import type { random } from "./random";
+import type { FaultName } from "./world";
 
 export interface Context {
   caller: Caller;
@@ -9,7 +10,7 @@ export interface Context {
   random: ReturnType<typeof random>;
   populationRun: boolean;
   forkId?: string;
-  fault(name: string): boolean;
+  fault(name: FaultName): boolean;
   key?: ReturnType<typeof personKey>;
   after(milliseconds: number, run: Behavior): void;
   call(operation: string, input: unknown): Promise<unknown>;

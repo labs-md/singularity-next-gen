@@ -12,7 +12,7 @@ import { trace, type Item } from "./trace";
 import { eventIntent, eventsBelongToCommands, logVerifies, type Check } from "./invariants";
 import { approvals } from "./approval";
 import { port } from "./port";
-import { validateFaults, type World } from "./world";
+import { isFaultName, validateFaults, type World } from "./world";
 import type { Scenario } from "./scenario";
 import type { Report } from "./report";
 import { measure, measurements } from "./measure";
@@ -93,7 +93,11 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
         const faults = random(seed, "faults", a.name);
         const ctx: Context = {
           populationRun: days !== undefined, forkId: namespace,
-          fault: name => days !== undefined && faults.draw() < (world.faults?.[name] ?? 0),
+          fault: name => {
+            // An actor naming an unknown fault would otherwise never see it fire.
+            if (!isFaultName(name)) throw new Error("Unknown fault " + name);
+            return days !== undefined && faults.draw() < (world.faults?.[name] ?? 0);
+          },
           caller, now: time.now, random: random(seed, "actor", a.name),
           key: caller.actor.kind === "person" ? personKey(seed, a.name, prefix ? "simulated-" + namespace + seed : undefined) : undefined,
           after: (ms, task) => {

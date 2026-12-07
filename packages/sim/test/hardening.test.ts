@@ -134,6 +134,14 @@ test("a border command answered with anything but held or refused fails", async 
   }
 });
 
+test("an actor naming an unknown fault fails the run instead of never seeing it fire", async () => {
+  const result = await run({ ...quiet, actors: [actor("owner", { start(ctx) {
+    (ctx.fault as (name: string) => boolean)("lateAproval");
+  } })] }, empty);
+  expect(result.report.passed).toBe(false);
+  expect(result.jsonl).toContain("Unknown fault lateAproval");
+});
+
 test("detached call chains finish before the next step and keep their reactions", async () => {
   const seen: string[] = [];
   const result = await run({ ...quiet, actors: [actor("observer", {
