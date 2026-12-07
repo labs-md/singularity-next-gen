@@ -40,6 +40,12 @@
 
 **Checklist.** An ordered list of steps an assignee can tick while doing a task.
 
+**Page tree.** Knowledge pages arranged by parent. Readers browse the part of the tree they can read.
+
+**Template page.** A Knowledge page used as the starting text for another page. The new page records which revision it copied.
+
+**Page search.** A ranked lookup in the current titles and bodies of Knowledge pages the caller may read.
+
 **Projection.** A view of state rebuilt from the event log.
 
 **Role.** A set of permissions and work, held by people. Agents, code and connectors act through delegations, never through roles of their own.

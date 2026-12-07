@@ -113,6 +113,10 @@ defineModule({
 - Any movement out of a cash account crosses a border and waits for a person's approval, including a move into another cash account, because an account's kind is chosen by whoever opens it. A purchase requires a short printable reference to an external file and its SHA-256 digest. The log stores no file contents.
 - Only the assignee can confirm, reject, start or complete an assignment. Cancelling is a management action.
 - Owners can read every page. Other readers need read permission and a role the page is shared with.
+- A page can have one parent. Supply `parent` on `page.create` or change it with `page.move`. Omit the parent on a move to return to the root. Moves record events and reject missing parents and cycles.
+- `page.browse({ parent? })` lists readable children. At the root it also shows readable pages whose parent is hidden. Read roles belong to each page. Reading a page hides links, parent and template references the caller cannot follow.
+- `page.fromtemplate({ id, template, readRoles, parent? })` copies the title and body of a readable page into a new page. It records the template id and the stream version of the copied content revision. Later edits to either page are independent.
+- `page.search({ query })` searches the current titles and bodies of readable pages in one snapshot. Each distinct query term scores twice for a title match and once for a body match, ignoring case. Results sort by descending score, then page id. Each hit includes the title and a short body preview. A query without letters or digits returns no hits.
 
 ## 4. Identity, roles, intents and the gate
 
@@ -178,6 +182,7 @@ interface ContextDriver {
 ```
 
 - Knowledge pages live in the **Knowledge module** as events, so they have history and permissions like everything else. The context fabric indexes them, together with the rest of the log; it does not own them.
+- Page-only search is a Knowledge query with the same permission as `page.read`. Context recall searches across sources and requires its own permission.
 - A shared **contract test suite** checks any driver. UNVRS publishes it next to the default driver, and Singularity runs it against whatever driver a space uses. The suite is itself tested: deliberately broken drivers must fail it.
 - An agent's reach in the context fabric is the same as everywhere else: its delegation cap and its principal's current roles. Permissions are checked on every call and on every push delivery.
 - The shared operations table exposes `context.boot({ task? })` and `context.recall({ query, limit? })`. Each requires its named permission. The interface takes the actor and principal from the authenticated caller.
