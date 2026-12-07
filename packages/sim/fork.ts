@@ -18,7 +18,7 @@ async function withCopy<T>(source: string, world: WorldSource, use: (file: strin
   const dir = mkdtempSync(join(tmpdir(), "sim-fork-"));
   try {
     const copy = join(dir, "space.db");
-    copySpace(source, copy);
+    copySpace(source, copy, options.keepCopies);
     const name = copiedSpaceName(copy);
     return await use(copy, typeof world === "function" ? await world(name) : world);
   } finally { if (!options.keepCopies) rmSync(dir, { recursive: true, force: true }); }

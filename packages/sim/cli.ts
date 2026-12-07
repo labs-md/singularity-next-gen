@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { parseArgs } from "node:util";
 import { resolve, join } from "node:path";
+import { tmpdir } from "node:os";
 import { existsSync, statSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
@@ -73,6 +74,7 @@ async function main() {
   }
   if (mode === "replay") {
     const differences = await replay(file, forkWorld, { keepCopies: values.keep });
+    if (values.keep) console.error("Working copies kept under " + tmpdir());
     await writeReport(out, { differences }, differences.length ? differences.join("\n") + "\n" : "All projections match\n");
     return differences.length ? 1 : 0;
   }
@@ -80,6 +82,7 @@ async function main() {
     if (!values.at) throw new Error("Expected --at");
     const report = await whatif(file, forkWorld, values.at, await config(values.change), Number(values.days ?? defaultComparisonDays), seed ?? 1,
       { keepCopies: values.keep });
+    if (values.keep) console.error("Working copies kept under " + tmpdir());
     await writeReport(out, report, ["Verified prefix through event " + report.head, "Baseline", reportText(report.baseline),
       "Changed", reportText(report.changed), "Changed minus baseline",
       ...report.differences.map(d => d.name + "  " + (d.difference ?? "n/a"))].join("\n") + "\n");

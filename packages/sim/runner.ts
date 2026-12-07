@@ -56,7 +56,7 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
   const dir = prefix || options.saveTo ? mkdtempSync(join(tmpdir(), "sim-")) : undefined;
   try {
     const file = dir ? join(dir, "space.db") : ":memory:";
-    if (prefix) copySpace(prefix.file, file);
+    if (prefix) copySpace(prefix.file, file, options.keepCopies);
     const namespace = prefix ? "fork-" + prefix.head + "-" : "";
     // A fork keeps the identity stored in its copy; the generator only names a new space.
     const kernel = openKernel(file, world.userspace, { clock: time.now, space: prefix ? undefined : world.name,

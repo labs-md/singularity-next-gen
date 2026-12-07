@@ -12,7 +12,8 @@ function version(file: string) {
   return stat && [stat.dev, stat.ino, stat.size, stat.ctimeNs].join("/");
 }
 
-export function copySpace(source: string, destination: string) {
+/** With `keep`, the staging folder beside the destination stays for inspection, like other working copies. */
+export function copySpace(source: string, destination: string, keep = false) {
   const dir = mkdtempSync(join(dirname(destination), "space-copy-"));
   const copy = join(dir, "space.db");
   try {
@@ -43,7 +44,7 @@ export function copySpace(source: string, destination: string) {
       return;
     }
     throw new Error("Space changed while copying");
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { if (!keep) rmSync(dir, { recursive: true, force: true }); }
 }
 
 // The caller owns this private copy. SQLite may create sidecars when opening it.

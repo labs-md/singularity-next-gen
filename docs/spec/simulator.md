@@ -152,7 +152,7 @@ Every fault is exercised by at least one scenario, and the system must handle it
 
 Replay makes one private copy of the saved database. What-if compacts its cut copy once before copying it for each arm.
 The simulator publishes a checkpointed database with a hard link or, where links are unavailable, an exclusive plain copy.
-After an interrupted copy, an operator can remove the visible `space-copy-*` directory beside the destination and discard any incomplete output. Replay and what-if work in `sim-fork-*` and `sim-*` directories under the system temporary folder, removed at the end of a run unless `--keep` asks to leave them for inspection; a killed run leaves them behind. Tests count copies by the SQLite databases left in a private temporary folder with copies kept, whatever wrote them.
+After an interrupted copy, an operator can remove the visible `space-copy-*` directory beside the destination and discard any incomplete output. Replay and what-if work in `sim-fork-*` and `sim-*` directories under the system temporary folder, removed at the end of a run unless `--keep` asks to leave them for inspection; a killed run leaves them behind. With `--keep`, the copy's own staging folder stays too. Tests count copies by the SQLite databases left in a private temporary folder with copies kept, whatever wrote them, through the library and through the command line. That covers every copy that still exists when a kept run ends; a copy deliberately written and deleted during the run, written outside the temporary folder, or compressed is out of its scope.
 
 Every mode exits with a non-zero code when an invariant fails, so it can gate a change.
 

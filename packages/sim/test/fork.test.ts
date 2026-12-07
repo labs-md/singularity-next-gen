@@ -121,25 +121,29 @@ test("compare pairs seeds, handles missing rates and reports failed runs", async
 // Count copies on disk, however they were written: run with a private temporary folder and the
 // working copies kept, then count every SQLite database left there by inode (a hard link is the same
 // copy), whatever its name. The source folder must gain nothing.
-async function databasesLeft(source: string, run: () => Promise<unknown>) {
+function databasesIn(root: string) {
+  const sizes = new Map<string, number>();
+  for (const name of readdirSync(root, { recursive: true }).map(String)) {
+    const path = join(root, name);
+    const stat = fs.statSync(path);
+    // A database is recognised by its header, whatever its name.
+    if (stat.isFile() && readFileSync(path).subarray(0, 16).toString("latin1") === "SQLite format 3\0") {
+      sizes.set(stat.dev + ":" + stat.ino, stat.size);
+    }
+  }
+  return [...sizes.values()].sort((a, b) => b - a);
+}
+
+async function databasesLeft(source: string, run: (root: string) => Promise<unknown>) {
   const root = mkdtempSync(join(tmpdir(), "copy-count-root-"));
   const beside = readdirSync(dirname(source)).sort();
   const previous = process.env.TMPDIR;
   process.env.TMPDIR = root;
-  try { await run(); }
+  try { await run(root); }
   finally { if (previous === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = previous; }
   try {
     expect(readdirSync(dirname(source)).sort()).toEqual(beside);
-    const sizes = new Map<string, number>();
-    for (const name of readdirSync(root, { recursive: true }).map(String)) {
-      const path = join(root, name);
-      const stat = fs.statSync(path);
-      // A database is recognised by its header, whatever its name.
-      if (stat.isFile() && readFileSync(path).subarray(0, 16).toString("latin1") === "SQLite format 3\0") {
-        sizes.set(stat.dev + ":" + stat.ino, stat.size);
-      }
-    }
-    return [...sizes.values()].sort((a, b) => b - a);
+    return databasesIn(root);
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 
@@ -213,3 +217,26 @@ test("copying a space preserves reusable pages", () => {
     } finally { db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("the command line makes the same copies, and --keep leaves them in the temporary folder", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "copy-cli-"));
+  const reports = mkdtempSync(join(tmpdir(), "copy-cli-reports-"));
+  try {
+    const source = join(dir, "saved.db");
+    await runPopulation(world, 7, 1, { saveTo: source });
+    const cli = join(import.meta.dir, "../cli.ts");
+    const change = join(import.meta.dir, "../../../examples/event-services/configs/a.ts");
+    const sim = (root: string, args: string[]) => {
+      const child = Bun.spawnSync([process.execPath, cli, ...args, "--out", join(reports, args[0]), "--keep"],
+        { env: { ...process.env, TMPDIR: root } });
+      expect(child.exitCode).toBe(0);
+      expect(child.stderr.toString()).toContain("Working copies kept under " + root);
+    };
+    expect(await databasesLeft(source, async root => sim(root, ["replay", source]))).toHaveLength(1);
+    expect(await databasesLeft(source, async root => sim(root, ["whatif", source, "--at", "2027-01-06", "--change", change, "--days", "1"])))
+      .toHaveLength(3);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(reports, { recursive: true, force: true });
+  }
+}, 60_000);
