@@ -16,6 +16,26 @@ export const scoreboard: Check = {
     const transfers = new Map<string, { reference: string; amount: number }>();
     const reserved = new Set<string>();
     for (const l of lines) {
+      // At a fork the recorded facts supply the opening state for future predictions.
+      if (l.kind === "event" && l.historical && isObject(l.event.data)) {
+        const { type, data } = l.event;
+        const id = String(data.id);
+        const r = requests.get(id);
+        if (type === "inquiry.received") requests.set(id, { unit: String(data.unit), date: String(data.date), version: 1 });
+        if (type === "inquiry.rescheduled" && r) { r.date = String(data.date); r.version++; delete r.amount; }
+        if (type === "quote.prepared" && r) r.amount = Number(data.amount);
+        if (type === "quote.sent" && r) r.sent = true;
+        if (type === "deposit.matched" && r) r.deposit = String(data.movement);
+        if (type === "balance.matched" && r) r.balance = String(data.movement);
+        if (type === "booking.confirmed" && r) { r.booked = true; reserved.add(JSON.stringify([r.date, r.unit])); }
+        if (type === "movement.posted" && data.debit === "cash") transfers.set(id, { reference: String(data.credit), amount: Number(data.amount) });
+        if (type === "gate.held" && isObject(data.command) && isObject(data.command.input)) {
+          const command = data.command;
+          const target = String(data.command.input.id);
+          proposals.set(String(command.id), { id: target, operation: String(command.type), version: requests.get(target)?.version ?? 0 });
+        }
+        continue;
+      }
       if (l.kind !== "action" || !isObject(l.input) || !isObject(l.input.input)) continue;
       const input = l.input.input;
       const id = String(input.id);
@@ -164,6 +184,9 @@ export const money: Check = {
         if (reply?.kind === "result" && isObject(reply.output) && reply.output.status === "accepted") {
           sentIn += Number(l.input.input.amount);
         }
+      }
+      if (l.kind === "event" && l.historical && l.event.type === "movement.posted" && isObject(l.event.data) && l.event.data.debit === "cash") {
+        sentIn += Number(l.event.data.amount);
       }
       if (l.kind === "event" && l.event.type === "movement.posted" && isObject(l.event.data) && l.event.data.credit === "cash") {
         paidOut += Number(l.event.data.amount);

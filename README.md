@@ -104,6 +104,45 @@ Owner attention estimates one minute per approval attempt and two per other pers
 including setup. Money is in minor units. Open rental invoices are overdue after the service day (UTC).
 Waiting holds count unresolved gate streams at the end of each run.
 
+### Replay and compare changes
+
+Save a week's activity and its projections, then check the stored values with the current reducers.
+
+```sh
+bun run sim population --world event-services --days 7 --seed 1 --space week.db
+bun run sim replay week.db
+```
+
+For an existing space, call `snapshotSpace(source, destination, modules)` from
+`@singularity/sim` with the deployed modules before changing builds. Use a new destination
+filename. Replay lists each missing, obsolete or changed projection and exits with status 1
+on a difference. Older files without snapshots report missing projections.
+
+Fork the week at midnight UTC and give the steward a one-minute response delay.
+
+```sh
+bun run sim whatif week.db --at 2027-01-08 --change examples/event-services/configs/b.ts --days 7 --seed 2
+```
+
+Both arms start with all events through the cutoff. The simulator verifies the original log
+on a copy and verifies the shortened log before running either arm. Historical events supply
+opening balances and counts. Owner attention counts only new actions. The world starts a new
+schedule from the cutoff. Populations restart their arrivals. Actors can use `resume` to act on pending
+work. A cut before the first event uses normal setup. Pass `--world path/to/world.ts` if the
+space name differs from the example world name.
+
+Compare the usual steward with the faster steward across 50 paired seven-day populations.
+
+```sh
+bun packages/sim/cli.ts compare --world event-services --a examples/event-services/configs/a.ts --b examples/event-services/configs/b.ts --seeds 50
+```
+
+Each configuration exports a function from a world to its configured world. It can replace
+actors, modules or world parameters. For each measurement, compare subtracts A from B for
+each seed and averages the differences. Its 95% percentile interval resamples the seed pairs
+2,000 times. A rate needs a denominator in both arms to contribute a pair. The JSON report
+includes the pair count. The text report says when the interval includes zero.
+
 ## Contributing
 
 Pull requests are limited to collaborators for now. Issues and discussions are welcome: bug reports, questions and ideas. See [CONTRIBUTING.md](CONTRIBUTING.md).

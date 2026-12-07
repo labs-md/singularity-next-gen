@@ -49,6 +49,13 @@ export const owner = actor("owner", { async start(ctx) {
   for (const [id, kind] of [["cash", "cash"], ["sales", "general"], ["supplies", "general"]]) {
     await submit(ctx, "account.open", { id, name: id, kind }, "accounts");
   }
+}, async resume(ctx) {
+  await submit(ctx, "identity.registerkey", ctx.key!.registration);
+  const pending = await ctx.call("gate.held", {});
+  if (!isObject(pending) || !Array.isArray(pending.value)) throw new Error("Cannot read held commands.");
+  for (const { command } of pending.value) {
+    if (command.input.id?.startsWith("walk-in-")) await approve(ctx, command.input.id, undefined, true);
+  }
 }, on: {
   async "quote.sent"(ctx, event) {
     const { id } = event.data as { id: string };
@@ -95,17 +102,20 @@ export const bank = actor("bank", { kind: "connector", principal: "owner", on: {
     });
   },
 } });
-export const steward = actor("steward", { kind: "agent", principal: "owner", on: {
-  "inquiry.received"(ctx, event) {
-    const { id } = event.data as { id: string };
-    if (!id.startsWith("walk-in-")) return;
-    if (ctx.fault("workerSilent")) return;
-    ctx.after((5 + Math.floor(ctx.random.draw() * 40)) * 60_000, async ctx => {
-      await submit(ctx, "quote.prepare", { id }, "reply");
-      await submit(ctx, "quote.send", { id }, "reply", { expects: { ["inquiry:" + id]: 1 }, status: "held" });
-    });
-  },
-} });
+export function salesSteward(minMinutes: number, spreadMinutes: number) {
+  return actor("steward", { kind: "agent", principal: "owner", on: {
+    "inquiry.received"(ctx, event) {
+      const { id } = event.data as { id: string };
+      if (!id.startsWith("walk-in-")) return;
+      if (ctx.fault("workerSilent")) return;
+      ctx.after((minMinutes + Math.floor(ctx.random.draw() * spreadMinutes)) * 60_000, async ctx => {
+        await submit(ctx, "quote.prepare", { id }, "reply");
+        await submit(ctx, "quote.send", { id }, "reply", { expects: { ["inquiry:" + id]: 1 }, status: "held" });
+      });
+    },
+  } });
+}
+export const steward = salesSteward(5, 40);
 
 // Each household has one opportunity to inquire during the simulated week.
 export const customers = population("walk-in", { count: 8, interval: 14 * hour,
@@ -117,7 +127,7 @@ export const customers = population("walk-in", { count: 8, interval: 14 * hour,
         { id, text: "We accept and have sent the deposit.", values: { quoteTotal: amount, deposit: amount / 2 } }, "reply"));
     },
   },
-  async start(ctx) { await weeklyArrival(ctx); },
+  start: weeklyArrival,
 });
 
 async function weeklyArrival(ctx: Context) {
@@ -128,7 +138,7 @@ async function weeklyArrival(ctx: Context) {
   ctx.after((1 + Math.floor(ctx.random.draw() * 4)) * hour, async ctx => {
     const date = new Date(ctx.now().getTime() + (7 + Math.floor(ctx.random.draw() * 21)) * day).toISOString().slice(0, 10);
     const unit = ctx.random.draw() < 0.6 ? "light-kit" : "sound-kit";
-    const id = ctx.populationRun ? customer + "-" + ctx.now().toISOString().slice(0, 10) : customer;
+    const id = ctx.populationRun ? customer + "-" + (ctx.forkId ?? "") + ctx.now().toISOString().slice(0, 10) : customer;
     const inquiry = { id, unit, date, customer, text: "Is this kit available for our event?" };
     await submit(ctx, "inquiry.receive", inquiry, "reply");
     if (ctx.fault("duplicateMessage")) {

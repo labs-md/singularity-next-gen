@@ -8,26 +8,47 @@ import { run, runPopulation } from "./runner";
 import { regress, regressionText } from "./regress";
 import { reportText } from "./report";
 import type { World } from "./world";
+import { replay, whatif } from "./fork";
+import { compare, type Configure } from "./compare";
+import { spaceName } from "./snapshot";
+
+async function config(file: string | undefined): Promise<Configure> {
+  if (!file) throw new Error("Expected a configuration file");
+  const { default: configure } = await import(pathToFileURL(resolve(file)).href);
+  if (typeof configure !== "function") throw new Error("Configuration must export a world transformation");
+  return configure;
+}
 import type { Scenario } from "./scenario";
 
 async function main() {
   const { values, positionals } = parseArgs({ args: Bun.argv.slice(2), allowPositionals: true,
     options: { world: { type: "string" }, scenario: { type: "string" }, seed: { type: "string" },
-      seeds: { type: "string" }, days: { type: "string" },
+      seeds: { type: "string" }, days: { type: "string" }, a: { type: "string" }, b: { type: "string" },
+      at: { type: "string" }, change: { type: "string" }, space: { type: "string" },
       all: { type: "boolean" }, out: { type: "string" } } });
-  const mode = positionals.join(" ");
-  if (!values.world || !["run", "regress", "population"].includes(mode)) throw new Error("Expected a mode and --world");
-  if (mode === "run" && Boolean(values.scenario) === Boolean(values.all)) throw new Error("Use --scenario NAME or --all");
-  if ((mode !== "run" && (values.scenario || values.all)) || (mode !== "population" && values.days !== undefined) ||
-      (mode !== "regress" && values.seeds !== undefined) || (mode === "regress" && values.seed !== undefined)) {
-    throw new Error("Unexpected option for " + mode);
+  const [mode, file] = positionals;
+  const allowed: Record<string, string[]> = {
+    run: ["scenario", "all", "seed"], regress: ["seeds"], population: ["days", "seed", "space"],
+    replay: [], whatif: ["days", "seed", "at", "change"], compare: ["a", "b", "seeds", "days"],
+  };
+  if (!Object.hasOwn(allowed, mode)) throw new Error("Expected a simulator mode");
+  if (positionals.length !== (["replay", "whatif"].includes(mode) ? 2 : 1)) throw new Error("Unexpected positional arguments");
+  if (Object.keys(values).some(key => !["out", "world", ...allowed[mode]].includes(key))) throw new Error("Unexpected option for " + mode);
+  let selectedWorld = values.world;
+  if (!selectedWorld && file) {
+    selectedWorld = spaceName(file);
+    if (!/^[a-z][a-z0-9-]*$/.test(selectedWorld)) throw new Error("Specify --world for this space");
+    selectedWorld = join(import.meta.dir, "../../examples", selectedWorld, "world.ts");
   }
+  if (!selectedWorld) throw new Error("Expected --world");
+  if (mode === "run" && Boolean(values.scenario) === Boolean(values.all)) throw new Error("Use --scenario NAME or --all");
+
   const seed = values.seed === undefined ? undefined : Number(values.seed);
   if (values.seed !== undefined && (!/^-?\d+$/.test(values.seed) || !Number.isSafeInteger(seed))) {
     throw new Error("Expected an integer seed");
   }
-  const source = /^[a-z][a-z0-9-]*$/.test(values.world) && !existsSync(values.world)
-    ? join(import.meta.dir, "../../examples", values.world, "world.ts") : values.world;
+  const source = /^[a-z][a-z0-9-]*$/.test(selectedWorld) && !existsSync(selectedWorld)
+    ? join(import.meta.dir, "../../examples", selectedWorld, "world.ts") : selectedWorld;
   const { default: world, scenarios } = await import(pathToFileURL(resolve(source)).href) as
     { default: World; scenarios: Scenario[] };
   const out = values.out ?? (mode === "run" ? "sim-output" : join("sim-output", mode));
@@ -36,6 +57,26 @@ async function main() {
     await Promise.all([Bun.write(join(dir, "report.json"), JSON.stringify(report, null, 2) + "\n"),
       Bun.write(join(dir, "report.txt"), text)]);
     await new Promise<void>(resolve => process.stdout.write(text, () => resolve()));
+  }
+  if (mode === "replay") {
+    const differences = await replay(file, world);
+    await writeReport(out, { differences }, differences.length ? differences.join("\n") + "\n" : "All projections match\n");
+    return differences.length ? 1 : 0;
+  }
+  if (mode === "whatif") {
+    if (!values.at) throw new Error("Expected --at");
+    const report = await whatif(file, world, values.at, await config(values.change), Number(values.days), seed ?? 1);
+    await writeReport(out, report, ["Verified prefix through event " + report.head, "Baseline", reportText(report.baseline),
+      "Changed", reportText(report.changed), "Changed minus baseline",
+      ...report.differences.map(d => d.name + "  " + (d.difference ?? "n/a"))].join("\n") + "\n");
+    return report.passed ? 0 : 1;
+  }
+  if (mode === "compare") {
+    const report = await compare(world, await config(values.a), await config(values.b), Number(values.seeds), Number(values.days ?? 7));
+    await writeReport(out, report, ["Paired mean difference (B minus A), 95% bootstrap interval",
+      ...report.measurements.map(m => m.name + "  " + (m.mean ?? "n/a") + "  " + JSON.stringify(m.interval) + "  " + m.verdict),
+      ...report.failures.map(f => JSON.stringify(f))].join("\n") + "\n");
+    return report.passed ? 0 : 1;
   }
   if (mode === "regress") {
     const report = await regress(world, scenarios, Number(values.seeds ?? 10));
@@ -47,7 +88,7 @@ async function main() {
     await Bun.write(join(dir, "trace.jsonl"), result.jsonl);
   }
   if (mode === "population") {
-    const result = await runPopulation(world, Number(values.days), seed ?? 1);
+    const result = await runPopulation(world, Number(values.days), seed ?? 1, { saveTo: values.space });
     await writeRun(out, result);
     return result.report.passed ? 0 : 1;
   }

@@ -9,3 +9,6 @@ export * from "./regress";
 export * from "./coverage";
 export * from "./measure";
 export * from "./approval";
+export * from "./fork";
+export * from "./compare";
+export { snapshotSpace } from "./snapshot";

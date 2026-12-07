@@ -1,0 +1,77 @@
+import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { serialize } from "node:v8";
+import { actor, runPopulation } from "../index";
+import { compare } from "../compare";
+import { replay, whatif } from "../fork";
+import world from "../../../examples/event-services/world";
+import faster from "../../../examples/event-services/configs/b";
+import fixture from "./world";
+
+test("replay reports all changed, absent and obsolete projections, including committed WAL writes", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "replay-"));
+  try {
+    const file = join(dir, "space.db");
+    await runPopulation(world, 1, 1, { saveTo: file });
+    expect(await replay(file, world)).toEqual([]);
+    const db = new Database(file);
+    try {
+      db.run("PRAGMA journal_mode=WAL");
+      db.run("UPDATE projection_snapshots SET state=? WHERE name='rental.requests'", [serialize("changed")]);
+      db.run("DELETE FROM projection_snapshots WHERE name='rental.movements'");
+      db.run("INSERT INTO projection_snapshots VALUES ('old.view', ?)", [serialize(0)]);
+      const differences = await replay(file, world);
+      expect(differences).toHaveLength(3);
+      expect(differences.join("\n")).toContain("rental.requests stored 'changed' rebuilt");
+      expect(differences).toContain("rental.movements has no stored projection");
+      expect(differences).toContain("old.view has no current projection");
+    } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("what-if verifies the prefix and runs both arms forward without changing the source", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "whatif-"));
+  try {
+    const file = join(dir, "space.db");
+    const original = await runPopulation(world, 7, 1, { saveTo: file });
+    const bytes = readFileSync(file);
+    const cutoff = "2027-01-08T00:00:00.000Z";
+    const events = original.lines.filter(l => l.kind === "event");
+    const prefix = events.filter(l => l.at <= cutoff);
+    const result = await whatif(file, world, cutoff, faster, 7, 2);
+    expect(result.passed).toBe(true);
+    expect(result.head).toBe(prefix.length);
+    expect(result.head).toBeLessThan(events.length);
+    expect(result.baseline.measurements.inquiries).toBeGreaterThan(prefix.filter(l => l.event.type === "inquiry.received").length);
+    expect(result.changed.measurements.responseMinutes).toBeLessThan(result.baseline.measurements.responseMinutes);
+    expect(readFileSync(file)).toEqual(bytes);
+    const db = new Database(file);
+    try { db.run("UPDATE space SET head=head+1"); } finally { db.close(); }
+    await expect(whatif(file, world, cutoff, faster, 1, 1)).rejects.toThrow("Invalid event log");
+    await expect(replay(file, world)).rejects.toThrow("Invalid event log");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 30_000);
+
+test("compare pairs seeds, handles missing rates and reports failed runs", async () => {
+  const base = { ...fixture, actors: [] };
+  const changed = { ...base, actors: [actor("owner", { async start(ctx) {
+    await ctx.command("role.set", { id: "sample", permits: [] });
+  } })] };
+  const a = () => base, b = () => changed;
+  const result = await compare(base, a, b, 3);
+  expect(await compare(base, a, b, 3)).toEqual(result);
+  expect(result.passed).toBe(true);
+  expect(result.measurements.find(m => m.name === "estimatedOwnerMinutes")).toMatchObject({
+    pairs: 3, mean: 2, interval: [2, 2], verdict: "interval excludes zero",
+  });
+  const same = await compare(base, b, b, 3);
+  expect(same.measurements.filter(m => m.pairs).every(m => m.mean === 0 && m.verdict === "interval includes zero")).toBe(true);
+  expect(same.measurements.find(m => m.name === "conversion")).toMatchObject({ pairs: 0, interval: null });
+  const failed = await compare(base, a, () => ({ ...base, invariants: [{ name: "broken", inspect: () => ["failed"] }] }), 1);
+  expect(failed.passed).toBe(false);
+  expect(failed.failures[0]).toMatchObject({ arm: "B", seed: 1 });
+  await expect(compare(base, a, b, 0)).rejects.toThrow("positive seed count");
+}, 30_000);
