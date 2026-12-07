@@ -36,10 +36,8 @@ export function measure(lines: readonly Line[], owner: string) {
     }
     if (l.kind !== "event" || !isObject(l.event.data)) continue;
     const { type, stream, data } = l.event;
-    if (type === "shadow.compared") {
-      sum.shadowCases++;
-      if (data.matched === true) sum.shadowMatches++;
-    }
+    if (type === "shadow.proposed") sum.shadowCases++;
+    if (type === "shadow.compared" && data.matched === true) sum.shadowMatches++;
     const id = String(data.id);
     // A hold waits until its own stream records a terminal decision.
     if (type === "gate.held") holds.add(stream);

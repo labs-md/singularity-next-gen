@@ -77,15 +77,15 @@ const startShadow = [
   action("owner", "seat.create", { id: salesSeat, holder: "quote-worker", area: "sales", budget: 0, intents: ["reply"],
     tasks: [{ type: quoteTask, mode: "shadow" }], minCases: 2 }, "reply"),
 ];
-function quoteCase(id: string, shadow: boolean) {
+function quoteCase(id: string, shadow: boolean, compare = shadow) {
   const task = { seat: salesSeat, type: quoteTask, caseId: id };
   return [receive(id), step("quote-worker", async ctx => {
-    const result = await runWorker(ctx, { ...task, intent: "reply", input: { id } }, task => ({ input: task.input, expects: {} }));
+    const [result] = await runWorker(ctx, { ...task, intent: "reply", input: { id } }, task => [{ caseId: task.caseId, input: task.input, expects: {} }]);
     if (!isObject(result) || result.status !== "accepted" || !Array.isArray(result.events) ||
         result.events.length !== 1 || result.events[0].type !== (shadow ? "shadow.proposed" : "quote.prepared")) {
       throw new Error("Unexpected worker result.");
     }
-  }), ...(shadow ? [step("owner", async ctx => {
+  }), ...(compare ? [step("owner", async ctx => {
     const result = await ctx.command(quoteTask, { id }, { intent: "reply", task });
     if (!isObject(result) || !Array.isArray(result.events) ||
         !result.events.some(e => e.type === "shadow.compared" && e.data.matched)) throw new Error("Missing matching shadow case.");
@@ -110,6 +110,10 @@ export const scenarios = [
   } }),
   path("shadow-to-live", [...startShadow, ...quoteCase(first, true), ...quoteCase(second, true),
     action("owner", "seat.activate", activate, "reply"), ...quoteCase("request-live", false)], count("quote.prepared", 1, "request-live")),
+  path("shadow-ignored", [...startShadow, ...quoteCase(first, true), ...quoteCase(second, true),
+    ...quoteCase("request-ignored", true, false),
+    action("owner", "seat.activate", activate, "reply", { status: "refused", code: "insufficient_evidence" })],
+    refused("seat.activate", "insufficient_evidence")),
   path("shadow-premature-switch", [...startShadow, ...quoteCase(first, true),
     action("owner", "seat.activate", activate, "reply", { status: "refused", code: "insufficient_evidence" }),
     ...quoteCase(second, true)], refused("seat.activate", "insufficient_evidence")),

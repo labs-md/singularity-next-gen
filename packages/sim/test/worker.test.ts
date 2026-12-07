@@ -10,7 +10,7 @@ test("a worker without delegated boot access cannot propose or submit a command"
   const attempt = async (ctx: Context) => {
     await expect(runWorker(ctx, { seat: "desk", type: "fact.change", caseId: "case", intent: "measure", input: 1 }, () => {
       proposals++;
-      return { input: 1, expects: {} };
+      return [{ caseId: "case", input: 1, expects: {} }];
     })).rejects.toThrow("Missing delegated worker boot card.");
   };
   const fixture = world({ name: "worker", people: { owner: "owner" }, calendar: { start: "2027-01-01" },
@@ -19,4 +19,18 @@ test("a worker without delegated boot access cannot propose or submit a command"
   expect(result.report.passed).toBe(true);
   expect(proposals).toBe(0);
   expect(result.lines.some(l => l.kind === "action" && l.operation === "fact.change")).toBe(false);
+});
+
+test("a worker submits its proposals in order with separate case references", async () => {
+  const ids: string[] = [];
+  const ctx = { caller: { actor: { id: "script" }, principal: "owner" },
+    call: async () => ({ value: { who: "script", principal: "owner", space: "test", entries: [] } }),
+    command: async (_type: string, _input: unknown, options: { task: { caseId: string } }) => {
+      ids.push(options.task.caseId);
+      return options.task.caseId;
+    } } as unknown as Context;
+  const task = { seat: "desk", type: "fact.change", caseId: "batch", intent: "measure", input: 1 };
+  expect(await runWorker(ctx, task, () => ["first", "second"].map(caseId => ({ caseId, input: 1, expects: {} }))))
+    .toEqual(["first", "second"]);
+  expect(ids).toEqual(["first", "second"]);
 });
