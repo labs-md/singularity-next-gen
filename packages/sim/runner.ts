@@ -26,6 +26,8 @@ export async function run(world: World, scenario: Scenario, seed = scenario.seed
 interface PopulationOptions {
   prefix?: { file: string; at: string; head: number };
   saveTo?: string;
+  /** Leave the run's working copy on disk for inspection instead of removing it. */
+  keepCopies?: boolean;
 }
 
 export async function runPopulation(world: World, days: number, seed: number, options: PopulationOptions = {}) {
@@ -190,5 +192,5 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
       if (options.saveTo) snapshotSpace(file, options.saveTo, world.userspace);
       return { lines: log.lines, jsonl, report, counts };
     } finally { kernel.space.close(); }
-  } finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
+  } finally { if (dir && !options.keepCopies) rmSync(dir, { recursive: true, force: true }); }
 }

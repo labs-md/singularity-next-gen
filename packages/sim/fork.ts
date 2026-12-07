@@ -11,18 +11,21 @@ import { pairedValues, type Configure } from "./compare";
 
 type WorldSource = World | ((name: string) => Promise<World>);
 
-async function withCopy<T>(source: string, world: WorldSource, use: (file: string, world: World) => Promise<T> | T) {
+/** `keepCopies` leaves the working copies on disk (under the system temporary folder) for inspection. */
+export interface ForkOptions { keepCopies?: boolean }
+
+async function withCopy<T>(source: string, world: WorldSource, use: (file: string, world: World) => Promise<T> | T, options: ForkOptions = {}) {
   const dir = mkdtempSync(join(tmpdir(), "sim-fork-"));
   try {
     const copy = join(dir, "space.db");
     copySpace(source, copy);
     const name = copiedSpaceName(copy);
     return await use(copy, typeof world === "function" ? await world(name) : world);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { if (!options.keepCopies) rmSync(dir, { recursive: true, force: true }); }
 }
 
-export function replay(source: string, world: WorldSource) {
-  return withCopy(source, world, (file, world) => compareProjections(file, world.userspace));
+export function replay(source: string, world: WorldSource, options: ForkOptions = {}) {
+  return withCopy(source, world, (file, world) => compareProjections(file, world.userspace), options);
 }
 
 /**
@@ -52,14 +55,14 @@ export function cut(file: string, cutoff: string) {
   } finally { space.close(); }
 }
 
-export function whatif(source: string, world: WorldSource, at: string, change: Configure, days: number, seed: number) {
+export function whatif(source: string, world: WorldSource, at: string, change: Configure, days: number, seed: number, fork: ForkOptions = {}) {
   const cutoff = clock(at).now().toISOString();
   return withCopy(source, world, async (file, world) => {
     const head = cut(file, cutoff);
-    const options = { prefix: { file, at: cutoff, head } };
+    const options = { prefix: { file, at: cutoff, head }, keepCopies: fork.keepCopies };
     const baseline = (await runPopulation(world, days, seed, options)).report;
     const changed = (await runPopulation(change(world), days, seed, options)).report;
     return { at: cutoff, head, baseline, changed, differences: pairedValues(baseline.measurements, changed.measurements),
       passed: baseline.passed && changed.passed };
-  });
+  }, fork);
 }

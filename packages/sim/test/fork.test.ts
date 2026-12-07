@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import fs, { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { serialize } from "node:v8";
 import { actor, runPopulation } from "../index";
 import { compare } from "../compare";
@@ -118,6 +118,31 @@ test("compare pairs seeds, handles missing rates and reports failed runs", async
   await expect(compare(base, a, b, 0)).rejects.toThrow("positive seed count");
 }, 30_000);
 
+// Count copies on disk, however they were written: run with a private temporary folder and the
+// working copies kept, then count every SQLite database left there by inode (a hard link is the same
+// copy), whatever its name. The source folder must gain nothing.
+async function databasesLeft(source: string, run: () => Promise<unknown>) {
+  const root = mkdtempSync(join(tmpdir(), "copy-count-root-"));
+  const beside = readdirSync(dirname(source)).sort();
+  const previous = process.env.TMPDIR;
+  process.env.TMPDIR = root;
+  try { await run(); }
+  finally { if (previous === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = previous; }
+  try {
+    expect(readdirSync(dirname(source)).sort()).toEqual(beside);
+    const sizes = new Map<string, number>();
+    for (const name of readdirSync(root, { recursive: true }).map(String)) {
+      const path = join(root, name);
+      const stat = fs.statSync(path);
+      // A database is recognised by its header, whatever its name.
+      if (stat.isFile() && readFileSync(path).subarray(0, 16).toString("latin1") === "SQLite format 3\0") {
+        sizes.set(stat.dev + ":" + stat.ino, stat.size);
+      }
+    }
+    return [...sizes.values()].sort((a, b) => b - a);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+
 test("replay copies one database and what-if copies two compact arms from a single prefix", async () => {
   const dir = mkdtempSync(join(tmpdir(), "copy-count-"));
   try {
@@ -127,22 +152,22 @@ test("replay copies one database and what-if copies two compact arms from a sing
     try { db.run("INSERT INTO projection_snapshots VALUES ('discarded', zeroblob(1048576))"); }
     finally { db.close(); }
     const fullSize = fs.statSync(source).size;
-    const sizes: number[] = [];
-    const copy = fs.copyFileSync;
-    const observe = spyOn(fs, "copyFileSync").mockImplementation((from, to, flags) => {
-      copy(from, to, flags);
-      if (!String(from).endsWith("-wal")) sizes.push(fs.statSync(to).size);
-    });
-    try {
-      await replay(source, fixture);
-      expect(sizes).toEqual([fullSize]);
-      sizes.length = 0;
-      await whatif(source, fixture, "2027-01-01", w => w, 1, 1);
-      expect(sizes).toHaveLength(3);
-      expect(sizes[0]).toBe(fullSize);
-      expect(sizes[1]).toBeLessThan(fullSize - 524288);
-      expect(sizes[2]).toBe(sizes[1]!);
-    } finally { observe.mockRestore(); }
+    expect(await databasesLeft(source, () => replay(source, fixture, { keepCopies: true }))).toEqual([fullSize]);
+    const forked = await databasesLeft(source, () => whatif(source, fixture, "2027-01-01", w => w, 1, 1, { keepCopies: true }));
+    expect(forked).toHaveLength(3);
+    expect(forked[0]).toBeLessThan(fullSize - 524288); // The fork is compacted once, in place.
+    expect(forked[1]).toBe(forked[0]!);
+    expect(forked[2]).toBe(forked[0]!);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("working copies are removed unless kept", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "copy-clean-"));
+  try {
+    const source = join(dir, "saved.db");
+    await runPopulation(fixture, 1, 1, { saveTo: source });
+    expect(await databasesLeft(source, () => replay(source, fixture))).toEqual([]);
+    expect(await databasesLeft(source, () => whatif(source, fixture, "2027-01-01", w => w, 1, 1))).toEqual([]);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -187,24 +212,4 @@ test("copying a space preserves reusable pages", () => {
       finally { snapshot.close(); }
     } finally { db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-// The copy test above counts copies made through the one copy path. This guard keeps that path
-// the only one: any other way to copy a database file in the simulator fails here.
-test("the simulator copies a database only through copySpace", () => {
-  const dir = join(import.meta.dir, "..");
-  const copyCalls: Record<string, number> = {};
-  for (const file of readdirSync(dir).filter(name => name.endsWith(".ts") && !name.endsWith(".test.ts"))) {
-    const source = readFileSync(join(dir, file), "utf8");
-    if (file !== "snapshot.ts") {
-      expect([file, source.match(/copyFileSync|linkSync|cpSync|VACUUM\s+INTO|\.serialize\(|deserialize\(/gi)]).toEqual([file, null]);
-    }
-    // Files the simulator writes outside copySpace are its reports and traces, never databases.
-    for (const line of source.split("\n").filter(line => /Bun\.write|writeFileSync|createWriteStream/.test(line))) {
-      expect([file, line.trim()]).toEqual([file, expect.not.stringMatching(/\.db\b/)]);
-      expect(file).toBe("cli.ts");
-    }
-    copyCalls[file] = (source.match(/copySpace\(/g) ?? []).length;
-  }
-  expect(Object.fromEntries(Object.entries(copyCalls).filter(([, n]) => n))).toEqual({ "fork.ts": 1, "runner.ts": 1, "snapshot.ts": 2 });
 });

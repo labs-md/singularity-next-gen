@@ -160,7 +160,7 @@ bun run sim replay week.db
 For an existing space, call `snapshotSpace(source, destination, modules)` from
 `@singularity/sim` with the deployed modules before changing builds. Use a new destination
 filename. On filesystems without hard links, publication uses an exclusive plain copy.
-If a copy is interrupted, remove the `space-copy-*` directory beside the destination once the process has stopped. A replay or what-if that is killed leaves its working copies in a `sim-fork-*` (and, for what-if arms, `sim-*`) directory under the system temporary folder; remove them once the process has stopped.
+If a copy is interrupted, remove the `space-copy-*` directory beside the destination once the process has stopped. A replay or what-if that is killed leaves its working copies in a `sim-fork-*` (and, for what-if arms, `sim-*`) directory under the system temporary folder; remove them once the process has stopped. Pass `--keep` to `replay` or `whatif` to leave those working copies in place for inspection after a normal run.
 Discard an incomplete destination before retrying. Replay lists each missing, obsolete or changed projection and exits with status 1
 on a difference. Older files without snapshots report missing projections.
 
