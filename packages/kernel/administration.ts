@@ -115,6 +115,10 @@ export function administer(space: Space, command: AdministrationCommand) {
     case "role.set": {
       const { id, permits } = command.input;
       const next = names(permits);
+      if (next.includes("*") && view.identities().some(holder => {
+        const identity = view.identity(holder)!;
+        return identity.kind !== "person" && identity.roles.includes(id);
+      })) throw new AdministrationRefusal("Only a person can hold a role that permits everything");
       keepAnOwner(person => view.identity(person)!.roles.some(name => name === id ? next.includes("*") : view.grantsAll(name)));
       return record(roleStream(id), "role.set", { permits: next });
     }

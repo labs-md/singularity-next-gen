@@ -222,6 +222,10 @@ test("ownership can only be changed by an owner in person, and a space always ke
     no(run("bot", "identity.assign", { id: "m", roles: ["owner"] }, "agent", "o"), "outside_role");
     no(run("bot", "identity.registerkey", { id: "o", device: "bot", publicKey: key }, "agent", "o"), "outside_role");
 
+    ok(run("o", "role.set", { id: "reader", permits: ["fact.add"] }));
+    ok(run("o", "identity.assign", { id: "bot", roles: ["reader"] }));
+    no(run("o", "role.set", { id: "reader", permits: ["*"] }), "refused_by_module");
+
     // The last owner cannot be removed, by anyone, including themselves.
     no(run("o", "identity.deactivate", { id: "o" }), "refused_by_module");
     no(run("o", "identity.assign", { id: "o", roles: [] }), "refused_by_module");
@@ -258,7 +262,7 @@ test("approval survives reopening and executes the held command once under concu
   expect(kernel.intake(held)).toEqual({ status: "held" });
   expect(kernel.intake(held)).toEqual({ status: "held" });
   expect(kernel.space.read({ stream: "gate:pending" })).toMatchObject([{ data: { command: held } }]);
-  const request = await approval(key);
+  const request = { ...await approval(key), intent: null };
   kernel.space.close();
   kernel = open();
   const other = open();
@@ -267,7 +271,7 @@ test("approval survives reopening and executes the held command once under concu
     expect(results.map(r => r.status).sort()).toEqual(["accepted", "accepted"]);
     expect(kernel.space.read({ stream: "fact:a" })).toMatchObject([{ actor, principal: "p", command: held.id, data: 11 }]);
     expect(kernel.space.read({ stream: "gate:pending" }).at(-1)).toMatchObject({
-      type: "gate.approved", actor: person, command: request.id, data: { signature: request.input.signature },
+      type: "gate.approved", actor: person, intent: { id: "i", v: 1 }, command: request.id, data: { signature: request.input.signature },
     });
     expect(await kernel.intake(request)).toEqual(results[0]);
   } finally { other.space.close(); }

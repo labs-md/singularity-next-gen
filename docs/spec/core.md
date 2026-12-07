@@ -55,7 +55,7 @@ type Command = {
   type: string                       // "quote.send"
   actor: Actor
   principal: string | null
-  intent: { id: string } | null      // required for every command except kernel administration
+  intent: { id: string } | null      // required for every command except administration and approval
   expects: Record<string, number>    // stream → streamVersion the issuer saw
   input: unknown
 }
@@ -68,7 +68,7 @@ Each command id is used once per space. A retry with identical content returns t
 1. The actor exists and is active.
 2. If the actor is an agent, it holds a delegation from the principal, and the command type is within both the principal's roles and the agent's own cap.
 3. If the actor is a person, the command type is within their roles.
-4. The intent exists and is active, unless the command is kernel administration.
+4. The intent exists and is active, unless the command is kernel administration or approval.
 5. Every stream in `expects` is still at that version.
 6. The module that owns the command type exists.
 
@@ -102,12 +102,12 @@ defineModule({
 - **Identities** (people, agents, code, connectors), **roles**, **delegations** and **intents** are kernel streams, written through kernel commands and recorded as events.
 - **Authority comes from people.** Only a person acts on their own authority. Agents, code and connectors always act for a person, through a delegation from that person, and only inside both the delegation's cap and the person's current roles. A delegation stops counting when either side is deactivated.
 - **Only the principal delegates.** A person, acting in person, can grant or revoke delegations of their own authority, never someone else's, and never beyond their own roles. An agent can never manage delegations, including its own.
-- **Owners.** A new space is set up once, on an empty log, with its first person holding the `owner` role, which permits every command type (`*`). Only a person can hold a role that permits everything.
+- **Owners.** A new space is set up once, on an empty log, with its first person holding the `owner` role, which permits every command type (`*`). Only a person can hold a role that permits everything. Setting a role to permit everything is refused while any non-person holds it.
 - **Ownership is protected.** Only an owner, acting in person, can change anything that creates, removes or reshapes an owner: a role that permits everything, assigning roles to an owner or assigning such a role, and deactivating an owner. A space always keeps at least one active owner: any change that would leave none is refused.
 - **Approval keys are personal.** Only a person, acting in person, can register an approval key, and only for themselves, because a key lets its holder approve as that person. Registration refuses a public key already held by another identity. A person can revoke their own device in person with `identity.revokekey`. The gate checks the current keys even for commands held before revocation.
 - **Intents** have goal, why, how it is checked, owner and what would change it. `intent.set`, `intent.changed` and `intent.retired` give direction a history.
 - **Border-crossing commands** are held: the kernel records `gate.held` with the command and the stream versions it relied on, and returns `held`.
-- **Approval** is a kernel command, `gate.approve`, that only a person can issue, carrying an **approval proof**: a signature over the SHA-256 digest of canonical JSON `{ spaceId, command }` made with a key registered to that person's device. Agents have no approval keys. In the first version the key is an Ed25519 key pair held by the person's client. A passkey can replace it later behind the same check.
+- **Approval** is a kernel command, `gate.approve`, that only a person can issue, carrying an **approval proof**: a signature over the SHA-256 digest of canonical JSON `{ spaceId, command }` made with a key registered to that person's device. The approval carries the held command's intent automatically. It needs no intent of its own. Agents have no approval keys. In the first version the key is an Ed25519 key pair held by the person's client. A passkey can replace it later behind the same check.
 - On approval the kernel re-runs intake and `decide` against the current facts. If a fact moved since the command was held, the approval fails and the command must be prepared again.
 - Every event records both the actor and the principal.
 

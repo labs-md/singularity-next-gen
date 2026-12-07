@@ -105,7 +105,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       return refuse("outside_role", "A person can only manage approval keys for themselves.");
     }
     const intent = command.intent && records.intent(command.intent.id);
-    if (!admin && !intent?.active) return refuse("intent_inactive", "The command needs an active intent.");
+    if (!admin && type !== "gate.approve" && !intent?.active) return refuse("intent_inactive", "The command needs an active intent.");
     if (!isObject(expects)) return refuse("invalid_input", "Expected a map of stream versions.");
     for (const [stream, expected] of Object.entries(expects)) {
       if (!Number.isSafeInteger(expected) || expected < 0) return refuse("invalid_input", "Expected a nonnegative stream version.");
