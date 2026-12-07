@@ -15,4 +15,4 @@ A command takes `id`, `intent`, `expects` and `input`. For example, the input to
 {"id":"request-1","intent":{"id":"delivery"},"expects":{"task:review":0},"input":{"id":"review","definitionOfDone":"Record the review"}}
 ```
 
-A read returns its result under `value`. A command returns `accepted` with events, `held`, or `refused` with a code and message. To approve a held command, read its space and command from `gate.held`, sign `approvalDigest(space, command)` with the person's registered device key, then submit the proof to `gate.approve`.
+A read returns its result under `value`. A command returns `accepted` with events, `held`, or `refused` with a code and message. To approve a held command, read its `spaceId` and command from `gate.held`, sign `approvalDigest(spaceId, command)` with the person's registered device key, then submit the proof to `gate.approve`.

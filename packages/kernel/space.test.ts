@@ -34,7 +34,7 @@ test("stores exact chained envelopes and reads inclusive boundaries in sequence 
   const { open, path } = fixture();
   const log = open();
   const [a,b,c] = log.appendBatch([input, { ...input, stream: "fact:b" }, input]);
-  const fields = { ...input, seq: 1, streamVersion: 1, space: "sample", prev: "", id: "event-1",
+  const fields = { ...input, seq: 1, streamVersion: 1, space: "sample", spaceId: log.id, prev: "", id: "event-1",
     at: "1970-01-01T00:00:01.000Z" };
   expect(a).toEqual({ ...fields, hash: createHash("sha256").update(canonicalJson(fields)).digest("hex") });
   expect([b.seq, b.streamVersion, b.prev]).toEqual([2, 1, a.hash]);

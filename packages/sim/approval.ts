@@ -28,7 +28,7 @@ export function approvals(borders: readonly string[]): Check {
         if (isObject(line.input) && typeof line.input.id === "string") operationOf.set(line.input.id, line.operation);
       }
       if (line.kind !== "event") continue;
-      const { type, stream, actor, data, command, space, seq } = line.event;
+      const { type, stream, actor, data, command, spaceId, seq } = line.event;
       if (type === "identity.keyregistered" && isObject(data) && typeof data.publicKey === "string") {
         keys.set(JSON.stringify([actor.id, data.device]), data.publicKey);
       } else if (type === "gate.held" && isObject(data)) {
@@ -39,12 +39,12 @@ export function approvals(borders: readonly string[]): Check {
         const request = held.get(stream);
         const raw = isObject(data) && keys.get(JSON.stringify([actor.id, data.device]));
         let valid = false;
-        if (!closed.has(stream) && request && raw && actor.kind === "person" && actor.id === (request.principal ?? request.actor.id) &&
+        if (spaceId && !closed.has(stream) && request && raw && actor.kind === "person" && actor.id === (request.principal ?? request.actor.id) &&
             isObject(data) && typeof data.signature === "string") {
           try {
             const key = createPublicKey({ type: "spki", format: "der",
               key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(raw, "base64")]) });
-            valid = verify(null, approvalDigest(space, request), key, Buffer.from(data.signature, "base64"));
+            valid = verify(null, approvalDigest(spaceId, request), key, Buffer.from(data.signature, "base64"));
           } catch { /* A malformed key or command cannot prove approval. */ }
         }
         closed.add(stream);

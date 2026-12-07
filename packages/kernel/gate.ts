@@ -17,8 +17,8 @@ export const approvalSchema: Schema = { type: "object", properties: {
 export function gateStream(commandId: string) { return "gate:" + commandId; }
 
 // Clients sign these 32 bytes and send the signature in standard base64.
-export function approvalDigest(space: string, command: Command) {
-  return Uint8Array.from(new Bun.CryptoHasher("sha256").update(canonicalJson({ space, command })).digest());
+export function approvalDigest(spaceId: string, command: Command) {
+  return Uint8Array.from(new Bun.CryptoHasher("sha256").update(canonicalJson({ spaceId, command })).digest());
 }
 
 export function pending(space: Space, id: string) {
@@ -34,7 +34,7 @@ export async function verifyApproval(space: Space, actor: string, proof: Approva
   const signature = Buffer.from(proof.signature, "base64");
   if (signature.length !== 64 || signature.toString("base64") !== proof.signature) return undefined;
   const publicKey = await crypto.subtle.importKey("raw", Buffer.from(key.publicKey, "base64"), "Ed25519", false, ["verify"]);
-  if (await crypto.subtle.verify("Ed25519", publicKey, signature, approvalDigest(space.name, held.command))) {
+  if (await crypto.subtle.verify("Ed25519", publicKey, signature, approvalDigest(space.id, held.command))) {
     return { eventHash: held.event.hash, publicKey: key.publicKey };
   }
 }

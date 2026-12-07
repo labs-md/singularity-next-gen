@@ -30,7 +30,7 @@ export async function run(world: World, scenario: Scenario, seed = scenario.seed
   const dir = mkdtempSync(join(tmpdir(), "sim-"));
   try {
     const kernel = openKernel(join(dir, "space.db"), world.userspace,
-      { clock: time.now, space: world.name, idGenerator: () => ids.next().toString(16) });
+      { clock: time.now, space: world.name, spaceIdGenerator: () => random(seed, "space", world.name).next().toString(16), idGenerator: () => ids.next().toString(16) });
     try {
       kernel.bootstrap(owner);
       const client = port(operations(kernel), observer, record);

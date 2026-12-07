@@ -146,7 +146,7 @@ async function session(transport: "cli" | "http" | "mcp") {
     const [held] = (await call("gate.held", {})).value;
     expect(held.command.actor).toEqual(agent.actor);
     expect(held.command.principal).toBe(agent.principal);
-    const signature = sign(null, approvalDigest(held.space, held.command), key).toString("base64");
+    const signature = sign(null, approvalDigest(held.spaceId, held.command), key).toString("base64");
     const proof = { held: post.id, signature, device: "test" };
     expect((await call("gate.approve", envelope(proof), agent)).code).toBe("approval_invalid");
     expect((await command("gate.approve", { ...proof, signature: "" })).code).toBe("approval_invalid");

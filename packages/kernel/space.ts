@@ -19,6 +19,8 @@ export interface EventInput {
 
 export interface Event extends EventInput {
   space: string;
+  /** Present on events written after space identifiers were introduced. */
+  spaceId?: string;
   seq: number;
   id: string;
   at: string;
@@ -29,6 +31,8 @@ export interface Event extends EventInput {
 
 export interface SpaceOptions {
   space?: string;
+  /** Reproducible space identity for simulated worlds. */
+  spaceIdGenerator?: () => string;
   clock?: () => Date;
   idGenerator?: () => string;
   catalog?: EventCatalog;
@@ -81,6 +85,9 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
       at TEXT GENERATED ALWAYS AS (json_extract(envelope, '$.at')),
       UNIQUE (stream, version)
     );
+    CREATE TABLE IF NOT EXISTS space_identity (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1), id TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS command_receipts (
       id TEXT PRIMARY KEY, content TEXT NOT NULL, result TEXT NOT NULL
     );
@@ -89,6 +96,13 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
     db.run("INSERT OR IGNORE INTO space VALUES (1, ?, 0)", [options.space ?? basename(path)]);
     const { name } = db.query<{ name: string }, []>("SELECT name FROM space").get()!;
     if (options.space !== undefined && options.space !== name) throw new Error("Space name mismatch");
+    const spaceId = db.transaction(() => {
+      const stored = db.query<{ id: string }, []>("SELECT id FROM space_identity").get();
+      if (stored) return stored.id;
+      const id = options.spaceIdGenerator?.() ?? crypto.randomUUID();
+      db.run("INSERT INTO space_identity VALUES (1, ?)", [id]);
+      return id;
+    }).immediate();
     const version = db.query<{ version: number }, [string]>(
       "SELECT coalesce(max(version), 0) AS version FROM events WHERE stream = ?",
     );
@@ -124,7 +138,7 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
         const now = clock().toISOString();
         const at = now < last ? last : now;
         last = at;
-        const fields = { space: name, seq: ++seq, id, at, type, v, stream,
+        const fields = { space: name, spaceId, seq: ++seq, id, at, type, v, stream,
           streamVersion: streamVersion(stream) + 1, actor, principal, intent, command, data, prev };
         const event = { ...fields, hash: hash(fields) };
         db.run("INSERT INTO events(seq, envelope) VALUES (?, ?)", [seq, canonicalJson(event)]);
@@ -156,7 +170,7 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
           try {
             const { hash: stored, ...fields } = JSON.parse(row.envelope);
             if (row.seq !== seq || fields.seq !== seq || fields.space !== name || fields.prev !== prev ||
-                fields.at < last || hash(fields) !== stored) return { ok: false as const, seq };
+                (fields.spaceId !== undefined && fields.spaceId !== spaceId) || fields.at < last || hash(fields) !== stored) return { ok: false as const, seq };
             prev = stored;
             last = fields.at;
           } catch { return { ok: false as const, seq }; }
@@ -178,7 +192,7 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
     }
 
     return {
-      name, catalog, streamVersion, read, verifyLog, storage,
+      name, id: spaceId, catalog, streamVersion, read, verifyLog, storage,
       commandReceipt(id: string) {
         return db.query<{ content: string; result: string }, [string]>(
           "SELECT content, result FROM command_receipts WHERE id = ?").get(id);

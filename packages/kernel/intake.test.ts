@@ -247,7 +247,7 @@ async function registerDevice(id = "p", second = false) {
   return crypto.subtle.importKey("pkcs8", Buffer.from("302e020100300506032b657004220420" + seed, "hex"), "Ed25519", false, ["sign"]);
 }
 
-async function approval(key: CryptoKey, target = held, space = kernel.space.name) {
+async function approval(key: CryptoKey, target = held, space = kernel.space.id) {
   const bytes = await crypto.subtle.sign("Ed25519", key, approvalDigest(space, target));
   return { ...command, id: "approve", type: "gate.approve", actor: person,
     input: { held: target.id, device: "device", signature: Buffer.from(bytes).toString("base64") } };
@@ -363,4 +363,16 @@ test("command receipts survive reopening and preserve the first decision", async
   expect(kernel.space.read()).toEqual(before);
   setup({ type: "intent.set", input: { id: "future", goal: "Add", why: "Measure", check: "Count", owner: "p", whatWouldChange: "Evidence" } });
   expect(await kernel.intake(missing)).toEqual(refusal);
+});
+
+test("approval binds to the stored id of a space, even when names match", async () => {
+  const other = openKernel(join(dir, "other.db"), [facts], { space: kernel.space.name });
+  try {
+    expect(other.space.id).toBeString();
+    expect(other.space.id).not.toBe(kernel.space.id);
+    const key = await registerDevice();
+    expect(kernel.intake(held)).toEqual({ status: "held" });
+    const request = await approval(key, held, other.space.id);
+    expect(await kernel.intake(request)).toMatchObject({ status: "refused", code: "approval_invalid" });
+  } finally { other.space.close(); }
 });

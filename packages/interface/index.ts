@@ -79,7 +79,7 @@ export function operations(kernel: Kernel) {
   read("gate.held", "gate.held", "List commands still waiting for approval.", empty, list, () => {
     const held = new Map<string, unknown>();
     for (const event of kernel.space.read()) {
-      if (event.type === "gate.held") held.set(event.stream, { space: event.space, command: (event.data as { command: Command }).command });
+      if (event.type === "gate.held") held.set(event.stream, { space: event.space, spaceId: kernel.space.id, command: (event.data as { command: Command }).command });
       else if (event.type.startsWith("gate.")) held.delete(event.stream);
     }
     return Array.from(held.values());

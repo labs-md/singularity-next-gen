@@ -31,8 +31,8 @@ export const scenarios = [scenario("send", {
     { actor: "owner", after: 10, async run(ctx) {
       const result = await ctx.call("gate.held", {});
       if (!isObject(result) || !Array.isArray(result.value) || result.value.length !== 1) throw new Error("Expected one held signal");
-      const held: { command: Command; space: string } = result.value[0];
-      await ctx.command("gate.approve", ctx.key!.proof(held.space, held.command), { intent: "goal" });
+      const held: { command: Command; spaceId: string } = result.value[0];
+      await ctx.command("gate.approve", ctx.key!.proof(held.spaceId, held.command), { intent: "goal" });
     } },
   ],
   expect: [refused("gate.held", "actor_unknown"), { name: "signal-delivered", inspect(lines) {

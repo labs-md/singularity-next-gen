@@ -18,6 +18,7 @@ Status: accepted for the first build. It settles the decisions on the [roadmap](
 ```ts
 type Event = {
   space: string          // the space this log belongs to
+  spaceId: string        // stored random identifier, separate from the space name
   seq: number            // position in the log, starting at 1, no gaps
   id: string             // unique id
   type: string           // "<noun>.<past-tense verb>", e.g. "quote.sent"
@@ -35,6 +36,8 @@ type Event = {
 }
 type Actor = { kind: "person" | "agent" | "code" | "connector" | "kernel"; id: string }
 ```
+
+Each space gets a random id at creation. Reopening the file keeps that id. An older space receives an id on first open after upgrade. Its existing events stay unchanged.
 
 - **Naming:** event types are `<noun>.<past-tense verb>` in lower case. Command types are `<noun>.<imperative verb>`.
 - **Versioning:** a change to an event's data shape creates a new version. Old events are never rewritten. The catalog holds an upcaster from each version to the next, and projections only see the latest version.
@@ -104,7 +107,7 @@ defineModule({
 - **Approval keys are personal.** Only a person, acting in person, can register an approval key, and only for themselves, because a key lets its holder approve as that person.
 - **Intents** have goal, why, how it is checked, owner and what would change it. `intent.set`, `intent.changed` and `intent.retired` give direction a history.
 - **Border-crossing commands** are held: the kernel records `gate.held` with the command and the stream versions it relied on, and returns `held`.
-- **Approval** is a kernel command, `gate.approve`, that only a person can issue, carrying an **approval proof**: a signature over the held command's hash made with a key registered to that person's device. Agents have no approval keys. In the first version the key is an Ed25519 key pair held by the person's client. A passkey can replace it later behind the same check.
+- **Approval** is a kernel command, `gate.approve`, that only a person can issue, carrying an **approval proof**: a signature over the SHA-256 digest of canonical JSON `{ spaceId, command }` made with a key registered to that person's device. Agents have no approval keys. In the first version the key is an Ed25519 key pair held by the person's client. A passkey can replace it later behind the same check.
 - On approval the kernel re-runs intake and `decide` against the current facts. If a fact moved since the command was held, the approval fails and the command must be prepared again.
 - Every event records both the actor and the principal.
 
