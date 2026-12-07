@@ -143,10 +143,22 @@ export const bookingRules: Check = {
   },
 };
 
+function inspectionMatches(proof: unknown, unit: string) {
+  if (typeof proof !== "string") return false;
+  try {
+    const record: unknown = JSON.parse(proof);
+    if (!isObject(record) || record.unit !== unit || typeof record.inspection !== "string") return false;
+    const checks = unit === "light-kit" ? ["lamps powered", "leads tested", "stands packed"] :
+      ["inputs tested", "speakers paired", "cables packed"];
+    const inspection = record.inspection.toLowerCase();
+    return checks.every(check => inspection.includes(check));
+  } catch { return false; }
+}
+
 export const preparation: Check = {
   name: "rental-preparation",
   inspect(lines) {
-    const bookings = new Map<string, { due: number; jobs: number; proofs: number; assigned: boolean }>();
+    const bookings = new Map<string, { due: number; unit: string; jobs: number; proofs: number; assigned: boolean }>();
     const assignments = new Map<string, { task: string; person: string; started?: number }>();
     const completions = new Map<string, { task: string; proof: unknown }>();
     const findings: string[] = [];
@@ -154,7 +166,7 @@ export const preparation: Check = {
       if (line.kind !== "event" || !isObject(line.event.data)) continue;
       const { type, data, actor, command } = line.event;
       const id = String(data.id);
-      if (type === "booking.confirmed") bookings.set(id, { due: Date.parse(String(data.date)), jobs: 0, proofs: 0, assigned: false });
+      if (type === "booking.confirmed") bookings.set(id, { due: Date.parse(String(data.date)), unit: String(data.unit), jobs: 0, proofs: 0, assigned: false });
       const job = bookings.get(id);
       if (type === "task.created" && job) job.jobs++;
       if (type === "assignment.proposed") {
@@ -166,6 +178,14 @@ export const preparation: Check = {
       if (assignment && actor.kind === "person" && actor.id === assignment.person) {
         if (type === "assignment.started") assignment.started = Date.parse(line.at);
         if (type === "assignment.completed" && assignment.started !== undefined && Date.parse(line.at) > assignment.started) {
+          const booking = bookings.get(assignment.task);
+          const packed = Date.parse(line.at);
+          if (booking) {
+            const minutes = booking.unit === "light-kit" ? 60 : 90;
+            if (packed - assignment.started < minutes * 60_000) findings.push("Preparation too short for " + assignment.task);
+            if (packed < booking.due - 3 * 86_400_000) findings.push("Preparation too early for " + assignment.task);
+            if (!inspectionMatches(data.proof, booking.unit)) findings.push("Invalid inspection proof for " + assignment.task);
+          }
           completions.set(String(command), { task: assignment.task, proof: data.proof });
         }
       }
@@ -199,7 +219,7 @@ export const disbursements: Check = {
     const owed = new Map<string, number>();
     const paid = new Set<string>();
     const purchases = new Set<string>();
-    const receipts = new Set<string>();
+    const receipts = new Map<string, string>();
     const pages = new Map<string, string>();
     const approved = new Set<string>();
     const usedReceipts = new Set<string>();
@@ -225,7 +245,8 @@ export const disbursements: Check = {
       const input = request?.input;
       if (type === "purchase.recorded") {
         if (data.credit !== "cash") findings.push("Purchase bypassed the cash account");
-        // The shop allows 600 minor units per supply purchase.
+        // A single supply item costs at least 300 minor units in this world.
+        if (Number(data.amount) < 300) findings.push("Purchase below supply minimum for " + data.id);
         if (Number(data.amount) > 600) findings.push("Purchase exceeds budget for " + data.id);
         const proof = isObject(data.proof) ? data.proof : {};
         const pointer = String(proof.pointer);
@@ -250,7 +271,7 @@ export const disbursements: Check = {
               typeof data.proof.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(data.proof.sha256)) {
             findings.push("Cash purchase differs from the approved proof or payment");
           }
-          receipts.add(id);
+          receipts.set(id, String(data.id));
         }
         continue;
       }
@@ -273,9 +294,9 @@ export const disbursements: Check = {
       if (owed.has(credit)) owed.set(credit, owed.get(credit)! + amount);
       if (owed.has(debit)) owed.set(debit, owed.get(debit)! - amount);
     }
-    for (const id of receipts) if (!approved.has("gate:" + id)) findings.push("Missing purchase approval for " + id);
+    for (const [id, purchase] of receipts) if (!approved.has("gate:" + id)) findings.push("Missing purchase approval for " + purchase);
     for (const id of purchases) if (!receipts.has(id)) findings.push("Cash purchase is missing its proof");
-    for (const id of receipts) if (!purchases.has(id)) findings.push("Cash purchase is missing its payment");
+    for (const id of receipts.keys()) if (!purchases.has(id)) findings.push("Cash purchase is missing its payment");
     return findings;
   },
 };

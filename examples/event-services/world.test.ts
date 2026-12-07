@@ -2,7 +2,7 @@ import { isObject, type Event } from "@singularity/kernel";
 import { expect, test } from "bun:test";
 import { eventIntent, logVerifies, run, signedRelease, type Context, type Line } from "@singularity/sim";
 import { erp } from "@singularity/modules";
-import { bank, crew, day, owner } from "./actors";
+import { bank, buySupply, crew, day, owner, submit } from "./actors";
 import { faultCoverage } from "./fault-coverage";
 import { bookingRules, disbursements, money, scoreboard } from "./reference";
 import world, { scenarios } from "./world";
@@ -119,7 +119,7 @@ test("the built-in border check catches cash payments that run without a hold", 
   expect(lines.filter(l => l.kind === "event" && l.event.type === "movement.posted" &&
     isObject(l.event.data) && ["payment", "purchase"].includes(String(l.event.data.id)))).toHaveLength(2);
   const cash = report.checks.find(c => c.name === "rental-disbursements")!.findings.join(" ");
-  expect(cash).toContain("Missing purchase approval");
+  expect(cash).toContain("Missing purchase approval for purchase");
   expect(cash).toContain("Missing purchase receipt");
   for (const operation of ["movement.post", "purchase.record"]) {
     expect(findings).toContain("Border command accepted without a hold: " + operation);
@@ -185,6 +185,38 @@ for (const defect of ["missing job", "late work", "unsigned purchase", "missing 
   });
 }
 
+for (const [defect, finding] of [
+  ["one-minute job", "Preparation too short"], ["early packing", "Preparation too early"],
+  ["placeholder proof", "Invalid inspection proof"],
+]) {
+  test("the reference rejects " + defect, async () => {
+    const broken = { ...crew, on: { ...crew.on, "booking.confirmed"(ctx: Context, event: Event) {
+      const { id, date, unit } = event.data as { id: string; date: string; unit: string };
+      const shift = defect === "early packing" ? day : Date.parse(date) - day - ctx.now().getTime();
+      ctx.after(shift, async ctx => {
+        await submit(ctx, "assignment.confirm", { id }, "capacity");
+        await submit(ctx, "assignment.start", { id }, "capacity");
+        const started = ctx.now().toISOString();
+        ctx.after((defect === "one-minute job" ? 1 : 60) * 60_000, ctx => submit(ctx, "assignment.complete", {
+          id, proof: defect === "placeholder proof" ? "records/" + id : JSON.stringify({
+            unit, started, packed: ctx.now().toISOString(), inspection: "Lamps powered, leads tested and stands packed",
+          }),
+        }, "capacity"));
+      });
+    } } };
+    const actors = world.actors.map(actor => actor === crew ? broken : actor);
+    const result = await run({ ...world, actors }, scenarios[0]);
+    expect(result.report.checks.find(c => c.name === "rental-preparation")?.findings).toContain(finding + " for request-a");
+  });
+}
+
+test("the reference rejects a signed one-unit purchase with a matching receipt", async () => {
+  const result = await run(world, { ...scenarios[0]!, expect: [], steps: [{ actor: "owner", after: 1,
+    run: ctx => buySupply(ctx, "tiny", "Replacement lead", 1) }] });
+  expect(result.report.checks.find(c => c.name === "rental-disbursements")?.findings)
+    .toEqual(["Purchase below supply minimum for tiny"]);
+});
+
 // Hand-made traces for each disbursement rule.
 function line(type: string, data: Record<string, unknown>, command: string | null = null, stream = "ledger"): Line {
   const at = "2027-01-04T00:00:00.000Z";
@@ -205,9 +237,9 @@ test("a payment to a supplier stays within the amount owed", () => {
 });
 
 test("a cash purchase needs its payment, and a second hold never replaces the first", () => {
-  const body = JSON.stringify({ item: "Lamp clips", quantity: 1, amount: 40 });
+  const body = JSON.stringify({ item: "Lamp clips", quantity: 1, amount: 400 });
   const proof = { pointer: "records/supplies", sha256: new Bun.CryptoHasher("sha256").update(body).digest("hex") };
-  const purchase = { id: "buy", debit: "supplies", credit: "cash", amount: 40, proof };
+  const purchase = { id: "buy", debit: "supplies", credit: "cash", amount: 400, proof };
   const held = line("gate.held", { command: { id: "buy", type: "purchase.record", input: purchase } }, "buy", "gate:buy");
   expect(disbursements.inspect([line("page.created", { id: proof.pointer, body }), held,
     line("purchase.recorded", purchase, "buy"), line("gate.approved", {}, "approval", "gate:buy")])).toEqual(["Cash purchase is missing its payment"]);

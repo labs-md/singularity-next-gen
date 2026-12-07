@@ -1,5 +1,5 @@
-import { defineModule, type Projection } from "@singularity/kernel";
-import { erp } from "@singularity/modules";
+import { defineModule, rebuild, type Projection } from "@singularity/kernel";
+import { erp, work } from "@singularity/modules";
 import { object, record, string } from "../../packages/modules/schema";
 
 export const prices = new Map([["light-kit", 2400], ["sound-kit", 3600]]);
@@ -92,5 +92,21 @@ export const rental = defineModule({
       const { id, customer, unit, date } = request;
       return record("booking.confirmed", "booking:" + id, { id, customer, unit, date });
     } },
+  },
+});
+
+// Staff need the date and equipment for their own open assignments, including after a fork.
+rental.queries.set("rental.shifts", {
+  permission: "rental.shifts", schema: object({}), outputSchema: { type: "array", items: { type: "object" } },
+  run(space, _, actor) {
+    const bookings = rebuild(space, requests);
+    const shifts = [];
+    for (const assignment of rebuild(space, work.projections.assignments).values()) {
+      if (assignment.assignee !== actor.id || !["proposed", "confirmed", "started"].includes(assignment.state)) continue;
+      const booking = bookings.get(assignment.task);
+      if (booking?.booked) shifts.push({ assignment: assignment.id, state: assignment.state,
+        id: booking.id, date: booking.date, unit: booking.unit });
+    }
+    return shifts;
   },
 });

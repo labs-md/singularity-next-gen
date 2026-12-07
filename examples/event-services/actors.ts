@@ -93,9 +93,7 @@ export const owner = actor("owner", { async setup(ctx) {
   },
   "gate.held"(ctx, event) {
     const { command } = event.data as { command: Command<{ id: string }> };
-    if (command.type === "purchase.record") {
-      ctx.after(10 * 60_000, ctx => approve(ctx, command.input.id));
-    } else if (command.input.id.startsWith("walk-in-")) {
+    if (command.type === "purchase.record" || command.input.id.startsWith("walk-in-")) {
       const delay = ctx.fault("lateApproval") ? 3 * day : (1 + Math.floor(ctx.random.draw() * 10)) * 60_000;
       ctx.after(delay, ctx => approve(ctx, command.input.id, undefined, command.type === "booking.confirm"));
     }
@@ -128,16 +126,14 @@ async function prepare(ctx: Context, assignment: string, booking: Booking, state
 }
 
 // A fork restores the log, but scheduled shifts live in the old scheduler.
+async function readShifts(ctx: Context) {
+  const result = await ctx.call("rental.shifts", {});
+  if (!isObject(result) || !Array.isArray(result.value)) throw new Error("Cannot read the preparation schedule");
+  return result.value as (Booking & { assignment: string; state: string })[];
+}
+
 async function resumeShift(ctx: Context) {
-  const assignments = await ctx.call("work.assignments", {});
-  const bookings = await ctx.call("rental.requests", {});
-  if (!isObject(assignments) || !isObject(assignments.value) || !isObject(bookings) || !isObject(bookings.value)) {
-    throw new Error("Cannot read the preparation schedule");
-  }
-  for (const row of Object.values(assignments.value)) {
-    if (!isObject(row) || row.assignee !== ctx.caller.actor.id || !["proposed", "confirmed", "started"].includes(String(row.state))) continue;
-    await prepare(ctx, String(row.id), bookings.value[String(row.task)] as Booking, String(row.state));
-  }
+  for (const shift of await readShifts(ctx)) await prepare(ctx, shift.assignment, shift, shift.state);
 }
 
 export const crew = actor("crew", { resume: resumeShift, on: {
@@ -151,11 +147,11 @@ export const crew = actor("crew", { resume: resumeShift, on: {
 
 export const relief = actor("relief", { resume: resumeShift, on: {
   async "assignment.proposed"(ctx, event) {
-    const { id, assignee, task } = event.data as { id: string; assignee: string; task: string };
+    const { id, assignee } = event.data as { id: string; assignee: string };
     if (assignee !== "relief") return;
-    const rows = await ctx.call("rental.requests", {});
-    if (!isObject(rows) || !isObject(rows.value)) throw new Error("Cannot read the rental schedule");
-    await prepare(ctx, id, rows.value[task] as Booking);
+    const shift = (await readShifts(ctx)).find(s => s.assignment === id);
+    if (!shift) throw new Error("Missing assigned rental " + id);
+    await prepare(ctx, id, shift);
   },
 } });
 
