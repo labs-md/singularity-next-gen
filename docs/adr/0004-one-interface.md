@@ -1,7 +1,7 @@
 # 0004. One interface for every client
 
 - Status: accepted
-- Date: 2026-12-07
+- Date: 2026-12-06
 
 ## Context
 

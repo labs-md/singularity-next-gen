@@ -1,7 +1,7 @@
 # 0005. Only a person's own act clears the gate
 
 - Status: accepted
-- Date: 2026-12-07
+- Date: 2026-12-06
 
 ## Context
 

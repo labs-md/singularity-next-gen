@@ -1,7 +1,7 @@
 # 0001. Intent is the root object
 
 - Status: accepted
-- Date: 2026-12-07
+- Date: 2026-12-06
 
 ## Context
 

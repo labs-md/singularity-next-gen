@@ -2,9 +2,13 @@
 
 **Actor.** Whoever issues a command: a person, an agent or code.
 
+**Boot card.** What the context fabric delivers when a person or an agent starts work: who they are, who they act for, the space, the task and the rules.
+
 **Capacity.** What the kernel knows about who and what can work, and when: people, agents, machines and equipment.
 
 **Catalog.** The list of every event type, with its schema, version, producer, consumers and owner.
+
+**Channel.** A place where people already communicate, such as a messaging app or a link, used as a way into the system.
 
 **Command.** A request to do something. Commands can be refused. Only events change state.
 
@@ -22,13 +26,19 @@
 
 **Intent.** What someone wants and why: goal, reason, how it is checked, owner, and what evidence would change it.
 
+**Interface.** The one set of operations, exposed as MCP, CLI and HTTP, that every client uses.
+
 **Module.** The code that decides commands for one area and records events. Business vocabulary lives in modules.
+
+**Owner.** The person or people who set a space's intents and hold its final approvals.
 
 **Principal.** The person on whose behalf an actor works.
 
 **Projection.** A view of state rebuilt from the event log.
 
 **Role.** A set of permissions and work. Roles are held by people or agents.
+
+**Seat.** A position, such as a steward, that a person or an agent can hold. Its state belongs to the seat, not to whoever holds it.
 
 **Shadow mode.** Running a task on real inputs without acting, to compare its results with what a person did.
 
@@ -37,6 +47,8 @@
 **Space.** One business, person or project, with its own intents, log and permissions.
 
 **Steward.** A seat that holds an area, its intents, a budget and its channels, and turns intent into commands. A bot or a person can hold it.
+
+**Subscription.** A standing request to be told when certain events happen. The kernel uses subscriptions to push context.
 
 **Userspace.** The intents, rules and modules that shape Singularity for one space.
 

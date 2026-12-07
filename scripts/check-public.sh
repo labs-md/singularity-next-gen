@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Blocks content that must never appear in this public repository.
-# Run before every commit. CI runs it on every push and pull request.
+# Run before every commit. CI will run it on every push and pull request.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 

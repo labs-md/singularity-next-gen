@@ -1,8 +1,8 @@
 # Architecture
 
-This page describes the target architecture. It is a design, not a description of running code. Decisions behind it are recorded in [docs/adr](adr/). Terms are defined in the [glossary](../GLOSSARY.md).
+This page describes the planned architecture. It is a design, not a description of running code. Decisions behind it are recorded in [docs/adr](adr/). Terms are defined in the [glossary](../GLOSSARY.md).
 
-An interactive version of the diagram is in [architecture/system-map.html](architecture/system-map.html). Open it in a browser.
+An interactive diagram is in [architecture/system-map.html](architecture/system-map.html). GitHub shows it as source: download the file and open it in a browser.
 
 ## The loop
 
@@ -12,7 +12,7 @@ Singularity runs one loop. Commands flow down and events flow back up.
 2. **The kernel takes it in.** Command intake checks who is acting, on whose behalf, which intent the command serves, and that the facts it relies on are still at the version it saw.
 3. **The gate holds what crosses a border.** Money, a message to the outside world and anything that cannot be undone wait for the person's own approval. Everything else passes straight through.
 4. **A module decides.** The module that owns the command checks it against the current facts and records one or more events.
-5. **The event log keeps them.** Events are appended and never changed. Each event records its type, version, actor, the person the actor works for, its intent and its data.
+5. **The event log keeps them.** Events are appended and never changed. Each event records its type, version, actor, the person the actor works for, its intent and its data. Events are chained so that any alteration is detected.
 6. **State and context are rebuilt.** Projections rebuild each module's views from the log. Subscriptions react to new events and push context to whoever acts next.
 7. **The next command follows.** It may come from the same person, a steward agent, a worker or a connector.
 
@@ -26,7 +26,7 @@ Every client uses the same interface: an MCP server, a CLI and an HTTP API over 
 
 - **The app**, for desktop and phone. Its home screen is built from the roles the person holds.
 - **Channels**, such as messaging apps and links, for people who should not have to install anything.
-- **Any agent.** An agent acting for a person holds that person's roles and permissions. The log records it as the agent, acting on behalf of the person.
+- **Any agent.** An agent acting for a person holds that person's roles and permissions, except that it can never clear the gate. The log records it as the agent, acting on behalf of the person.
 
 No action exists only behind a button. A parity check proves that the app, the MCP server and the CLI allow and refuse the same things.
 
@@ -44,7 +44,7 @@ The kernel has no business vocabulary.
 | Intents | Store intents and their versions. Refuse a command that names no intent. |
 | Command intake | Check actor, principal, intent and fact versions. Route the command to its module. |
 | Gate | Hold commands that cross a border until the person's own act clears them. |
-| Event log | Append events, chain them so they cannot be altered, enforce their schemas. |
+| Event log | Append events, chain them so that any alteration is detected, enforce their schemas. |
 | Event catalog | Describe every event type: schema, version, producer, consumers and owner. Generated from the TypeScript source. |
 | Projections | Rebuild module state from the log, for any point in time. |
 | Subscriptions | Deliver events to whoever needs them, and define the context contract. |
@@ -59,14 +59,14 @@ Context is not a layer. It runs through all of them. The kernel defines the cont
 | Boot | When a person or agent starts work, deliver a card: who they are, who they act for, which space, which intent or task, and the rules. |
 | Recall | Answer "what do I need for this?" with only what the caller may see, each item with its source and version. |
 | Capture | Take results back in. Anything an agent writes stays a claim until a person accepts it. |
-| Resolve | Turn a pointer into content through a connector, using the machine's own credentials. |
+| Resolve | Turn a pointer into content through a connector, using credentials that stay outside the context fabric. |
 | Push | When an event changes something, deliver the context to whoever acts next. |
 
 ### Modules
 
 Modules are where business vocabulary lives. They decide commands and record events. They store nothing of their own: their tables are projections of the log.
 
-- **Standard modules** ship with every userspace and can be replaced: CRM (people, organisations, conversations, deals), ERP (accounts, movements, receivables, payables, purchases), Work (tasks and assignments) and Knowledge (pages and their history).
+- **Standard modules** ship with every userspace and can be replaced: CRM (people, organizations, conversations, deals), ERP (accounts, movements, receivables, payables, purchases), Work (tasks and assignments) and Knowledge (pages and their history).
 - **Userspace modules** belong to one business or person, for example the way a particular company turns an inquiry into a booking.
 
 Modules share a small set of nouns: party, offer, agreement, job, resource, money and document.
@@ -83,7 +83,7 @@ We build what holds a business's own facts and work. We connect to what is a net
 Work goes to whoever fits the task:
 
 - **Agents**, external ones that people bring, or a built-in one that is always on.
-- **People.** A person does a task because it is required (a body, a place, a licence), because no agent does it well enough yet, or by choice.
+- **People.** A person does a task because it is required (a body, a place, a license), because no agent does it well enough yet, or by choice.
 - **Code**, for deterministic work such as computing prices or matching payments. Amounts never come from a model.
 
 ### Verification
@@ -91,6 +91,7 @@ Work goes to whoever fits the task:
 - **The simulator** runs the same kernel and modules on a copy of the log. It replays past events, adds invented ones and tries what-if situations. Every change runs there first.
 - **Shadow mode** runs a task on real inputs without acting, until its results match what a person would have done. Then the task is switched on, one at a time.
 - **Checks** cover kernel rules, driver contracts and interface parity. Every fault the simulator finds becomes a permanent check.
+- **Evaluations** measure how well agents read incoming messages, and how easily each role completes its core tasks: the person, the task, the context and a threshold. This is how the experience requirement in [decision 0012](adr/0012-the-experience-comes-first.md) is enforced.
 
 ## Spaces and userspaces
 
@@ -120,7 +121,7 @@ docs/
 ## Stack
 
 - **Language:** TypeScript throughout, in one monorepo.
-- **Deployment:** self-hosted. Development and the first deployments run on the owner's own machines over a private network.
+- **Deployment:** self-hosted. Development and the first deployments run on machines the owner controls, connected over a private network.
 - **Infrastructure:** [Alchemy](https://alchemy.run), infrastructure as TypeScript.
 - **App UI:** Vercel's AI SDK UI.
 - **Dependencies:** minimal. Each one is justified in the pull request that adds it.

@@ -5,6 +5,8 @@ node_modules/
 *.log
 .DS_Store
 coverage/
+*.pem
+*.key
 dist/
 .alchemy/
 .scratch/

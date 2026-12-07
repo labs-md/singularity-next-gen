@@ -1,10 +1,14 @@
 <!doctype html>
-<html><head><meta charset="utf-8">
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>Singularity system map</title>
 <style>
   @font-face { font-family: Virgil; src: url("https://unpkg.com/@excalidraw/excalidraw@0.17.6/dist/excalidraw-assets/Virgil.woff2") format("woff2"); font-display: block; }
   :root { --ink: var(--foreground, #1e1e1e); --bg: var(--background, #fff); --mut: var(--muted-foreground, #6b6b6b); --ln: var(--border, #d4d4d8); }
-  body { margin: 0; color: var(--ink); font-family: var(--font-sans, system-ui, sans-serif); }
+  @media (prefers-color-scheme: dark) { :root { --ink: var(--foreground, #e9e9ec); --bg: var(--background, #121214); --mut: var(--muted-foreground, #a1a1aa); --ln: var(--border, #3a3a40); } }
+  body { margin: 0; color: var(--ink); background: var(--bg); font-family: var(--font-sans, system-ui, sans-serif); }
+  .note { font: 14px Virgil, cursive; color: var(--mut); margin: 0 0 4px; }
   .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 2px 0 6px; }
   .bar button { font: 15px Virgil, cursive; color: var(--ink); background: transparent; border: 1.5px solid var(--ln); border-radius: 8px; padding: 4px 12px; cursor: pointer; }
   .bar button[aria-pressed="true"] { border-color: var(--ink); background: color-mix(in oklab, var(--ink) 8%, transparent); }
@@ -27,6 +31,7 @@
 <script src="https://cdn.jsdelivr.net/npm/roughjs@4.6.6/bundled/rough.js"></script>
 </head>
 <body>
+<p class="note">A design, not running software.</p>
 <div class="bar">
   <button id="fAll" aria-pressed="true">Everything</button>
   <button id="fV0" aria-pressed="false">First version</button>
@@ -54,16 +59,16 @@ const B = {
   intent: { n: 'Intents', s: 'goal · why · check · owner', k: 'intent', v0: 1, what: 'The root object: goal, why it matters, how it is checked, owner, and what evidence would change it. Versioned and stored as events. Every command names the intent it serves.', ex: '“Never promise the same date twice.” “Answer every inquiry quickly.”' },
   intake: { n: 'Command intake', s: 'who · for whom · version', k: 'kernel', v0: 1, what: 'Receives every command. Checks the actor, the principal, the intent, and that the facts the command relies on are still at the version it saw. Routes it to the module that decides.', ex: 'A quote prepared from an older version of a job’s details is refused.' },
   gate: { n: 'Gate', s: 'only your own act', k: 'kernel', v0: 1, what: 'Holds commands that cross a border: money, a message to the outside world, anything final. Only the person’s own act clears it. An agent saying “approved” does not count.', ex: 'Reserving a date internally passes through. Sending the confirmation to the customer waits for a tap.' },
-  log: { n: 'Event log', s: 'append-only · forever', k: 'kernel', v0: 1, what: 'The source of truth and the only thing that changes state. Each event carries its type, version, actor, principal, intent and data, and is chained so it cannot be altered.', ex: 'payment.received → date.reserved → message.sent → job.completed' },
+  log: { n: 'Event log', s: 'append-only · forever', k: 'kernel', v0: 1, what: 'The source of truth and the only thing that changes state. Each event carries its type, version, actor, principal, intent and data, and is chained so that any alteration is detected.', ex: 'payment.received → date.reserved → message.sent → job.completed' },
   catalog: { n: 'Event catalog', s: 'schemas · owners', k: 'kernel', v0: 1, what: 'Every event type with its schema, version, producer, consumers and owner. Generated from the TypeScript source and served to agents as context.' },
   projections: { n: 'Projections', s: 'state at any time', k: 'kernel', v0: 1, what: 'Rebuild each module’s views from the log, for any point in time. Tables are disposable; the log is not.' },
   subs: { n: 'Subscriptions', s: 'context contract', k: 'kernel', v0: 1, what: 'React to events and push the right context at the right time. Defines the context contract every context driver implements: boot, recall, capture, resolve, push.' },
   capacity: { n: 'Capacity', s: 'people · agents · equipment', k: 'kernel', v0: 1, what: 'Who and what can work, and when: people, agents, machines and equipment, with skills, hours and cost.', ex: 'One piece of equipment can serve one job per day.' },
-  crm: { n: 'CRM', s: 'people · conversations · deals', k: 'module', v0: 1, what: 'People and organisations, conversations and deals. A standard module in every userspace, replaceable.' },
+  crm: { n: 'CRM', s: 'people · conversations · deals', k: 'module', v0: 1, what: 'People and organizations, conversations and deals. A standard module in every userspace, replaceable.' },
   erp: { n: 'ERP', s: 'accounts · movements · owed', k: 'module', v0: 1, what: 'Accounts, movements, what is owed in both directions, purchases. Double-entry inside, plain words outside.' },
   work: { n: 'Work', s: 'tasks · assignments', k: 'module', v0: 1, what: 'Tasks with a definition of done and proof. Assignments go proposed → confirmed → done, for people and agents alike.' },
   knowledge: { n: 'Knowledge', s: 'pages · history', k: 'module', v0: 1, what: 'Pages with history and links.' },
-  sales: { n: 'Your process', s: 'inquiry → booking', k: 'company', v0: 1, what: 'A userspace module: one business’s own process, offers, prices and rules. Modelled by listing the events of the business with its owner.', ex: 'inquiry.received, quote.sent, deposit.received, date.reserved' },
+  sales: { n: 'Your process', s: 'inquiry → booking', k: 'company', v0: 1, what: 'A userspace module: one business’s own process, offers, prices and rules. Modeled by listing the events of the business with its owner.', ex: 'inquiry.received, quote.sent, deposit.received, date.reserved' },
   ops: { n: 'Operations', s: 'jobs · field work', k: 'company', v0: 1, what: 'A userspace module for delivering the work: assignments, arrival, reports and payouts.', ex: 'staff.confirmed, staff.arrived, job.completed, payout.owed' },
   spaces: { n: 'Other spaces', s: 'business · personal', k: 'company', v0: 0, what: 'More spaces on the same kernel, each with its own intents, log and permissions.' },
   context: { n: 'Context driver', s: 'UNVRS', k: 'driver', v0: 1, what: 'The default implementation of the context contract: identity and spaces, boot cards, recall, capture and pointers to outside files. A separate project, included as a git submodule. It runs through every layer, not only this row.' },
@@ -75,7 +80,7 @@ const B = {
   'c-social': { n: 'Social scheduling', s: 'posts', k: 'connector', v0: 1, what: 'Approved posts are scheduled through an outside tool.' },
   'w-agents': { n: 'External agents', s: 'bring your own', k: 'worker', v0: 1, what: 'Agents people already use, connected through the one interface and the harness contract.' },
   'w-builtin': { n: 'Built-in agent', s: 'always on', k: 'worker', v0: 1, what: 'For people without an agent, and for seats that must react at any hour. It has no privilege an external agent lacks. It starts in shadow mode and sends nothing until a person switches each task on.' },
-  'w-people': { n: 'People', s: 'hands-on · knowledge · relationship', k: 'worker', v0: 1, what: 'A person does a task because it is required (a body, a place, a licence), because no agent does it well enough yet, or by choice.' },
+  'w-people': { n: 'People', s: 'hands-on · knowledge · relationship', k: 'worker', v0: 1, what: 'A person does a task because it is required (a body, a place, a license), because no agent does it well enough yet, or by choice.' },
   'w-code': { n: 'Code', s: 'prices · matching', k: 'worker', v0: 1, what: 'Deterministic work such as computing prices and matching payments. Amounts never come from a model.' },
   sim: { n: 'Simulator', s: 'copy of the log', k: 'verify', v0: 1, what: 'The same kernel and modules on a copy of the log: replays, invented customers and what-if situations. Every change runs here first.' },
   checks: { n: 'Checks', s: 'rules · contracts · parity', k: 'verify', v0: 1, what: 'Kernel rule tests, driver contract tests and interface parity. Every fault the simulator finds becomes a permanent check.' },
@@ -116,7 +121,7 @@ const E = [
   ['c-payments', 'o-payments', 'notifications'], ['c-bank', 'o-bank', 'statements'], ['c-messaging', 'o-messaging', 'API'], ['c-docs', 'o-suite', 'API'], ['c-social', 'o-messaging', 'posts'],
   ['wdrivers', 'o-models', 'models'], ['context', 'c-docs', 'resolves files'], ['erp', 'o-tax', 'invoices'],
   ['sim', 'log', 'copy of'], ['sim', 'sales', 'same modules'], ['sim', 'checks', 'faults become'], ['checks', 'iface', 'parity'], ['checks', 'wdrivers', 'contract'], ['checks', 'context', 'contract'], ['evals', 'w-agents', 'measures'],
-  ['capacity', 'ops', 'staff, booths'],
+  ['capacity', 'ops', 'staff, equipment'],
 ];
 
 const svg = document.getElementById('d'), panel = document.getElementById('panel'), NS = 'http://www.w3.org/2000/svg';
@@ -164,7 +169,7 @@ function draw() {
         g.setAttribute('class', 'blk'); g.setAttribute('tabindex', '0'); g.setAttribute('role', 'button'); g.setAttribute('aria-label', b.n + ': ' + b.s);
         g.setAttribute('opacity', off ? .25 : dim ? .5 : 1);
         const fill = C[KIND[b.k][1]];
-        const dashed = b.k === 'outside' || b.dashed || !b.v0;
+        const dashed = b.dashed || !b.v0;
         g.appendChild(rc.rectangle(x, y, w, bh, o(Object.assign(fill ? { fill, fillStyle: 'hachure', hachureGap: 6, fillWeight: 1.1 } : {}, dashed ? { strokeLineDash: [6, 4] } : {}, id === sel ? { strokeWidth: 3, stroke: C.hi } : {}))));
         text(g, x + w / 2, y + bh / 2 - 8, b.n, nSize);
         text(g, x + w / 2, y + bh / 2 + 11, b.s, sSize, { opacity: .8 });
@@ -211,7 +216,7 @@ function renderPanel() {
   const b = B[sel];
   if (!b) { panel.innerHTML = '<h3>How to read it</h3>' +
     '<p>Commands flow down: a person or an agent asks, the kernel checks who is acting and why, the Gate holds anything that crosses a border, a module decides and records events. Events flow back up: state and context are rebuilt from the event log and pushed to whoever acts next.</p>' +
-    '<p><span class="k">Colours:</span> red people · blue interfaces and direction · purple kernel · yellow intents · orange modules · teal drivers and connectors · green workers · grey verification · no fill the outside world.</p>' +
+    '<p><span class="k">Colors:</span> red people · blue interfaces and direction · purple kernel · yellow intents · orange modules · teal drivers and connectors · green workers · grey verification · no fill the outside world.</p>' +
     '<p><span class="k">Dashed:</span> later, not in the first version. Use <em>First version</em> to see what the first release covers. Tap any block for what it does and how it connects; tap it again to clear.</p>'; return; }
   const links = [];
   E.forEach(([a, c, lab]) => { if (a === sel) links.push([c, lab, '→']); if (c === sel) links.push([a, lab, '←']); });

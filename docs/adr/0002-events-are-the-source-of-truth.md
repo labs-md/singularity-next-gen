@@ -1,7 +1,7 @@
 # 0002. The event log is the source of truth
 
 - Status: accepted
-- Date: 2026-12-07
+- Date: 2026-12-06
 
 ## Context
 

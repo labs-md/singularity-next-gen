@@ -1,7 +1,7 @@
 # 0009. The context fabric is a driver, developed as its own project
 
 - Status: accepted
-- Date: 2026-12-07
+- Date: 2026-12-06
 
 ## Context
 

@@ -1,7 +1,7 @@
 # 0007. Standard modules, and what we build versus connect
 
 - Status: accepted
-- Date: 2026-12-07
+- Date: 2026-12-06
 
 ## Context
 

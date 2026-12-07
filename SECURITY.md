@@ -4,7 +4,7 @@
 
 Please report vulnerabilities privately through GitHub: open the **Security** tab of this repository and choose **Report a vulnerability**.
 
-Include what you found, how to reproduce it and what an attacker could do with it. We will acknowledge your report and keep you informed while we work on it.
+Include what you found, how to reproduce it and what an attacker could do with it. We aim to acknowledge reports within 7 days and will keep you informed while we work on them.
 
 Please do not open a public issue or discussion for a vulnerability.
 

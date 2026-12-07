@@ -1,7 +1,7 @@
 # 0008. One TypeScript monorepo with minimal dependencies
 
 - Status: accepted
-- Date: 2026-12-07
+- Date: 2026-12-06
 
 ## Context
 

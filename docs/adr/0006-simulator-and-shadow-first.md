@@ -1,7 +1,7 @@
 # 0006. Simulator first, then shadow, then live
 
 - Status: accepted
-- Date: 2026-12-07
+- Date: 2026-12-06
 
 ## Context
 

@@ -23,4 +23,4 @@ Issues and the roadmap live in this repository's GitHub issues. See `docs/agents
 
 ### Domain docs
 
-Single context: `GLOSSARY.md` and `docs/adr/` at the repository root. See `docs/agents/domain.md`.
+`GLOSSARY.md` and `docs/adr/` at the repository root. See `docs/agents/domain.md`.

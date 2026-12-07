@@ -4,11 +4,13 @@ Thank you for your interest in Singularity.
 
 ## Pull requests
 
-We are not accepting pull requests yet. The core is still being designed, and outside changes would be hard to review well at this stage. Pull requests are limited to the maintainers until the core is stable. We will announce here when that changes, together with how contributions will be licensed.
+We do not accept pull requests yet. The core is still being designed, and outside changes would be hard to review well at this stage, so pull requests are limited to collaborators. You are free to fork the project under the MIT license. We will announce here when this changes, together with how contributions will be signed off.
+
+Please do not paste patches into issues. Describe the problem or the idea instead.
 
 ## Issues
 
-Issues are welcome:
+Issues and [discussions](https://github.com/labs-md/singularity-next-gen/discussions) are welcome:
 
 - **Bug reports**, once there is code to run.
 - **Questions** about the design or the roadmap.
@@ -18,7 +20,7 @@ Please search existing issues first. Use the templates; they ask for what we nee
 
 ## The roadmap
 
-The plan lives in the issue tracker as a map of decisions. Start from the issue labelled [`wayfinder:map`](https://github.com/labs-md/singularity-next-gen/issues?q=label%3Awayfinder%3Amap). Comments on open decisions are welcome.
+The plan lives in the issue tracker as a map of open decisions. Start from the [roadmap](https://github.com/labs-md/singularity-next-gen/issues?q=label%3Awayfinder%3Amap). Comments on open decisions are welcome.
 
 ## Security
 
