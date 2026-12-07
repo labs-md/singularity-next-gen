@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openKernel, type Command, type CommandResult } from "./index";
+import { isBusy, openKernel, type Command, type CommandResult } from "./index";
 
 function command(id: string): Command {
   return { id, type: "role.set", actor: { kind: "person", id: "owner" }, principal: null,
@@ -86,6 +86,8 @@ test("concurrent processes account for every command and share retry receipts", 
         }
       }
     }
+    // Every writer gets commands through, so a run where everything was refused cannot pass.
+    for (const results of reports) expect(results.some(result => result.status === "accepted")).toBe(true);
     expect(kernel.space.head()).toBe(3 + accepted.size);
     for (const id of submitted) {
       const receipt = kernel.space.commandReceipt(id);
@@ -107,3 +109,31 @@ test("concurrent processes account for every command and share retry receipts", 
     rmSync(dir, { recursive: true, force: true });
   }
 }, 15000);
+
+test("writes outside intake wait for the lock instead of failing, within their time limit", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "writers-"));
+  const path = join(dir, "space.db");
+  const kernel = openKernel(path, []);
+  const other = new Database(path);
+  try {
+    kernel.bootstrap("owner");
+    const watch = kernel.space.subscribe("watch", ["identity.registered"]);
+    const first = watch.next()!;
+    // Another process holds the write lock for a while, as a busy command line would.
+    other.run("BEGIN IMMEDIATE");
+    const started = performance.now();
+    setTimeout(() => other.run("COMMIT"), 300);
+    await kernel.space.writeWhenFree(() => watch.acknowledge(first.seq));
+    expect(performance.now() - started).toBeGreaterThanOrEqual(250);
+    expect(watch.next()?.seq).not.toBe(first.seq);
+    // With a time limit, a lock that is never released ends in a busy error, not a hang.
+    other.run("BEGIN IMMEDIATE");
+    const error = await kernel.space.writeWhenFree(() => kernel.space.subscribe("late", ["role.set"]), 100).catch(e => e);
+    expect(isBusy(error)).toBe(true);
+    other.run("ROLLBACK");
+  } finally {
+    other.close();
+    kernel.space.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

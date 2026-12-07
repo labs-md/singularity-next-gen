@@ -38,6 +38,11 @@ export interface SpaceOptions {
   catalog?: EventCatalog;
 }
 
+/** True when another process holds the space's write lock. */
+export function isBusy(error: unknown) {
+  return error instanceof SQLiteError && (error.errno & 255) === 5;
+}
+
 export class StreamConflict extends Error {
   constructor(readonly stream: string, readonly expected: number, readonly actual: number) {
     super("Stream " + stream + " is at version " + actual + ", expected " + expected);
@@ -246,6 +251,21 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
         return () => closeListeners.delete(listener);
       },
       readTransaction<T>(run: () => T): T { return released(() => db.transaction(run).deferred()); },
+      /**
+       * Run one write (a single statement or one transaction) once the space is free: while another
+       * process holds the write lock, retry with backoff. A busy start has run no application code,
+       * so retrying is safe. After `timeoutMs` the busy error is thrown.
+       */
+      async writeWhenFree<T>(run: () => T, timeoutMs = Number.POSITIVE_INFINITY): Promise<T> {
+        const deadline = performance.now() + timeoutMs;
+        for (let delay = 10; ; delay = Math.min(delay * 2, 200)) {
+          db.run("PRAGMA busy_timeout = 0");
+          try { return run(); }
+          catch (error) { if (!isBusy(error) || performance.now() >= deadline) throw error; }
+          finally { db.run("PRAGMA busy_timeout = 5000"); }
+          await Bun.sleep(delay);
+        }
+      },
       // A busy BEGIN has run no application code. Only that failure is safe to retry.
       tryWrite<T>(run: () => T): T | undefined {
         let started = false;
@@ -256,7 +276,7 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
             return run();
           }).immediate());
         } catch (error) {
-          if (!started && error instanceof SQLiteError && (error.errno & 255) === 5) return undefined;
+          if (!started && isBusy(error)) return undefined;
           throw error;
         } finally {
           db.run("PRAGMA busy_timeout = 5000");

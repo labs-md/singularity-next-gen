@@ -14,7 +14,10 @@ async function serve(dir: string) {
     checkIdentity(path, expectedId(lock));
     const app = runtime(path);
     try {
-      const gates = app.kernel.space.subscribe("server.gates", ["gate.held"]);
+      // Other processes (the command line, for example) may write to the same space. Every write the
+      // service makes waits for the lock instead of failing.
+      const space = app.kernel.space;
+      const gates = await space.writeWhenFree(() => space.subscribe("server.gates", ["gate.held"]), 30_000);
       const server = serveHttp(app.api, request => {
         const auth = request.headers.get("Authorization");
         return auth?.startsWith("Bearer ") ? app.authenticate(auth.slice(7)) : null;
@@ -32,7 +35,7 @@ async function serve(dir: string) {
           if (next) {
             await new Promise<void>((resolve, reject) => process.stdout.write(
               JSON.stringify({ type: next.type, seq: next.seq }) + "\n", err => err ? reject(err) : resolve()));
-            gates.acknowledge(next.seq);
+            await space.writeWhenFree(() => gates.acknowledge(next.seq));
           } else {
             await Bun.sleep(100);
           }
