@@ -1,0 +1,13 @@
+PASS event-services / lateApproval (seed 1)
+Trace SHA-256 a6a04cf35f34bc2e6bb373bd33ee33bf84065cdcc51928db9bdf4c690e0567f4
+scenario-steps-complete passed
+events-name-intent passed
+border-commands-have-signed-approval passed
+log-verifies passed
+unique-bookings-with-deposits passed
+customer-and-cash-borders passed
+money-balances passed
+rental-scoreboard passed
+gate.approve after delay passed
+gate.approve refused with stale passed
+quote.sent count 0 for request-a passed

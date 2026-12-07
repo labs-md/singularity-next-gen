@@ -1,0 +1,15 @@
+PASS event-services / happy-path (seed 1)
+Trace SHA-256 f0308bb31323290c0a995969869a0980ae407e071f68fcb80a39f7be144cae25
+scenario-steps-complete passed
+events-name-intent passed
+border-commands-have-signed-approval passed
+log-verifies passed
+unique-bookings-with-deposits passed
+customer-and-cash-borders passed
+money-balances passed
+rental-scoreboard passed
+booking.confirmed count 1 for request-a passed
+task.proved count 1 for request-a passed
+balance.matched count 1 for request-a passed
+purchase.recorded count 1 for cables passed
+invoice-settled-after-purchase passed

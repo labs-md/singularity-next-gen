@@ -1,0 +1,49 @@
+{
+  "world": "event-services",
+  "scenario": "staffDeclines",
+  "seed": 1,
+  "checks": [
+    {
+      "name": "scenario-steps-complete",
+      "findings": []
+    },
+    {
+      "name": "events-name-intent",
+      "findings": []
+    },
+    {
+      "name": "border-commands-have-signed-approval",
+      "findings": []
+    },
+    {
+      "name": "log-verifies",
+      "findings": []
+    },
+    {
+      "name": "unique-bookings-with-deposits",
+      "findings": []
+    },
+    {
+      "name": "customer-and-cash-borders",
+      "findings": []
+    },
+    {
+      "name": "money-balances",
+      "findings": []
+    },
+    {
+      "name": "rental-scoreboard",
+      "findings": []
+    },
+    {
+      "name": "assignment.rejected count 1 for crew",
+      "findings": []
+    },
+    {
+      "name": "task.proved count 1 for request-a",
+      "findings": []
+    }
+  ],
+  "passed": true,
+  "traceHash": "695fdc709e437ec48e8304e9bbba4b4ee4c7f9a082bc7e04e62d22741cc201cc"
+}

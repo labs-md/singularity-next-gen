@@ -1,0 +1,13 @@
+PASS event-services / lateMessage (seed 1)
+Trace SHA-256 2a48641c3beeb8fe36b84ca48c9ee1477c5f6a1e4766d140180bef37ba1f9616
+scenario-steps-complete passed
+events-name-intent passed
+border-commands-have-signed-approval passed
+log-verifies passed
+unique-bookings-with-deposits passed
+customer-and-cash-borders passed
+money-balances passed
+rental-scoreboard passed
+inquiry.reschedule after delay passed
+inquiry.reschedule refused with refused_by_module passed
+inquiry.rescheduled count 0 for request-a passed

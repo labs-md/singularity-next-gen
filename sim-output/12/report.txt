@@ -1,0 +1,13 @@
+PASS event-services / workerSilent (seed 1)
+Trace SHA-256 56a397e61a7c193dae29bafea7863dff39fe62be5445683633425f71f8ae6a2c
+scenario-steps-complete passed
+events-name-intent passed
+border-commands-have-signed-approval passed
+log-verifies passed
+unique-bookings-with-deposits passed
+customer-and-cash-borders passed
+money-balances passed
+rental-scoreboard passed
+rental.requests after delay passed
+inquiry.received count 1 for request-a passed
+quote.prepared count 0 for request-a passed

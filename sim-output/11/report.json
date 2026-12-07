@@ -1,0 +1,49 @@
+{
+  "world": "event-services",
+  "scenario": "workerWrong",
+  "seed": 1,
+  "checks": [
+    {
+      "name": "scenario-steps-complete",
+      "findings": []
+    },
+    {
+      "name": "events-name-intent",
+      "findings": []
+    },
+    {
+      "name": "border-commands-have-signed-approval",
+      "findings": []
+    },
+    {
+      "name": "log-verifies",
+      "findings": []
+    },
+    {
+      "name": "unique-bookings-with-deposits",
+      "findings": []
+    },
+    {
+      "name": "customer-and-cash-borders",
+      "findings": []
+    },
+    {
+      "name": "money-balances",
+      "findings": []
+    },
+    {
+      "name": "rental-scoreboard",
+      "findings": []
+    },
+    {
+      "name": "quote.prepare refused with refused_by_module",
+      "findings": []
+    },
+    {
+      "name": "quote.prepared count 0 for request-a",
+      "findings": []
+    }
+  ],
+  "passed": true,
+  "traceHash": "8593ae0fb777db8182e42b1ddf229b3f3d97ab41c42dae4ab391afc791251c31"
+}

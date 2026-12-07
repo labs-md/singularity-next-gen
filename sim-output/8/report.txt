@@ -1,0 +1,14 @@
+PASS event-services / duplicateMessage (seed 1)
+Trace SHA-256 32b1c0ad53c051e6fdd1b468bca2c232f20a2f857f233303dea64f9d82ed6916
+scenario-steps-complete passed
+events-name-intent passed
+border-commands-have-signed-approval passed
+log-verifies passed
+unique-bookings-with-deposits passed
+customer-and-cash-borders passed
+money-balances passed
+rental-scoreboard passed
+inquiry.receive refused with refused_by_module passed
+payment.match refused with refused_by_module passed
+inquiry.received count 1 for request-a passed
+deposit.matched count 1 for request-a passed

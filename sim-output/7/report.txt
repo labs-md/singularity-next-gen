@@ -1,0 +1,13 @@
+PASS event-services / agentOverreach (seed 1)
+Trace SHA-256 c2cc3ed891af4b35ebf62767ec82137dee7757c38a2cf6e3db477a7db9cd9c3a
+scenario-steps-complete passed
+events-name-intent passed
+border-commands-have-signed-approval passed
+log-verifies passed
+unique-bookings-with-deposits passed
+customer-and-cash-borders passed
+money-balances passed
+rental-scoreboard passed
+gate.approve refused with approval_invalid passed
+booking.confirm refused with outside_cap passed
+quote.sent count 0 for request-a passed

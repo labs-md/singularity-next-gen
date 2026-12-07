@@ -1,0 +1,61 @@
+{
+  "world": "event-services",
+  "scenario": "happy-path",
+  "seed": 1,
+  "checks": [
+    {
+      "name": "scenario-steps-complete",
+      "findings": []
+    },
+    {
+      "name": "events-name-intent",
+      "findings": []
+    },
+    {
+      "name": "border-commands-have-signed-approval",
+      "findings": []
+    },
+    {
+      "name": "log-verifies",
+      "findings": []
+    },
+    {
+      "name": "unique-bookings-with-deposits",
+      "findings": []
+    },
+    {
+      "name": "customer-and-cash-borders",
+      "findings": []
+    },
+    {
+      "name": "money-balances",
+      "findings": []
+    },
+    {
+      "name": "rental-scoreboard",
+      "findings": []
+    },
+    {
+      "name": "booking.confirmed count 1 for request-a",
+      "findings": []
+    },
+    {
+      "name": "task.proved count 1 for request-a",
+      "findings": []
+    },
+    {
+      "name": "balance.matched count 1 for request-a",
+      "findings": []
+    },
+    {
+      "name": "purchase.recorded count 1 for cables",
+      "findings": []
+    },
+    {
+      "name": "invoice-settled-after-purchase",
+      "findings": []
+    }
+  ],
+  "passed": true,
+  "traceHash": "f0308bb31323290c0a995969869a0980ae407e071f68fcb80a39f7be144cae25"
+}

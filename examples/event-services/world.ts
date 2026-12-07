@@ -9,4 +9,7 @@ export default world({
   people: { owner: "owner" }, actors: [customers, owner, inbox, bank, steward, actor("crew"), actor("relief")],
   observations: ["rental.requests", "erp.ledger"].map(operation => ({ operation, input: {} })),
   invariants: [bookingRules, borders, money, scoreboard],
+  // From the reference: these always cross a border. Cash payments depend on the account, so the
+  // `borders` invariant above checks those.
+  borders: ["quote.send", "booking.confirm"],
 });

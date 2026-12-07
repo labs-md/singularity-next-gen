@@ -1,0 +1,14 @@
+PASS event-services / wrongReference (seed 1)
+Trace SHA-256 d200e4bfa6252d04803ceaf5b4a0ad358cbd08d8dad3186d5daae29d88041286
+scenario-steps-complete passed
+events-name-intent passed
+border-commands-have-signed-approval passed
+log-verifies passed
+unique-bookings-with-deposits passed
+customer-and-cash-borders passed
+money-balances passed
+rental-scoreboard passed
+movement.post refused with refused_by_module passed
+payment.match refused with refused_by_module passed
+deposit.matched count 0 for request-a passed
+booking.confirmed count 0 for request-a passed

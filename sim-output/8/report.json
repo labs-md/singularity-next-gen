@@ -1,0 +1,57 @@
+{
+  "world": "event-services",
+  "scenario": "duplicateMessage",
+  "seed": 1,
+  "checks": [
+    {
+      "name": "scenario-steps-complete",
+      "findings": []
+    },
+    {
+      "name": "events-name-intent",
+      "findings": []
+    },
+    {
+      "name": "border-commands-have-signed-approval",
+      "findings": []
+    },
+    {
+      "name": "log-verifies",
+      "findings": []
+    },
+    {
+      "name": "unique-bookings-with-deposits",
+      "findings": []
+    },
+    {
+      "name": "customer-and-cash-borders",
+      "findings": []
+    },
+    {
+      "name": "money-balances",
+      "findings": []
+    },
+    {
+      "name": "rental-scoreboard",
+      "findings": []
+    },
+    {
+      "name": "inquiry.receive refused with refused_by_module",
+      "findings": []
+    },
+    {
+      "name": "payment.match refused with refused_by_module",
+      "findings": []
+    },
+    {
+      "name": "inquiry.received count 1 for request-a",
+      "findings": []
+    },
+    {
+      "name": "deposit.matched count 1 for request-a",
+      "findings": []
+    }
+  ],
+  "passed": true,
+  "traceHash": "32b1c0ad53c051e6fdd1b468bca2c232f20a2f857f233303dea64f9d82ed6916"
+}
