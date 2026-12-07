@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openKernel } from "../index";
+import { openKernel } from "@singularity/kernel";
 
 test("a live context cursor starts at the head and resumes after reopening the space", () => {
   const dir = mkdtempSync(join(tmpdir(), "context-cursor-"));

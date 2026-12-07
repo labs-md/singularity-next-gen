@@ -4,7 +4,7 @@ import { join } from "node:path";
 import type { ContractFixture } from "@labs-md/unvrs/contract";
 import type { Resolver, SourceEvent, SourceItem } from "@labs-md/unvrs";
 import { defineModule, kernelRecords, openKernel, type CommandResult } from "@singularity/kernel";
-import { knowledge } from "@singularity/modules";
+import { knowledge, work } from "@singularity/modules";
 import { bootstrapSpace, operations, type Caller } from "../../interface";
 import { SpaceContext } from "../index";
 
@@ -49,7 +49,7 @@ const owner: Caller = { actor: { id: "owner", kind: "person" }, principal: null 
 export async function openFixture() {
   const dir = mkdtempSync(join(tmpdir(), "context-"));
   let seq = 0;
-  const kernel = openKernel(join(dir, "space.db"), [knowledge, notebook], {
+  const kernel = openKernel(join(dir, "space.db"), [knowledge, work, notebook], {
     space: "workspace", idGenerator: () => String(++seq),
   });
   bootstrapSpace(kernel, owner.actor.id);
