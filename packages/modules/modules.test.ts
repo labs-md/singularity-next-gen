@@ -122,11 +122,10 @@ test("replays revisions, links and permissions as of each event", async () => {
     { title: page.title, body: page.body, version: 1 },
     { title: revised.title, body: revised.body, version: 2 },
   ]);
-  expect(read()?.links).toEqual([]);
-  await accept("page.setpermissions", { id: linked.target, readRoles: ["owner"] });
+  // Owners read every page and every link, whatever its read roles.
   expect(read()?.links).toEqual([linked.target]);
   await accept("page.setpermissions", { id: page.id, readRoles: [] });
-  expect(read()).toBeUndefined();
+  expect(read()?.links).toEqual([linked.target]);
   const historical = rebuild(kernel.space, knowledge.projections.pages, { throughSeq: created });
   expect(historical.get(page.id)).toEqual({ history: [{ title: page.title, body: page.body, version: 1 }],
     readRoles: ["owner"], links: [] });

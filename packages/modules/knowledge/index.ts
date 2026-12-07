@@ -87,9 +87,11 @@ export function readPage(space: Space, id: string, actor: Actor, principal: stri
       if (!principal || !records.delegationPermits(actor.id, principal, "page.read")) return;
       roles = records.identity(principal)!.roles;
     }
+    // Owners read every page; everyone else reads pages shared with one of their roles.
+    const owner = records.isOwner(actor.kind === "person" ? actor.id : principal!);
     const index = rebuild(space, pages);
     function visible(page: Page | undefined) {
-      return page?.readRoles.some(role => roles.includes(role));
+      return !!page && (owner || page.readRoles.some(role => roles.includes(role)));
     }
     const page = index.get(id);
     if (!page || !visible(page)) return;
