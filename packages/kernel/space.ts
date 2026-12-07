@@ -1,3 +1,4 @@
+import { subscriptions } from "./subscriptions";
 import { Database } from "bun:sqlite";
 import { basename } from "node:path";
 import { EventCatalog } from "./catalog";
@@ -160,6 +161,9 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
 
     return {
       name, catalog, streamVersion, read, verifyLog, storage,
+      subscribe: subscriptions(db),
+      // Keep intake checks and the resulting append on the same writable snapshot.
+      transaction<T>(run: () => T): T { return db.transaction(run).immediate(); },
       append(input: EventInput, expects: Readonly<Record<string, number>> = {}) {
         return appendBatch.immediate([input], expects)[0];
       },

@@ -1,0 +1,29 @@
+import type { Database } from "bun:sqlite";
+import type { Event } from "./space";
+
+export function subscriptions(db: Database) {
+  db.run(`CREATE TABLE IF NOT EXISTS subscriptions (
+    name TEXT PRIMARY KEY, filter TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0
+  )`);
+  return function subscribe(name: string, types: readonly string[]) {
+    if (!name.trim() || !types.length) throw new Error("Expected a subscriber and event types");
+    const filter = JSON.stringify([...new Set(types)].sort());
+    db.run("INSERT OR IGNORE INTO subscriptions(name, filter) VALUES (?, ?)", [name, filter]);
+    const stored = db.query<{ filter: string }, [string]>("SELECT filter FROM subscriptions WHERE name = ?").get(name)!;
+    if (stored.filter !== filter) throw new Error("Subscriber already uses another filter");
+
+    const pending = db.query<{ envelope: string }, [string]>(`
+      SELECT envelope FROM events, subscriptions
+      WHERE name = ? AND seq > cursor AND json_extract(envelope, '$.type') IN (SELECT value FROM json_each(filter))
+      ORDER BY seq LIMIT 1`);
+    function next(): Event | undefined {
+      const row = pending.get(name);
+      return row ? JSON.parse(row.envelope) : undefined;
+    }
+    const acknowledge = db.transaction((seq: number) => {
+      if (next()?.seq !== seq) throw new Error("Expected the next matching event");
+      db.run("UPDATE subscriptions SET cursor = ? WHERE name = ?", [seq, name]);
+    });
+    return { next, acknowledge: (seq: number) => acknowledge.immediate(seq) };
+  };
+}
