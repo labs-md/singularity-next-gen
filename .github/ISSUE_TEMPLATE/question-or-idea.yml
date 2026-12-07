@@ -1,0 +1,16 @@
+name: Question or idea
+description: Ask about the design or the roadmap, or suggest something.
+labels: ["question"]
+body:
+  - type: textarea
+    id: body
+    attributes:
+      label: Your question or idea
+      description: If it relates to a decision on the roadmap, link that issue.
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: How would you use Singularity? For a business, for yourself, for something else?

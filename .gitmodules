@@ -1,0 +1,3 @@
+[submodule "vendor/unvrs"]
+	path = vendor/unvrs
+	url = https://github.com/labs-md/unvrs-next-gen.git

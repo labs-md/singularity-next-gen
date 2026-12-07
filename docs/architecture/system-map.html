@@ -1,0 +1,235 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<title>Singularity system map</title>
+<style>
+  @font-face { font-family: Virgil; src: url("https://unpkg.com/@excalidraw/excalidraw@0.17.6/dist/excalidraw-assets/Virgil.woff2") format("woff2"); font-display: block; }
+  :root { --ink: var(--foreground, #1e1e1e); --bg: var(--background, #fff); --mut: var(--muted-foreground, #6b6b6b); --ln: var(--border, #d4d4d8); }
+  body { margin: 0; color: var(--ink); font-family: var(--font-sans, system-ui, sans-serif); }
+  .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 2px 0 6px; }
+  .bar button { font: 15px Virgil, cursive; color: var(--ink); background: transparent; border: 1.5px solid var(--ln); border-radius: 8px; padding: 4px 12px; cursor: pointer; }
+  .bar button[aria-pressed="true"] { border-color: var(--ink); background: color-mix(in oklab, var(--ink) 8%, transparent); }
+  .bar .hint { font: 14px Virgil, cursive; color: var(--mut); margin-left: auto; }
+  #d { display: block; width: 100%; height: auto; color: var(--ink); overflow: visible; }
+  #d text { font-family: Virgil, "Comic Sans MS", cursive; fill: currentColor; paint-order: stroke; stroke: var(--bg); stroke-width: 4px; stroke-linejoin: round; }
+  #d .blk { cursor: pointer; outline: none; }
+  #d .blk:focus-visible .hit { stroke: var(--ink); stroke-width: 2; stroke-dasharray: 3 3; }
+  #panel { margin-top: 8px; border: 1.5px solid var(--ln); border-radius: var(--radius, 10px); padding: 14px 16px; height: 300px; overflow: auto; box-sizing: border-box; }
+  #panel h3 { margin: 0 0 6px; font: 24px Virgil, cursive; }
+  #panel .tags { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+  #panel .tag { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--ln); color: var(--mut); }
+  #panel .tag.v0 { border-color: color-mix(in oklab, #2f9e44 60%, transparent); color: inherit; }
+  #panel p { margin: 0 0 9px; font-size: 14px; line-height: 1.5; }
+  #panel .k { font-weight: 600; }
+  #panel .links { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+  #panel .links button { font-size: 12.5px; color: inherit; background: transparent; border: 1px solid var(--ln); border-radius: 6px; padding: 3px 8px; cursor: pointer; }
+  #panel .links button span { color: var(--mut); }
+</style>
+<script src="https://cdn.jsdelivr.net/npm/roughjs@4.6.6/bundled/rough.js"></script>
+</head>
+<body>
+<div class="bar">
+  <button id="fAll" aria-pressed="true">Everything</button>
+  <button id="fV0" aria-pressed="false">First version</button>
+  <span class="hint">tap a block to inspect it</span>
+</div>
+<svg id="d" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Singularity system block diagram"></svg>
+<div id="panel" aria-live="polite"></div>
+<script>
+(function () {
+const KIND = {
+  person: ['Person', 'red'], interface: ['Interface', 'blue'], direction: ['Direction', 'blue'],
+  kernel: ['Kernel', 'violet'], intent: ['Kernel', 'yellow'], module: ['Standard module', 'orange'], company: ['Company module', 'orange'],
+  driver: ['Driver', 'teal'], connector: ['Connector (driver)', 'teal'], worker: ['Worker', 'green'], verify: ['Verification', 'gray'], outside: ['Outside world', null],
+};
+const B = {
+  you: { n: 'Owner', s: 'founder · owners', k: 'person', v0: 1, what: 'Sets the intents, approves anything that crosses a border and reads the briefs. Owners are the one seat a bot never holds: a bot can propose an intent, never decide one.', ex: 'Approves a quote before it goes to a customer; rewrites an intent when the evidence says so.' },
+  staff: { n: 'Team', s: 'people at work', k: 'person', v0: 1, what: 'The people who work in the space. Each gets the app shaped by their role, or tasks pushed to the channel they already use.', ex: 'A salesperson sells from the app. Field staff confirm a job, check in on arrival and file a short report from their phone.' },
+  customers: { n: 'Customers', s: 'and suppliers', k: 'person', v0: 1, dashed: 1, what: 'Outside people inside the system. They start work by writing in. They never have to install anything.', ex: 'A customer asks about a date. The messaging connector records message.received and the sales steward drafts a reply.' },
+  app: { n: 'App', s: 'desktop · phone', k: 'interface', v0: 1, what: 'One app, one login. The home screen is built from the roles the person holds: what needs them, conversations, calendar, records, numbers and capture. The phone is for deciding; the desktop is for building.', ex: 'The owner sees everything. Field staff see only their jobs.' },
+  channels: { n: 'Channels', s: 'messaging · links', k: 'interface', v0: 1, what: 'Where people already are. Stewards push tasks with one-tap answers. Outsiders get links, not an install.' },
+  agents: { n: 'Your agent', s: 'any agent you use', k: 'interface', v0: 1, what: 'Any agent is a first-class interface. Acting for a person, it holds that person’s roles. The log records it as the agent, on behalf of the person.', ex: 'A coding agent runs the morning queue through MCP.' },
+  iface: { n: 'One interface', s: 'MCP · CLI · HTTP', k: 'interface', v0: 1, what: 'The only door into the kernel. Everything the app can do, an agent can do, with the same permissions and gates. A parity check proves it.' },
+  steward: { n: 'Steward', s: 'one seat per area', k: 'direction', v0: 1, what: 'A seat, not a tool. It holds an area, its intents, a budget and its channels. It turns intent into commands and never does the hands-on work. A bot or a person can hold it, and its state lives in the kernel.', ex: 'A sales steward that is always on, drafting replies for a person to approve.' },
+  roles: { n: 'Roles', s: 'permissions · role pages', k: 'direction', v0: 1, what: 'Permissions and work attach to roles, not to people. A role page is a person’s onboarding and an agent’s instructions, so a seat can pass between them.' },
+  intent: { n: 'Intents', s: 'goal · why · check · owner', k: 'intent', v0: 1, what: 'The root object: goal, why it matters, how it is checked, owner, and what evidence would change it. Versioned and stored as events. Every command names the intent it serves.', ex: '“Never promise the same date twice.” “Answer every inquiry quickly.”' },
+  intake: { n: 'Command intake', s: 'who · for whom · version', k: 'kernel', v0: 1, what: 'Receives every command. Checks the actor, the principal, the intent, and that the facts the command relies on are still at the version it saw. Routes it to the module that decides.', ex: 'A quote prepared from an older version of a job’s details is refused.' },
+  gate: { n: 'Gate', s: 'only your own act', k: 'kernel', v0: 1, what: 'Holds commands that cross a border: money, a message to the outside world, anything final. Only the person’s own act clears it. An agent saying “approved” does not count.', ex: 'Reserving a date internally passes through. Sending the confirmation to the customer waits for a tap.' },
+  log: { n: 'Event log', s: 'append-only · forever', k: 'kernel', v0: 1, what: 'The source of truth and the only thing that changes state. Each event carries its type, version, actor, principal, intent and data, and is chained so it cannot be altered.', ex: 'payment.received → date.reserved → message.sent → job.completed' },
+  catalog: { n: 'Event catalog', s: 'schemas · owners', k: 'kernel', v0: 1, what: 'Every event type with its schema, version, producer, consumers and owner. Generated from the TypeScript source and served to agents as context.' },
+  projections: { n: 'Projections', s: 'state at any time', k: 'kernel', v0: 1, what: 'Rebuild each module’s views from the log, for any point in time. Tables are disposable; the log is not.' },
+  subs: { n: 'Subscriptions', s: 'context contract', k: 'kernel', v0: 1, what: 'React to events and push the right context at the right time. Defines the context contract every context driver implements: boot, recall, capture, resolve, push.' },
+  capacity: { n: 'Capacity', s: 'people · agents · equipment', k: 'kernel', v0: 1, what: 'Who and what can work, and when: people, agents, machines and equipment, with skills, hours and cost.', ex: 'One piece of equipment can serve one job per day.' },
+  crm: { n: 'CRM', s: 'people · conversations · deals', k: 'module', v0: 1, what: 'People and organisations, conversations and deals. A standard module in every userspace, replaceable.' },
+  erp: { n: 'ERP', s: 'accounts · movements · owed', k: 'module', v0: 1, what: 'Accounts, movements, what is owed in both directions, purchases. Double-entry inside, plain words outside.' },
+  work: { n: 'Work', s: 'tasks · assignments', k: 'module', v0: 1, what: 'Tasks with a definition of done and proof. Assignments go proposed → confirmed → done, for people and agents alike.' },
+  knowledge: { n: 'Knowledge', s: 'pages · history', k: 'module', v0: 1, what: 'Pages with history and links.' },
+  sales: { n: 'Your process', s: 'inquiry → booking', k: 'company', v0: 1, what: 'A userspace module: one business’s own process, offers, prices and rules. Modelled by listing the events of the business with its owner.', ex: 'inquiry.received, quote.sent, deposit.received, date.reserved' },
+  ops: { n: 'Operations', s: 'jobs · field work', k: 'company', v0: 1, what: 'A userspace module for delivering the work: assignments, arrival, reports and payouts.', ex: 'staff.confirmed, staff.arrived, job.completed, payout.owed' },
+  spaces: { n: 'Other spaces', s: 'business · personal', k: 'company', v0: 0, what: 'More spaces on the same kernel, each with its own intents, log and permissions.' },
+  context: { n: 'Context driver', s: 'UNVRS', k: 'driver', v0: 1, what: 'The default implementation of the context contract: identity and spaces, boot cards, recall, capture and pointers to outside files. A separate project, included as a git submodule. It runs through every layer, not only this row.' },
+  wdrivers: { n: 'Worker drivers', s: 'harness contract', k: 'driver', v0: 1, what: 'One contract for any agent harness. A better model or harness is a configuration change.' },
+  'c-payments': { n: 'Payments', s: 'payment platform', k: 'connector', v0: 1, what: 'A quote carries a payment link. The platform’s notification becomes payment.received.' },
+  'c-bank': { n: 'Bank statements', s: 'file → movements', k: 'connector', v0: 1, what: 'A statement file is split into one movement event per line. The column mapping is remembered.' },
+  'c-messaging': { n: 'Messaging', s: 'messages in · out', k: 'connector', v0: 1, what: 'message.received in; approved messages out. Starts in shadow mode: it reads real messages and drafts replies without sending.' },
+  'c-docs': { n: 'Email · documents', s: 'used as they are', k: 'connector', v0: 1, what: 'Commodity services used as they are. The record keeps a pointer with a fingerprint of the version.' },
+  'c-social': { n: 'Social scheduling', s: 'posts', k: 'connector', v0: 1, what: 'Approved posts are scheduled through an outside tool.' },
+  'w-agents': { n: 'External agents', s: 'bring your own', k: 'worker', v0: 1, what: 'Agents people already use, connected through the one interface and the harness contract.' },
+  'w-builtin': { n: 'Built-in agent', s: 'always on', k: 'worker', v0: 1, what: 'For people without an agent, and for seats that must react at any hour. It has no privilege an external agent lacks. It starts in shadow mode and sends nothing until a person switches each task on.' },
+  'w-people': { n: 'People', s: 'hands-on · knowledge · relationship', k: 'worker', v0: 1, what: 'A person does a task because it is required (a body, a place, a licence), because no agent does it well enough yet, or by choice.' },
+  'w-code': { n: 'Code', s: 'prices · matching', k: 'worker', v0: 1, what: 'Deterministic work such as computing prices and matching payments. Amounts never come from a model.' },
+  sim: { n: 'Simulator', s: 'copy of the log', k: 'verify', v0: 1, what: 'The same kernel and modules on a copy of the log: replays, invented customers and what-if situations. Every change runs here first.' },
+  checks: { n: 'Checks', s: 'rules · contracts · parity', k: 'verify', v0: 1, what: 'Kernel rule tests, driver contract tests and interface parity. Every fault the simulator finds becomes a permanent check.' },
+  evals: { n: 'Evaluations', s: 'reading · usability', k: 'verify', v0: 1, what: 'How well agents read incoming messages, and how easily each role completes its tasks.' },
+  'o-messaging': { n: 'Messaging networks', s: 'where customers are', k: 'outside', v0: 1, what: 'Reached only through connectors.' },
+  'o-bank': { n: 'Your bank', s: 'statements', k: 'outside', v0: 1, what: 'Statements arrive as files.' },
+  'o-payments': { n: 'Payment platform', s: 'card payments', k: 'outside', v0: 1, what: 'Receives card payments and notifies the connector.' },
+  'o-suite': { n: 'Workspace suite', s: 'email · documents', k: 'outside', v0: 1, what: 'Email and documents, used as they are.' },
+  'o-tax': { n: 'Tax authority', s: 'e-invoicing', k: 'outside', v0: 0, what: 'Where electronic invoicing is required by law, through a certified provider. Singularity keeps a copy of every invoice.' },
+  'o-models': { n: 'Model providers', s: 'APIs · gateways', k: 'outside', v0: 1, what: 'Models used by worker drivers, through each provider’s terms.' },
+};
+const ROWS = [
+  { label: 'People and the world', ids: ['you', 'staff', 'customers'] },
+  { label: 'Interfaces', ids: ['agents', 'app', 'channels', 'iface'] },
+  { label: 'Direction', ids: ['steward', 'roles'] },
+  { label: 'Kernel · no business words', frame: 1, ids: ['intent', 'intake', 'gate', 'log', 'catalog', 'projections', 'subs', 'capacity'] },
+  { label: 'Modules · plug into the kernel', ids: ['crm', 'erp', 'work', 'knowledge', 'sales', 'ops', 'spaces'] },
+  { label: 'Drivers and connectors', ids: ['context', 'wdrivers', 'c-payments', 'c-bank', 'c-docs', 'c-social', 'c-messaging'] },
+  { label: 'Workers', ids: ['w-agents', 'w-code', 'w-builtin', 'w-people'] },
+  { label: 'Verification', ids: ['sim', 'checks', 'evals'] },
+  { label: 'Outside world', ids: ['o-bank', 'o-payments', 'o-suite', 'o-models', 'o-messaging', 'o-tax'] },
+];
+const MODS = ['crm', 'erp', 'work', 'knowledge', 'sales', 'ops'];
+const E = [
+  ['you', 'agents', 'talks to'], ['you', 'app', 'uses'], ['you', 'gate', 'approves'], ['you', 'intent', 'sets'],
+  ['staff', 'app', 'their screens'], ['staff', 'channels', 'tasks pushed'], ['staff', 'w-people', 'works as'],
+  ['customers', 'c-messaging', 'write in'], ['customers', 'channels', 'open links'],
+  ['app', 'iface', 'client'], ['channels', 'iface', 'client'], ['agents', 'iface', 'client'],
+  ['iface', 'intake', 'commands'], ['iface', 'projections', 'views'], ['iface', 'subs', 'briefs'],
+  ['steward', 'intake', 'issues commands'], ['subs', 'steward', 'pushes context'], ['roles', 'steward', 'defines the seat'], ['capacity', 'steward', 'who can work'],
+  ['intent', 'intake', 'every command names one'], ['intake', 'gate', 'holds border-crossing'],
+  ...MODS.map(m => ['intake', m, 'routes']), ...MODS.map(m => [m, 'log', 'emits events']),
+  ['log', 'projections', 'rebuilt from'], ['log', 'subs', 'subscribed to'], ['catalog', 'log', 'schemas'],
+  ['subs', 'context', 'contract'], ['steward', 'wdrivers', 'hands tasks'], ['wdrivers', 'w-agents', 'runs'], ['wdrivers', 'w-builtin', 'runs'],
+  ['w-agents', 'intake', 'proof'], ['w-builtin', 'intake', 'proof'], ['w-code', 'intake', 'results'], ['w-people', 'app', 'work there'],
+  ['c-payments', 'log', 'payment.received'], ['c-bank', 'log', 'movements'], ['c-messaging', 'log', 'message.received'],
+  ['gate', 'c-messaging', 'approved out'], ['gate', 'c-docs', 'approved out'], ['gate', 'c-social', 'approved out'],
+  ['c-payments', 'o-payments', 'notifications'], ['c-bank', 'o-bank', 'statements'], ['c-messaging', 'o-messaging', 'API'], ['c-docs', 'o-suite', 'API'], ['c-social', 'o-messaging', 'posts'],
+  ['wdrivers', 'o-models', 'models'], ['context', 'c-docs', 'resolves files'], ['erp', 'o-tax', 'invoices'],
+  ['sim', 'log', 'copy of'], ['sim', 'sales', 'same modules'], ['sim', 'checks', 'faults become'], ['checks', 'iface', 'parity'], ['checks', 'wdrivers', 'contract'], ['checks', 'context', 'contract'], ['evals', 'w-agents', 'measures'],
+  ['capacity', 'ops', 'staff, booths'],
+];
+
+const svg = document.getElementById('d'), panel = document.getElementById('panel'), NS = 'http://www.w3.org/2000/svg';
+let sel = null, filter = 'all', pos = {};
+function isDark() {
+  const c = document.createElement('canvas'); c.width = c.height = 1; const x = c.getContext('2d');
+  x.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--background').trim() || getComputedStyle(document.body).backgroundColor || '#fff';
+  x.fillRect(0, 0, 1, 1); const [r, g, b] = x.getImageData(0, 0, 1, 1).data; return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 < 0.5;
+}
+function draw() {
+  while (svg.firstChild) svg.removeChild(svg.firstChild);
+  const rc = rough.svg(svg), dark = isDark();
+  const C = dark ? { yellow: 'rgba(232,197,71,.45)', blue: 'rgba(77,171,247,.5)', green: 'rgba(81,207,102,.45)', orange: 'rgba(255,146,43,.45)', violet: 'rgba(151,117,250,.55)', red: 'rgba(255,135,135,.5)', teal: 'rgba(56,217,169,.45)', gray: 'rgba(173,181,189,.4)', hi: '#ffd43b', edge: '#69db7c' }
+                 : { yellow: 'rgba(250,200,20,.55)', blue: 'rgba(34,139,230,.45)', green: 'rgba(55,178,77,.45)', orange: 'rgba(247,103,7,.4)', violet: 'rgba(112,72,232,.4)', red: 'rgba(240,62,62,.4)', teal: 'rgba(12,166,120,.4)', gray: 'rgba(134,142,150,.4)', hi: '#e67700', edge: '#2f9e44' };
+  const avail = svg.parentNode.clientWidth || 720, narrow = avail < 540;
+  const W = narrow ? 400 : 720, x0 = 8, x1 = W - 8;
+  let seed = 3; const o = (e) => Object.assign({ stroke: 'currentColor', strokeWidth: 1.3, roughness: 1.2, bowing: 1.1, seed: seed++ }, e || {});
+  const gBack = document.createElementNS(NS, 'g'), gEdge = document.createElementNS(NS, 'g'), gFront = document.createElementNS(NS, 'g');
+  svg.append(gBack, gFront, gEdge);
+  const text = (p, x, y, s, size, extra) => { const t = document.createElementNS(NS, 'text'); t.setAttribute('x', x); t.setAttribute('y', y); t.setAttribute('font-size', size); t.setAttribute('text-anchor', 'middle'); t.setAttribute('dominant-baseline', 'middle'); for (const k in (extra || {})) t.setAttribute(k, extra[k]); t.textContent = s; p.appendChild(t); return t; };
+  const tw = (s, size) => s.length * size * 0.55;
+  const nSize = narrow ? 13.5 : 15, sSize = narrow ? 10.5 : 11.5, bh = narrow ? 46 : 50, gap = narrow ? 7 : 10;
+  const linked = new Set([sel]); E.forEach(([a, b]) => { if (a === sel) linked.add(b); if (b === sel) linked.add(a); });
+  pos = {};
+  let y = 6;
+  ROWS.forEach((row, ri) => {
+    const top = y;
+    const lab = text(gFront, x0 + (row.frame ? 12 : 2), y + 10, row.label, narrow ? 13 : 14.5, { 'text-anchor': 'start', opacity: .75 });
+    y += 24;
+    const inner0 = x0 + (row.frame ? 10 : 0), inner1 = x1 - (row.frame ? 10 : 0), aw = inner1 - inner0;
+    const ws = row.ids.map(id => Math.max(tw(B[id].n, nSize), tw(B[id].s, sSize)) + 22);
+    const lines = []; let cur = [], cw = 0;
+    ws.forEach((w, i) => { if (cur.length && cw + gap + w > aw) { lines.push(cur); cur = []; cw = 0; } cw += (cur.length ? gap : 0) + w; cur.push(i); });
+    lines.push(cur);
+    lines.forEach(line => {
+      const total = line.reduce((a, i) => a + ws[i], 0) + gap * (line.length - 1);
+      let k = (aw - gap * (line.length - 1)) / (total - gap * (line.length - 1)); if (k > 1.6) k = 1.6;
+      const used = line.reduce((a, i) => a + ws[i] * k, 0) + gap * (line.length - 1);
+      let x = inner0 + (aw - used) / 2;
+      line.forEach(i => {
+        const id = row.ids[i], b = B[id], w = ws[i] * k;
+        pos[id] = { x, y, w, h: bh, row: ri };
+        const off = filter === 'v0' && !b.v0, dim = off || (sel && !linked.has(id));
+        const g = document.createElementNS(NS, 'g');
+        g.setAttribute('class', 'blk'); g.setAttribute('tabindex', '0'); g.setAttribute('role', 'button'); g.setAttribute('aria-label', b.n + ': ' + b.s);
+        g.setAttribute('opacity', off ? .25 : dim ? .5 : 1);
+        const fill = C[KIND[b.k][1]];
+        const dashed = b.k === 'outside' || b.dashed || !b.v0;
+        g.appendChild(rc.rectangle(x, y, w, bh, o(Object.assign(fill ? { fill, fillStyle: 'hachure', hachureGap: 6, fillWeight: 1.1 } : {}, dashed ? { strokeLineDash: [6, 4] } : {}, id === sel ? { strokeWidth: 3, stroke: C.hi } : {}))));
+        text(g, x + w / 2, y + bh / 2 - 8, b.n, nSize);
+        text(g, x + w / 2, y + bh / 2 + 11, b.s, sSize, { opacity: .8 });
+        const hit = document.createElementNS(NS, 'rect'); hit.setAttribute('class', 'hit');
+        hit.setAttribute('x', x - 2); hit.setAttribute('y', y - 2); hit.setAttribute('width', w + 4); hit.setAttribute('height', bh + 4); hit.setAttribute('rx', 6); hit.setAttribute('fill', 'transparent');
+        g.appendChild(hit);
+        g.addEventListener('click', () => select(id));
+        g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(id); } });
+        gFront.appendChild(g);
+        x += w + gap;
+      });
+      y += bh + gap;
+    });
+    y += row.frame ? 6 : 2;
+    if (row.frame) gBack.appendChild(rc.rectangle(x0, top, x1 - x0, y - top, o({ strokeWidth: 2.4, fill: C.violet, fillStyle: 'hachure', hachureGap: 14, fillWeight: .6 })));
+    else if (ri < ROWS.length - 1) gBack.appendChild(rc.line(x0 + 40, y + 4, x1 - 40, y + 4, o({ strokeWidth: .8, strokeLineDash: [3, 7], stroke: 'currentColor' })));
+    y += 12;
+  });
+  // edges of the selection
+  const nEdges = sel ? E.filter(([a, b]) => a === sel || b === sel).length : 0;
+  if (sel) E.forEach(([a, b, lab]) => {
+    if (a !== sel && b !== sel) return;
+    const p = pos[a], q = pos[b]; if (!p || !q) return;
+    let s, t, m;
+    if (p.row === q.row) {
+      const left = p.x < q.x;
+      s = [p.x + p.w / 2, p.y]; t = [q.x + q.w / 2, q.y];
+      m = [(s[0] + t[0]) / 2, Math.min(s[1], t[1]) - 26];
+    } else {
+      const downw = q.y > p.y;
+      s = [p.x + p.w / 2, downw ? p.y + p.h : p.y]; t = [q.x + q.w / 2, downw ? q.y : q.y + q.h];
+      m = [(s[0] + t[0]) / 2 + (s[0] === t[0] ? 18 : 0), (s[1] + t[1]) / 2];
+    }
+    gEdge.appendChild(rc.curve([s, m, t], o({ stroke: C.edge, strokeWidth: 1.8, roughness: .9 })));
+    const ang = Math.atan2(t[1] - m[1], t[0] - m[0]);
+    for (const d of [0.45, -0.45]) gEdge.appendChild(rc.line(t[0], t[1], t[0] - 10 * Math.cos(ang + d), t[1] - 10 * Math.sin(ang + d), o({ stroke: C.edge, strokeWidth: 1.8, roughness: .6 })));
+    if (nEdges <= 6) text(gEdge, m[0], m[1] - 2, lab, narrow ? 11 : 12.5, { fill: C.edge });
+  });
+  svg.setAttribute('viewBox', `0 0 ${W} ${Math.ceil(y)}`);
+  svg.setAttribute('height', Math.ceil(y * avail / W));
+}
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]); }
+function renderPanel() {
+  const b = B[sel];
+  if (!b) { panel.innerHTML = '<h3>How to read it</h3>' +
+    '<p>Commands flow down: a person or an agent asks, the kernel checks who is acting and why, the Gate holds anything that crosses a border, a module decides and records events. Events flow back up: state and context are rebuilt from the event log and pushed to whoever acts next.</p>' +
+    '<p><span class="k">Colours:</span> red people · blue interfaces and direction · purple kernel · yellow intents · orange modules · teal drivers and connectors · green workers · grey verification · no fill the outside world.</p>' +
+    '<p><span class="k">Dashed:</span> later, not in the first version. Use <em>First version</em> to see what the first release covers. Tap any block for what it does and how it connects; tap it again to clear.</p>'; return; }
+  const links = [];
+  E.forEach(([a, c, lab]) => { if (a === sel) links.push([c, lab, '→']); if (c === sel) links.push([a, lab, '←']); });
+  panel.innerHTML =
+    `<h3>${esc(b.n)}</h3><div class="tags"><span class="tag">${esc(KIND[b.k][0])}</span><span class="tag ${b.v0 ? 'v0' : ''}">${b.v0 ? 'first version' : 'later'}</span><span class="tag">${esc(b.s)}</span></div>` +
+    `<p>${esc(b.what)}</p>` +
+    (b.ex ? `<p><span class="k">Example:</span> ${esc(b.ex)}</p>` : '') +
+    
+    (links.length ? `<p class="k" style="margin-bottom:2px">Connected to</p><div class="links">${links.map(([id, lab, dir]) => `<button data-id="${id}">${dir} ${esc(B[id].n)} <span>· ${esc(lab)}</span></button>`).join('')}</div>` : '');
+  panel.querySelectorAll('.links button').forEach(el => el.addEventListener('click', () => select(el.dataset.id)));
+}
+function select(id) { sel = (sel === id ? null : id); go(); }
+function setFilter(f) { filter = f; document.getElementById('fAll').setAttribute('aria-pressed', f === 'all'); document.getElementById('fV0').setAttribute('aria-pressed', f === 'v0'); go(); }
+document.getElementById('fAll').onclick = () => setFilter('all');
+document.getElementById('fV0').onclick = () => setFilter('v0');
+function go() { try { draw(); renderPanel(); } catch (e) { console.error(e); } }
+(document.fonts ? document.fonts.load('20px Virgil').catch(() => {}) : Promise.resolve()).then(go);
+let last = 0; new ResizeObserver(() => { const w = svg.parentNode.clientWidth; if (Math.abs(w - last) > 4) { last = w; go(); } }).observe(document.body);
+})();
+</script>
+</body></html>
