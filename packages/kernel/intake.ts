@@ -1,4 +1,4 @@
-import { seatCommands, seatControl } from "./seats";
+import { reservedStream, seatCommands, seatControl } from "./seats";
 import { administer, AdministrationRefusal, type AdministrationCommand } from "./administration";
 import { EventCatalog } from "./catalog";
 import { authenticateCredential, credentialCommands, manageCredential } from "./credentials";
@@ -188,7 +188,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     }
     const events = outcome.events.map(event => {
       if (!Object.hasOwn(owned!.module.events, event.type)) throw new Error("Module does not own event " + event.type);
-      if (/^(identity|role|delegation|intent|gate|credential|seat|seat-binding):/.test(event.stream)) throw new Error("Reserved kernel stream");
+      if (reservedStream.test(event.stream)) throw new Error("Reserved kernel stream");
       return { ...event, actor, principal, intent: { id: command.intent!.id, v: intent!.version }, command: command.id };
     });
     const committed = space.appendBatch(events, expects);

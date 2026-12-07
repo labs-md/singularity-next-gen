@@ -9,7 +9,7 @@ const number = { type: "number" } as const;
 const flag = { type: "boolean" } as const;
 const json = { type: "json" } as const;
 const strings = { type: "array", items: string } as const;
-const task = { type: "object", properties: { type: string, mode: { type: "enum", values: ["manual", "shadow"] }, streams: strings, alternatives: strings }, optional: ["streams", "alternatives"] } as const;
+const task = { type: "object", properties: { type: string, mode: { type: "enum", values: ["manual", "shadow"] }, streams: strings, streamPrefixes: strings, alternatives: strings }, optional: ["streams", "streamPrefixes", "alternatives"] } as const;
 const definition = { id: string, area: string, intents: strings, budget: number, holder: string,
   tasks: { type: "array", items: task }, minCases: number, minAgreement: number } as const;
 const selection = { id: string, task: string };
@@ -25,9 +25,20 @@ export const seatFields = {
   "shadow.compared": { task: string, caseId: string, matched: flag, differences: json, wrongBorder: flag },
 };
 type Definition = { id: string; area: string; holder: string; intents: string[]; budget: number;
-  tasks: { type: string; alternatives?: string[]; streams?: string[]; mode: "manual" | "shadow" }[]; minCases: number; minAgreement: number };
+  tasks: { type: string; alternatives?: string[]; streams?: string[]; streamPrefixes?: string[]; mode: "manual" | "shadow" }[]; minCases: number; minAgreement: number };
 function commandTypes(task: Definition["tasks"][number]) {
   return [task.type, ...(task.alternatives ?? [])];
+}
+export const reservedStream = /^(identity|role|delegation|intent|gate|credential|seat|seat-binding):/;
+function claims(task: Definition["tasks"][number]) {
+  return [
+    ...(task.streams ?? []).map(name => ({ name, prefix: false })),
+    ...(task.streamPrefixes ?? []).map(name => ({ name, prefix: true })),
+  ];
+}
+type Claim = ReturnType<typeof claims>[number];
+function covers(claim: Claim, stream: string) {
+  return claim.prefix ? stream.startsWith(claim.name) : stream === claim.name;
 }
 type SeatInput = Omit<Definition, "minCases" | "minAgreement"> & { minCases?: number; minAgreement?: number };
 type Case = { caseId: string };
@@ -69,6 +80,16 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
       if (!types.length || new Set(types).size !== types.length ||
           types.some(type => !routes.has(type) || space.streamVersion(binding(seat.holder, type))) ||
           seat.tasks.some(t => t.streams?.some(stream => !stream.trim()))) return invalid("Unknown or conflicting seat task.");
+      const existing = space.eventsOfType("seat.created").flatMap(e => (e.data as Definition).tasks.flatMap(claims));
+      for (const claim of seat.tasks.flatMap(claims)) {
+        if (reservedStream.test(claim.name) || (claim.prefix && (!claim.name.endsWith(":") || !claim.name.slice(0, -1).trim()))) {
+          return invalid("Expected a module stream or a prefix ending in a colon.");
+        }
+        if (existing.some(other => covers(other, claim.name) || covers(claim, other.name))) {
+          return invalid("Stream ownership overlaps another claim.");
+        }
+        existing.push(claim);
+      }
       return { status: "accepted", events: [record(stream, "seat.created", seat), ...types.map(task =>
         record(binding(seat.holder, task), "seat.bound", { id, task }))] };
     }
@@ -178,11 +199,10 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
   }
   function restrictEffects(events: readonly { stream: string }[]): CommandResult | undefined {
     if (actor.kind === "person") return;
-    const writes = new Set(events.map(e => e.stream));
     for (const event of space.eventsOfType("seat.created")) {
       const seat = event.data as Definition;
       for (const task of seat.tasks) {
-        if (!task.streams?.some(stream => writes.has(stream))) continue;
+        if (!claims(task).some(claim => events.some(event => covers(claim, event.stream)))) continue;
         if (seat.holder !== actor.id || !commandTypes(task).includes(command.type) || taskState(seat.id, task.type)?.mode !== "live") {
           return { status: "refused", code: "task_restricted", message: "A seat owns this stream." };
         }

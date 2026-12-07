@@ -290,13 +290,13 @@ test("a matching border proposal counts only after signed execution and activate
   expect(await kernel.intake({ ...await approval(key, changed), id: "release-changed" })).toHaveProperty("code", "task_restricted");
 });
 
-test("approval rechecks owned streams across the entire batch", async () => {
+test.each([{ streams: ["fact:b"] }, { streamPrefixes: ["fact:"] }])("approval rechecks stream claims %j across the batch", async claim => {
   setup({ type: "role.set", input: { id: "writer", permits: [...permits, "seat.create"] } });
   const key = await registerDevice();
   expect(await kernel.intake(held)).toHaveProperty("status", "held");
   expect(await kernel.intake({ ...command, actor: person, type: "seat.create", input: {
     id: "desk", holder: "a", area: "facts", intents: ["i"], budget: 1,
-    tasks: [{ type: "fact.send", mode: "shadow", streams: ["fact:b"] }],
+    tasks: [{ type: "fact.send", mode: "shadow", ...claim }],
   } })).toHaveProperty("status", "accepted");
   expect(await kernel.intake(await approval(key))).toHaveProperty("code", "task_restricted");
   expect(kernel.space.streamVersion("fact:a")).toBe(0);

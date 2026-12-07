@@ -298,3 +298,42 @@ test("modules cannot append to seat or binding streams", () => {
     expect(kernel.space.streamVersion(stream)).toBe(0);
   }
 });
+
+test("families cover new streams in every mode, including retries by another writer", async () => {
+  const other = { id: "other", kind: "agent" } as const;
+  await send("identity.register", other);
+  await send("delegation.grant", { agent: other.id, principal: person.id, cap: ["fact.other"] });
+  expect(await send("seat.create", { ...definition, minCases: 1,
+    tasks: [{ type: selection.task, mode: "manual", streamPrefixes: ["fact:"] }] })).toHaveProperty("status", "accepted");
+  const retry = { id: "retry", type: "fact.other", input: "fact:one", actor: other, principal: person.id,
+    expects: {}, intent: { id: "i" } };
+  for (const mode of ["manual", "shadow", "live"]) {
+    if (mode === "shadow") await send("seat.shadow", selection);
+    if (mode === "live") {
+      await change(1, worker, "sample");
+      await change(1, person, "sample");
+      expect(await activate()).toHaveProperty("status", "accepted");
+      expect(await change(1, worker)).toHaveProperty("status", "accepted");
+    }
+    expect(await kernel.intake(retry)).toHaveProperty("code", "task_restricted");
+    expect(await send("fact.other", "fact:" + mode, other)).toHaveProperty("code", "task_restricted");
+    expect(await send("fact.other", "fact:" + mode, worker)).toHaveProperty("code", "task_restricted");
+    expect(await send("fact.other", "fact:" + mode, person)).toHaveProperty("status", "accepted");
+  }
+  expect(await send("fact.other", "facts:one", other)).toHaveProperty("status", "accepted");
+});
+
+test("creation refuses invalid prefixes and overlapping claims in either order", async () => {
+  const create = (id: string, holder: string, claim: object) => send("seat.create", { ...definition, id, holder,
+    tasks: [{ type: selection.task, mode: "manual", ...claim }] });
+  for (const prefix of ["", ":", "fact", "gate:"]) {
+    expect(await create("invalid", "worker", { streamPrefixes: [prefix] })).toHaveProperty("code", "invalid_input");
+  }
+  expect(await create("invalid", "worker", { streams: ["fact:a"], streamPrefixes: ["fact:"] })).toHaveProperty("code", "invalid_input");
+  expect(await create("first", "worker", { streams: ["log:a"], streamPrefixes: ["fact:x:"] })).toHaveProperty("status", "accepted");
+  for (const claim of [{ streamPrefixes: ["log:"] }, { streams: ["log:a"] }, { streams: ["fact:x:b"] },
+    { streamPrefixes: ["fact:"] }, { streamPrefixes: ["fact:x:y:"] }, { streamPrefixes: ["fact:x:"] }]) {
+    expect(await create("second", "owner", claim)).toHaveProperty("code", "invalid_input");
+  }
+  expect(await create("second", "owner", { streamPrefixes: ["fact:y:"] })).toHaveProperty("status", "accepted");
+});
