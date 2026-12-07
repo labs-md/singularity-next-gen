@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, linkSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import fs, { chmodSync, constants, mkdtempSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { Database } from "bun:sqlite";
 import { openKernel, type KernelModule, type Space } from "@singularity/kernel";
@@ -13,16 +13,16 @@ function version(file: string) {
 }
 
 export function copySpace(source: string, destination: string) {
-  const dir = mkdtempSync(join(dirname(destination), ".space-copy-"));
+  const dir = mkdtempSync(join(dirname(destination), "space-copy-"));
   const copy = join(dir, "space.db");
   try {
     for (let attempt = 0; attempt < 5; attempt++) {
       const main = version(source), wal = version(source + "-wal");
-      copyFileSync(source, copy);
+      fs.copyFileSync(source, copy);
       chmodSync(copy, 0o600);
       if (wal) {
         try {
-          copyFileSync(source + "-wal", copy + "-wal");
+          fs.copyFileSync(source + "-wal", copy + "-wal");
           chmodSync(copy + "-wal", 0o600);
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
@@ -33,7 +33,13 @@ export function copySpace(source: string, destination: string) {
       const db = new Database(copy);
       try { db.run("PRAGMA wal_checkpoint(TRUNCATE)"); } finally { db.close(); }
       // Publish the checkpointed file without overwriting an existing destination.
-      linkSync(copy, destination);
+      try {
+        fs.linkSync(copy, destination);
+      } catch (error) {
+        const { code } = error as NodeJS.ErrnoException;
+        if (!["ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EPERM", "EXDEV", "EMLINK"].includes(code ?? "")) throw error;
+        fs.copyFileSync(copy, destination, constants.COPYFILE_EXCL);
+      }
       return;
     }
     throw new Error("Space changed while copying");

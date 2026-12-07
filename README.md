@@ -159,7 +159,9 @@ bun run sim replay week.db
 
 For an existing space, call `snapshotSpace(source, destination, modules)` from
 `@singularity/sim` with the deployed modules before changing builds. Use a new destination
-filename. Replay lists each missing, obsolete or changed projection and exits with status 1
+filename. On filesystems without hard links, publication uses an exclusive plain copy.
+If a copy is interrupted, remove the `space-copy-*` directory beside the destination once the process has stopped.
+Discard an incomplete destination before retrying. Replay lists each missing, obsolete or changed projection and exits with status 1
 on a difference. Older files without snapshots report missing projections.
 
 Fork the week at midnight UTC and give the steward a one-minute response delay.
@@ -169,7 +171,7 @@ bun run sim whatif week.db --at 2027-01-08 --change examples/event-services/conf
 ```
 
 Both arms start with all events through the cutoff. The simulator verifies the original log
-on a copy and verifies the shortened log before running either arm. Historical events supply
+on one copy, compacts the shortened log once, and verifies it before making one copy per arm. Historical events supply
 opening balances and counts. Owner attention counts only new actions. The world starts a new
 schedule from the cutoff. Populations restart their arrivals. Actors can use `resume` to act on pending
 work. A cut before the first event uses normal setup. Pass `--world path/to/world.ts` if the

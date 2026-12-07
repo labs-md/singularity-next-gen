@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import fs, { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serialize } from "node:v8";
@@ -117,6 +117,58 @@ test("compare pairs seeds, handles missing rates and reports failed runs", async
   expect(failed.failures[0]).toMatchObject({ arm: "B", seed: 1 });
   await expect(compare(base, a, b, 0)).rejects.toThrow("positive seed count");
 }, 30_000);
+
+test("replay copies one database and what-if copies two compact arms from a single prefix", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "copy-count-"));
+  try {
+    const source = join(dir, "saved.db");
+    await runPopulation(fixture, 1, 1, { saveTo: source });
+    const db = new Database(source);
+    try { db.run("INSERT INTO projection_snapshots VALUES ('discarded', zeroblob(1048576))"); }
+    finally { db.close(); }
+    const fullSize = fs.statSync(source).size;
+    const sizes: number[] = [];
+    const copy = fs.copyFileSync;
+    const observe = spyOn(fs, "copyFileSync").mockImplementation((from, to, flags) => {
+      copy(from, to, flags);
+      if (!String(from).endsWith("-wal")) sizes.push(fs.statSync(to).size);
+    });
+    try {
+      await replay(source, fixture);
+      expect(sizes).toEqual([fullSize]);
+      sizes.length = 0;
+      await whatif(source, fixture, "2027-01-01", w => w, 1, 1);
+      expect(sizes).toHaveLength(3);
+      expect(sizes[0]).toBe(fullSize);
+      expect(sizes[1]).toBeLessThan(fullSize - 524288);
+      expect(sizes[2]).toBe(sizes[1]!);
+    } finally { observe.mockRestore(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("a filesystem without hard links can publish a copy once", () => {
+  const dir = mkdtempSync(join(tmpdir(), "plain-copy-"));
+  try {
+    const source = join(dir, "original.db"), destination = join(dir, "saved.db");
+    const db = new Database(source, { create: true });
+    try { db.run("CREATE TABLE notes (note TEXT)"); } finally { db.close(); }
+    const original = readFileSync(source);
+    const link = spyOn(fs, "linkSync").mockImplementation(() => {
+      expect(readdirSync(dir).some(name => name.startsWith("space-copy-"))).toBe(true);
+      throw Object.assign(new Error("Links unsupported"), { code: "EOPNOTSUPP" });
+    });
+    try {
+      copySpace(source, destination);
+      expect(link).toHaveBeenCalledTimes(1);
+      expect(readFileSync(destination)).toEqual(original);
+      fs.writeFileSync(destination, "keep");
+      expect(() => copySpace(source, destination)).toThrow();
+      expect(readFileSync(destination, "utf8")).toBe("keep");
+      expect(readFileSync(source)).toEqual(original);
+      expect(readdirSync(dir).sort()).toEqual(["original.db", "saved.db"]);
+    } finally { link.mockRestore(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("copying a space preserves reusable pages", () => {
   const dir = mkdtempSync(join(tmpdir(), "copy-"));

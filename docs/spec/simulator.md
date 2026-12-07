@@ -150,6 +150,10 @@ Every fault is exercised by at least one scenario, and the system must handle it
 | `sim whatif <space-file> --at <time> --change <file> --days D` | Copy the space, cut the log at a time (a prefix of a valid log is a valid log), apply a change (a module, a rule, a setting), let the world run forward, and compare with the original. |
 | `sim compare --world W --a A --b B --seeds N` | Run two configurations on the same seeds. For each measurement, report the paired difference with a bootstrap confidence interval. |
 
+Replay makes one private copy of the saved database. What-if compacts its cut copy once before copying it for each arm.
+The simulator publishes a checkpointed database with a hard link or, where links are unavailable, an exclusive plain copy.
+After an interrupted copy, an operator can remove the visible `space-copy-*` directory beside the destination and discard any incomplete output.
+
 Every mode exits with a non-zero code when an invariant fails, so it can gate a change.
 
 ## 10. Fidelity

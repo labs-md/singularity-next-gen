@@ -45,6 +45,7 @@ export function cut(file: string, cutoff: string) {
           SELECT json_extract(envelope, '$.command') FROM events WHERE json_extract(envelope, '$.command') IS NOT NULL)`);
         db.run("DROP TABLE IF EXISTS projection_snapshots");
       })();
+      db.run("VACUUM");
     } finally { db.close(); }
     verify(space);
     return head;
