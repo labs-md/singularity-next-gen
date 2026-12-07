@@ -54,7 +54,7 @@ export const owner = actor("owner", { async setup(ctx) {
   const pending = await ctx.call("gate.held", {});
   if (!isObject(pending) || !Array.isArray(pending.value)) throw new Error("Cannot read held commands.");
   for (const { command } of pending.value) {
-    if (command.input.id?.startsWith("walk-in-")) await approve(ctx, command.input.id, undefined, true);
+    if (command.type === "purchase.record" || command.input.id?.startsWith("walk-in-")) await approve(ctx, command.input.id, undefined, true);
   }
 }, on: {
   async "quote.sent"(ctx, event) {
@@ -81,35 +81,81 @@ export const owner = actor("owner", { async setup(ctx) {
     if (!taken && !(isObject(result) && result.status === "held")) throw new Error("booking.confirm: " + JSON.stringify(result));
   },
   async "booking.confirmed"(ctx, event) {
-    if (!ctx.populationRun) return;
-    const { id } = event.data as { id: string };
-    await submit(ctx, "task.create", { id, definitionOfDone: "Check and pack the equipment." }, "capacity");
+    const { id, unit } = event.data as Booking;
+    await submit(ctx, "task.create", { id, definitionOfDone: "Test and pack " + unit + " for collection." }, "capacity");
     await submit(ctx, "assignment.propose", { id, task: id, assignee: "crew" }, "capacity");
+    // The lighting kit needs a fresh roll of floor tape for routing its power leads.
+    if (unit === "light-kit") await buySupply(ctx, "supplies-" + id, "Floor tape", 450);
   },
-  async "task.proved"(ctx, event) {
-    if (!ctx.populationRun) return;
+  async "assignment.rejected"(ctx, event) {
     const { id } = event.data as { id: string };
-    await submit(ctx, "purchase.record", { id: "supplies-" + id, debit: "supplies", credit: "cash", amount: 1,
-      proof: { pointer: "records/" + id, sha256: new Bun.CryptoHasher("sha256").update(id).digest("hex") } },
-      "accounts", { status: "held" });
-    await approve(ctx, "supplies-" + id);
+    await submit(ctx, "assignment.propose", { id: "cover-" + id, task: id, assignee: "relief" }, "capacity");
   },
   "gate.held"(ctx, event) {
     const { command } = event.data as { command: Command<{ id: string }> };
-    if (command.input.id.startsWith("walk-in-")) {
+    if (command.type === "purchase.record") {
+      ctx.after(10 * 60_000, ctx => approve(ctx, command.input.id));
+    } else if (command.input.id.startsWith("walk-in-")) {
       const delay = ctx.fault("lateApproval") ? 3 * day : (1 + Math.floor(ctx.random.draw() * 10)) * 60_000;
       ctx.after(delay, ctx => approve(ctx, command.input.id, undefined, command.type === "booking.confirm"));
     }
   },
 } });
 
-export const crew = actor("crew", { on: {
+interface Booking { id: string; date: string; unit: string }
+
+export async function buySupply(ctx: Context, id: string, item: string, amount: number) {
+  const body = JSON.stringify({ shop: "Paper Lantern Supply", receipt: ctx.random.next().toString(16), issued: ctx.now().toISOString(), item, quantity: 1, amount });
+  const sha256 = new Bun.CryptoHasher("sha256").update(body).digest("hex");
+  const pointer = "receipts/" + sha256;
+  await submit(ctx, "page.create", { id: pointer, title: "Supply receipt", body, readRoles: [] }, "accounts");
+  await submit(ctx, "purchase.record", { id, amount, debit: "supplies", credit: "cash", proof: { pointer, sha256 } },
+    "accounts", { status: "held" });
+}
+
+async function prepare(ctx: Context, assignment: string, booking: Booking, state = "proposed") {
+  if (state === "proposed") await submit(ctx, "assignment.confirm", { id: assignment }, "capacity");
+  const lights = booking.unit === "light-kit";
+  const shift = Date.parse(booking.date) - 2 * day + ((lights ? 9 : 13) + Math.floor(ctx.random.draw() * 2)) * hour;
+  ctx.after(Math.max(0, shift - ctx.now().getTime()), async ctx => {
+    if (state !== "started") await submit(ctx, "assignment.start", { id: assignment }, "capacity");
+    const started = ctx.now().toISOString();
+    ctx.after((lights ? 60 : 90) * 60_000, ctx => submit(ctx, "assignment.complete", {
+      id: assignment, proof: JSON.stringify({ unit: booking.unit, started, packed: ctx.now().toISOString(),
+        inspection: lights ? "Lamps powered, leads tested and stands packed" : "Inputs tested, speakers paired and cables packed" }),
+    }, "capacity"));
+  });
+}
+
+// A fork restores the log, but scheduled shifts live in the old scheduler.
+async function resumeShift(ctx: Context) {
+  const assignments = await ctx.call("work.assignments", {});
+  const bookings = await ctx.call("rental.requests", {});
+  if (!isObject(assignments) || !isObject(assignments.value) || !isObject(bookings) || !isObject(bookings.value)) {
+    throw new Error("Cannot read the preparation schedule");
+  }
+  for (const row of Object.values(assignments.value)) {
+    if (!isObject(row) || row.assignee !== ctx.caller.actor.id || !["proposed", "confirmed", "started"].includes(String(row.state))) continue;
+    await prepare(ctx, String(row.id), bookings.value[String(row.task)] as Booking, String(row.state));
+  }
+}
+
+export const crew = actor("crew", { resume: resumeShift, on: {
+  "booking.confirmed"(ctx, event) {
+    const booking = event.data as Booking;
+    const declines = ctx.fault("staffDeclines");
+    ctx.after(hour, ctx => declines ? submit(ctx, "assignment.reject", { id: booking.id }, "capacity") :
+      prepare(ctx, booking.id, booking));
+  },
+} });
+
+export const relief = actor("relief", { resume: resumeShift, on: {
   async "assignment.proposed"(ctx, event) {
-    if (!ctx.populationRun) return;
-    const { id } = event.data as { id: string };
-    await submit(ctx, "assignment.confirm", { id }, "capacity");
-    await submit(ctx, "assignment.start", { id }, "capacity");
-    await submit(ctx, "assignment.complete", { id, proof: "records/" + id }, "capacity");
+    const { id, assignee, task } = event.data as { id: string; assignee: string; task: string };
+    if (assignee !== "relief") return;
+    const rows = await ctx.call("rental.requests", {});
+    if (!isObject(rows) || !isObject(rows.value)) throw new Error("Cannot read the rental schedule");
+    await prepare(ctx, id, rows.value[task] as Booking);
   },
 } });
 
@@ -167,7 +213,7 @@ export const customers = population("walk-in", { count: 8, interval: 14 * hour,
   kind: "connector", principal: "owner", on: {
     "quote.sent"(ctx, event) {
       const { id, customer, amount } = event.data as { id: string; customer: string; amount: number };
-      if (ctx.caller.actor.id !== customer || ((!ctx.populationRun || customer !== "walk-in-1") && ctx.random.draw() >= 0.4)) return;
+      if (ctx.caller.actor.id !== customer || ctx.random.draw() >= 0.4) return;
       ctx.after((1 + Math.floor(ctx.random.draw() * 48)) * hour, ctx => submit(ctx, "conversation.record",
         { id, text: "We accept and have sent the deposit.", values: { quoteTotal: amount, deposit: amount / 2 } }, "reply"));
     },
@@ -179,10 +225,9 @@ async function weeklyArrival(ctx: Context) {
   if (ctx.populationRun) ctx.after(7 * day, weeklyArrival);
   const month = ctx.now().getUTCMonth();
   const customer = ctx.caller.actor.id;
-  // A regular customer rents each week. Other households follow seasonal demand.
-  if ((!ctx.populationRun || customer !== "walk-in-1") && ctx.random.draw() >= weeklyDemand[month] / 8) return;
+  if (ctx.random.draw() >= weeklyDemand[month] / 8) return;
   ctx.after((1 + Math.floor(ctx.random.draw() * 4)) * hour, async ctx => {
-    const date = new Date(ctx.now().getTime() + (7 + Math.floor(ctx.random.draw() * 21)) * day).toISOString().slice(0, 10);
+    const date = new Date(ctx.now().getTime() + (12 + Math.floor(ctx.random.draw() * 16)) * day).toISOString().slice(0, 10);
     const unit = ctx.random.draw() < 0.6 ? "light-kit" : "sound-kit";
     const id = ctx.populationRun ? customer + "-" + (ctx.forkId ?? "") + ctx.now().toISOString().slice(0, 10) : customer;
     const inquiry = { id, unit, date, customer, text: "Is this kit available for our event?" };

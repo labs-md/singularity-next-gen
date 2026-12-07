@@ -1,8 +1,8 @@
-import { isObject } from "@singularity/kernel";
+import { isObject, type Event } from "@singularity/kernel";
 import { expect, test } from "bun:test";
 import { eventIntent, logVerifies, run, signedRelease, type Context, type Line } from "@singularity/sim";
 import { erp } from "@singularity/modules";
-import { bank } from "./actors";
+import { bank, crew, day, owner } from "./actors";
 import { faultCoverage } from "./fault-coverage";
 import { bookingRules, disbursements, money, scoreboard } from "./reference";
 import world, { scenarios } from "./world";
@@ -88,7 +88,8 @@ test("a quote cannot consume an ERP receipt for another open invoice", async () 
 
 test("a connector reacting to a purchase cannot post another movement in its family", async () => {
   const attempts: unknown[] = [];
-  const reactingBank = { ...bank, on: { ...bank.on, async "purchase.recorded"(ctx: Context) {
+  const reactingBank = { ...bank, on: { ...bank.on, async "purchase.recorded"(ctx: Context, event: Event) {
+    if (!isObject(event.data) || event.data.id !== "purchase:replacement") return;
     attempts.push(await ctx.command("movement.post", { id: "purchase:follow-up", debit: "supplies",
       credit: "due", amount: 1 }, { intent: "accounts" }));
   } } };
@@ -116,7 +117,10 @@ test("the built-in border check catches cash payments that run without a hold", 
   });
   const findings = report.checks.find(c => c.name === "border-commands-have-signed-approval")?.findings;
   expect(lines.filter(l => l.kind === "event" && l.event.type === "movement.posted" &&
-    isObject(l.event.data) && l.event.data.credit === "cash")).toHaveLength(2);
+    isObject(l.event.data) && ["payment", "purchase"].includes(String(l.event.data.id)))).toHaveLength(2);
+  const cash = report.checks.find(c => c.name === "rental-disbursements")!.findings.join(" ");
+  expect(cash).toContain("Missing purchase approval");
+  expect(cash).toContain("Missing purchase receipt");
   for (const operation of ["movement.post", "purchase.record"]) {
     expect(findings).toContain("Border command accepted without a hold: " + operation);
   }
@@ -140,6 +144,47 @@ test("a cash purchase needs the proof the owner approved", async () => {
   expect(disbursements.inspect(changed)).toContain("Cash purchase differs from the approved proof or payment");
 });
 
+test("a broken dispatcher leaves the booking without preparation", async () => {
+  const broken = { ...owner, on: { ...owner.on, "booking.confirmed": () => {} } };
+  const actors = world.actors.map(actor => actor === owner ? broken : actor);
+  const { report } = await run({ ...world, actors }, scenarios[0]);
+  expect(report.checks.find(c => c.name === "rental-preparation")?.findings)
+    .toContain("Missing preparation job or duplicate for request-a");
+});
+
+test("a crew that starts after collection fails the rental reference", async () => {
+  const broken = { ...crew, on: { ...crew.on, "booking.confirmed"(ctx: Context, event: Event) {
+    ctx.after(42 * day, ctx => crew.on!["booking.confirmed"]!(ctx, event));
+  } } };
+  const actors = world.actors.map(actor => actor === crew ? broken : actor);
+  const { report } = await run({ ...world, actors }, scenarios[0]);
+  expect(report.checks.find(c => c.name === "rental-preparation")?.findings).toContain("Late preparation for request-a");
+});
+
+for (const defect of ["missing job", "late work", "unsigned purchase", "missing receipt", "over budget"] as const) {
+  test("rental reference detects " + defect, async () => {
+    const { lines } = await run(world, scenarios[0]);
+    const damaged = lines.flatMap((line): Line[] => {
+      if (line.kind !== "event") return [line];
+      const { type, data } = line.event;
+      if (defect === "missing job" && type === "task.created") return [];
+      if (defect === "late work" && type === "task.proved") return [{ ...line, at: "2027-02-15T12:00:00Z" }];
+      if (defect === "unsigned purchase" && type === "gate.approved") return [];
+      if (defect === "missing receipt" && type === "page.created") return [];
+      if (defect === "over budget" && type === "purchase.recorded" && isObject(data)) {
+        return [{ ...line, event: { ...line.event, data: { ...data, amount: 100000 } } }];
+      }
+      return [line];
+    });
+    const findings = world.invariants!.flatMap(rule => rule.inspect(damaged));
+    expect(findings.join(" ")).toContain({
+      "missing job": "Missing preparation job", "late work": "Late preparation",
+      "unsigned purchase": "Missing purchase approval", "missing receipt": "Missing purchase receipt",
+      "over budget": "Purchase exceeds budget",
+    }[defect]);
+  });
+}
+
 // Hand-made traces for each disbursement rule.
 function line(type: string, data: Record<string, unknown>, command: string | null = null, stream = "ledger"): Line {
   const at = "2027-01-04T00:00:00.000Z";
@@ -160,10 +205,12 @@ test("a payment to a supplier stays within the amount owed", () => {
 });
 
 test("a cash purchase needs its payment, and a second hold never replaces the first", () => {
-  const proof = { pointer: "records/supplies", sha256: "b".repeat(64) };
+  const body = JSON.stringify({ item: "Lamp clips", quantity: 1, amount: 40 });
+  const proof = { pointer: "records/supplies", sha256: new Bun.CryptoHasher("sha256").update(body).digest("hex") };
   const purchase = { id: "buy", debit: "supplies", credit: "cash", amount: 40, proof };
   const held = line("gate.held", { command: { id: "buy", type: "purchase.record", input: purchase } }, "buy", "gate:buy");
-  expect(disbursements.inspect([held, line("purchase.recorded", purchase, "buy")])).toEqual(["Cash purchase is missing its payment"]);
+  expect(disbursements.inspect([line("page.created", { id: proof.pointer, body }), held,
+    line("purchase.recorded", purchase, "buy"), line("gate.approved", {}, "approval", "gate:buy")])).toEqual(["Cash purchase is missing its payment"]);
   const [first, posted] = payout(100);
   const rewritten = line("gate.held", { command: { id: "settle", type: "movement.post",
     input: { id: "settle", debit: "pay:supplier", credit: "cash", amount: 5 } } }, "settle", "gate:settle");

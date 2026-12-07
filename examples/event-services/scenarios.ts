@@ -1,6 +1,6 @@
 import { inject, runWorker, refused, scenario, type Check, type Step } from "@singularity/sim";
 import { isObject } from "@singularity/kernel";
-import { approve, day, hour, postDeposit, submit } from "./actors";
+import { approve, buySupply, day, hour, postDeposit, submit } from "./actors";
 
 const date = "2027-02-14";
 const unit = "light-kit";
@@ -45,14 +45,6 @@ function misreferenced(id: string, reference: string) {
 }
 const funded = (id = first) => [...invoiced(id), ...installment(id)];
 const booked = [...funded(), ...booking()];
-const job = [action("owner", "task.create", { id: first, definitionOfDone: "Return the equipment and file a receipt." }, "capacity")];
-function assign(assignee: string) {
-  return action("owner", "assignment.propose", { id: assignee, task: first, assignee }, "capacity");
-}
-function finish(id: string, untilJob = 0) {
-  return [action(id, "assignment.confirm", { id }, "capacity"), action(id, "assignment.start", { id }, "capacity", undefined, untilJob),
-    action(id, "assignment.complete", { id, proof: "records/returned" }, "capacity")];
-}
 const change = action("inbox", "inquiry.reschedule", { id: first, date: "2027-02-21" }, "reply");
 function count(type: string, expected = 1, id = first): Check {
   return { name: type + " count " + expected + " for " + id, inspect(lines) {
@@ -121,22 +113,19 @@ function richProposal(type: string, expiresAt?: string) {
         !result.events.some(e => e.type === "shadow.compared" && e.data.matched)) throw new Error("Expected a matching quote.");
   })];
 }
-const posting = { id: "purchase:replacement", debit: "supplies", credit: "due", amount: 1 };
+const posting = { id: "purchase:replacement", debit: "supplies", credit: "cash", amount: 550 };
 const activate = { id: salesSeat, task: quoteTask };
 export const scenarios = [
   path("happy-path", [
     action("owner", "party.create", { id: "party-" + first, name: "Sample customer", kind: "person" }, "reply"),
     action("owner", "conversation.open", { id: first, party: "party-" + first }, "reply"),
     action("inbox", "conversation.record", { id: first, text: "Can we book lights?", values: { date, unit } }, "reply"),
-    ...booked, ...job, assign("crew"), ...finish("crew", 41 * day), ...installment(first, "balance"),
-    action("owner", "purchase.record", { id: "cables", debit: "supplies", credit: "cash", amount: 200,
-      proof: { pointer: "records/cables", sha256: new Bun.CryptoHasher("sha256").update("Replacement cables").digest("hex") } },
-    "accounts", { status: "held" }), step("owner", ctx => approve(ctx, "cables")),
-  ], count("booking.confirmed"), count("task.proved"), count("balance.matched"), count("purchase.recorded", 1, "cables"), { name: "invoice-settled-after-purchase", inspect(lines) {
+    ...booked, ...installment(first, "balance"),
+  ], count("booking.confirmed"), count("task.proved"), count("balance.matched"), count("purchase.recorded", 1, "supplies-" + first), { name: "invoice-settled-after-purchase", inspect(lines) {
     const ledger = lines.findLast(l => l.kind === "result" && l.operation === "erp.ledger");
     const books = ledger?.kind === "result" && isObject(ledger.output) && ledger.output.value;
     const invoice = isObject(books) && isObject(books.accounts) && books.accounts["due:" + first];
-    return isObject(books) && isObject(books.accounts) && isObject(invoice) && invoice.balance === 0 && isObject(books.accounts.supplies) && books.accounts.supplies.balance === 200
+    return isObject(books) && isObject(books.accounts) && isObject(invoice) && invoice.balance === 0 && isObject(books.accounts.supplies) && books.accounts.supplies.balance === lines.filter(l => l.kind === "event" && l.event.type === "purchase.recorded").length * 450
       ? [] : ["Expected a settled invoice and a recorded supply expense"];
   } }),
   path("shadow-to-live", [...startShadow(), ...quoteCase(first, true), ...quoteCase(second, true),
@@ -151,8 +140,7 @@ export const scenarios = [
       tasks: [{ type: "purchase.record", mode: "shadow", streamPrefixes: ["movement:purchase:"] }] }, "accounts"),
     action("owner", "delegation.grant", { agent: "steward", principal: "owner", cap: [quoteTask, "quote.send", "movement.post"] }, "accounts"),
     action("steward", "movement.post", posting, "accounts", { status: "refused", code: "task_restricted" }),
-    action("owner", "purchase.record", { ...posting, proof: { pointer: "records/replacement",
-      sha256: new Bun.CryptoHasher("sha256").update("Replacement receipt").digest("hex") } }, "accounts")],
+    step("owner", ctx => buySupply(ctx, posting.id, "Replacement lead", posting.amount))],
     refused("movement.post", "task_restricted"), count("movement.posted", 1, posting.id), count("purchase.recorded", 1, posting.id)),
   path("seat-budget", [...startShadow(1), ...quoteCase(first, true), receive(second),
     step("quote-worker", async ctx => {
@@ -196,8 +184,9 @@ export const scenarios = [
     refused("payment.match", reject.code), count("deposit.matched", 0), count("booking.confirmed", 0)),
   path("lateMessage", [...invoiced(), inject("lateMessage", step("inbox", ctx => submit(ctx, "inquiry.reschedule",
     { id: first, date: "2027-02-07" }, "reply", reject), 2 * day))], elapsed("inquiry.reschedule", "inbox", 2 * day), refused("inquiry.reschedule", "refused_by_module"), count("inquiry.rescheduled", 0)),
-  path("staffDeclines", [...booked, ...job, assign("crew"), inject("staffDeclines", action("crew", "assignment.reject", { id: "crew" }, "capacity")),
-    assign("relief"), ...finish("relief")], count("assignment.rejected", 1, "crew"), count("task.proved")),
+  path("staffDeclines", [...booked.slice(0, -1), { ...booked.at(-1)!,
+    fault: { name: "staffDeclines", reaction: { actor: "crew", event: "booking.confirmed" } } }],
+    count("assignment.rejected"), count("task.proved")),
   path("workerWrong", [...startShadow(4), ...quoteCase(first, true, true, true),
     action("owner", "seat.shadow", activate, "reply"), ...quoteCase(second, true), ...quoteCase("request-third", true),
     action("owner", "seat.activate", activate, "reply"), ...quoteCase("request-live", false, false, true)],

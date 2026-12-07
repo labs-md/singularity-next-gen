@@ -80,7 +80,8 @@ export const scoreboard: Check = {
           if (l.caller.actor.id !== "owner") break;
           const offer = proposals.get(String(input.held));
           if (!offer) break;
-          const r = requests.get(offer.id)!;
+          const r = requests.get(offer.id);
+          if (!r) break;
           if (offer.operation === "quote.send" && offer.version === r.version && r.amount) r.sent = true;
           const slot = JSON.stringify([r.date, r.unit]);
           if (offer.operation === "booking.confirm" && r.deposit && !reserved.has(slot)) {
@@ -142,6 +143,49 @@ export const bookingRules: Check = {
   },
 };
 
+export const preparation: Check = {
+  name: "rental-preparation",
+  inspect(lines) {
+    const bookings = new Map<string, { due: number; jobs: number; proofs: number; assigned: boolean }>();
+    const assignments = new Map<string, { task: string; person: string; started?: number }>();
+    const completions = new Map<string, { task: string; proof: unknown }>();
+    const findings: string[] = [];
+    for (const line of lines) {
+      if (line.kind !== "event" || !isObject(line.event.data)) continue;
+      const { type, data, actor, command } = line.event;
+      const id = String(data.id);
+      if (type === "booking.confirmed") bookings.set(id, { due: Date.parse(String(data.date)), jobs: 0, proofs: 0, assigned: false });
+      const job = bookings.get(id);
+      if (type === "task.created" && job) job.jobs++;
+      if (type === "assignment.proposed") {
+        const booking = bookings.get(String(data.task));
+        if (booking) booking.assigned = true;
+        assignments.set(id, { task: String(data.task), person: String(data.assignee) });
+      }
+      const assignment = assignments.get(id);
+      if (assignment && actor.kind === "person" && actor.id === assignment.person) {
+        if (type === "assignment.started") assignment.started = Date.parse(line.at);
+        if (type === "assignment.completed" && assignment.started !== undefined && Date.parse(line.at) > assignment.started) {
+          completions.set(String(command), { task: assignment.task, proof: data.proof });
+        }
+      }
+      if (type === "task.proved" && job) {
+        job.proofs++;
+        const completion = completions.get(String(command));
+        if (completion?.task !== id || completion.proof !== data.proof) findings.push("Missing assigned work for " + id);
+        if (Date.parse(line.at) >= job.due) findings.push("Late preparation for " + id);
+      }
+    }
+    const end = Date.parse(lines.at(-1)?.at ?? "");
+    for (const [id, job] of bookings) {
+      if (job.jobs !== 1) findings.push("Missing preparation job or duplicate for " + id);
+      if (!job.assigned) findings.push("Missing staff assignment for " + id);
+      if (job.proofs > 1 || (job.due <= end && !job.proofs)) findings.push("Expected one finished preparation for " + id);
+    }
+    return findings;
+  },
+};
+
 // Data that is not valid JSON (a NaN amount, for example) never equals an approved request.
 function same(a: unknown, b: unknown) {
   try { return canonicalJson(a) === canonicalJson(b); } catch { return false; }
@@ -156,6 +200,11 @@ export const disbursements: Check = {
     const paid = new Set<string>();
     const purchases = new Set<string>();
     const receipts = new Set<string>();
+    const pages = new Map<string, string>();
+    const approved = new Set<string>();
+    const usedReceipts = new Set<string>();
+    const tapeOrders = new Set<string>();
+    const tapeNeeded = new Set<string>();
     const findings: string[] = [];
     for (const line of lines) {
       if (line.kind !== "event" || !isObject(line.event.data)) continue;
@@ -163,12 +212,38 @@ export const disbursements: Check = {
       if (type === "gate.held" && isObject(data.command) && !requests.has(stream)) {
         requests.set(stream, data.command);
       }
+      if (type === "gate.approved" && line.event.actor.kind === "person") approved.add(stream);
+      if (type === "booking.confirmed" && data.unit === "light-kit") tapeNeeded.add("supplies-" + data.id);
+      if (type === "task.proved" && tapeNeeded.has("supplies-" + data.id) && !tapeOrders.has("supplies-" + data.id)) {
+        findings.push("Lighting kit packed without floor tape for " + data.id);
+      }
+      if (type === "page.created") pages.set(String(data.id), String(data.body));
       if (type === "account.opened" && data.kind === "payable") owed.set(String(data.id), 0);
       if (type !== "movement.posted" && type !== "purchase.recorded") continue;
       const id = String(command);
       const request = requests.get("gate:" + id);
       const input = request?.input;
       if (type === "purchase.recorded") {
+        if (data.credit !== "cash") findings.push("Purchase bypassed the cash account");
+        // The shop allows 600 minor units per supply purchase.
+        if (Number(data.amount) > 600) findings.push("Purchase exceeds budget for " + data.id);
+        const proof = isObject(data.proof) ? data.proof : {};
+        const pointer = String(proof.pointer);
+        const body = pages.get(pointer);
+        let receipt: unknown;
+        try { if (body) receipt = JSON.parse(body); } catch { /* An unreadable receipt fails below. */ }
+        if (!body || !isObject(receipt) || !receipt.item || receipt.quantity !== 1 || receipt.amount !== data.amount ||
+            new Bun.CryptoHasher("sha256").update(body).digest("hex") !== proof.sha256 || usedReceipts.has(pointer)) {
+          findings.push("Missing purchase receipt or invalid contents for " + data.id);
+        }
+        if (String(data.id).startsWith("supplies-")) {
+          const order = String(data.id);
+          if (!tapeNeeded.has(order) || tapeOrders.has(order) || !isObject(receipt) || receipt.item !== "Floor tape") {
+            findings.push("Unexpected supply order for " + order);
+          }
+          tapeOrders.add(order);
+        }
+        usedReceipts.add(pointer);
         if (data.credit === "cash") {
           if (request?.type !== "purchase.record" || !isObject(input) || !same(input, data) ||
               !isObject(data.proof) || typeof data.proof.pointer !== "string" || !data.proof.pointer ||
@@ -198,6 +273,7 @@ export const disbursements: Check = {
       if (owed.has(credit)) owed.set(credit, owed.get(credit)! + amount);
       if (owed.has(debit)) owed.set(debit, owed.get(debit)! - amount);
     }
+    for (const id of receipts) if (!approved.has("gate:" + id)) findings.push("Missing purchase approval for " + id);
     for (const id of purchases) if (!receipts.has(id)) findings.push("Cash purchase is missing its proof");
     for (const id of receipts) if (!purchases.has(id)) findings.push("Cash purchase is missing its payment");
     return findings;

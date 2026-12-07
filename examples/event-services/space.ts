@@ -7,7 +7,7 @@ export default {
   roles: {
     owner: ["*"],
     sales: ["quote.prepare", "quote.send"],
-    staff: ["assignment.confirm", "assignment.reject", "assignment.start", "assignment.complete"],
+    staff: ["rental.requests", "work.assignments", "assignment.confirm", "assignment.reject", "assignment.start", "assignment.complete"],
   },
   intents: [
     { id: "reply", goal: "Answer every inquiry within one business hour", why: "Customers need time to plan",

@@ -47,19 +47,25 @@ async function months() {
 }
 
 async function faults() {
+  const failures: string[] = [];
   const evidence = new Map<FaultName, string>();
   for (const world of worlds) {
     for (const scenario of world.scenarios) {
       const label = world.default.name + "/" + scenario.name;
-      const result = await run(world.default, scenario).catch(error => { throw new Error(label + ": " + String(error)); });
-      if (!result.report.passed) throw new Error(label + ": " + result.report.checks.flatMap(c => c.findings).join(", "));
-      for (const line of faultEvidence(result)) {
-        if (!evidence.has(line.name)) evidence.set(line.name, label + "/" + line.actor + "/" + line.task);
+      try {
+        const result = await run(world.default, scenario);
+        if (!result.report.passed) failures.push(label + ": " + result.report.checks.flatMap(c => c.findings).join(", "));
+        for (const line of faultEvidence(result)) {
+          if (!evidence.has(line.name)) evidence.set(line.name, label + "/" + line.actor + "/" + line.task);
+        }
+      } catch (error) {
+        failures.push(label + ": " + String(error));
       }
     }
   }
   const missing = faultNames.filter(name => !evidence.has(name));
-  if (missing.length) throw new Error("Missing fault firings: " + missing.join(", "));
+  if (missing.length) failures.push("Missing fault firings: " + missing.join(", "));
+  if (failures.length) throw new Error(failures.join("\n"));
   return faultNames.map(name => name + "=" + evidence.get(name)).join(", ");
 }
 

@@ -69,6 +69,8 @@ Every world declares its reference list of border commands. Use an empty list fo
 
 A command name matches every submission. An entry of the form `{ operation, when }` matches when its predicate returns true for the submitted command's input. Write a pure predicate using the world's reference rules. A predicate that throws or returns anything other than a boolean fails the run with a finding in its report, and the command is treated as a border so nothing escapes the check.
 
+A world declares monthly `milestones` as a map from business names to event types. Acceptance checks each declared event in each simulated month. A world can leave occasional business outside its monthly milestones and test it in directed scenarios.
+
 An **actor** is a state machine with probabilities and delays. It reacts to time and to what the system does, and acts through the port:
 
 ```ts
@@ -103,7 +105,7 @@ scenario("a quote goes stale when the date changes", {
 })
 ```
 
-Steps can also advance time (`after("3d")`), inject a fault (`fault("duplicateMessage")`) or run a population for a period (`populate("30d")`).
+A step can delay its start with `after` in milliseconds. Wrap a step in `inject(name, step)` to run its faulty action. Set `fault: { name, reaction: { actor, event } }` to force a draw in that actor’s direct reaction to an event from the step. Other actors and later scheduled work draw false in directed scenarios. Population runs use the world’s rates.
 
 ## 7. Faults
 
@@ -127,7 +129,7 @@ Every fault is exercised by at least one scenario, and the system must handle it
 
 ## 8. Trace, invariants, coverage and measurements
 
-- **Trace.** One line per item, in order: actions (what an actor asked), results (what the system answered, including refusals), events (what the log recorded) and checks. Stored as JSON lines, hashed for determinism.
+- **Trace.** One line per item, in order: actions (what an actor asked), results (what the system answered, including refusals), events (what the log recorded) and checks. A successful fault draw adds a `fault` line with its name, actor and task. Acceptance counts these lines only from passing scenarios. Stored as JSON lines, hashed for determinism.
 - **Built-in checks.** Every run checks that every event names its intent, that the log verifies, that every scripted step completed, and that every command the world lists in `borders` ran only after a person's valid, signed approval through the gate. That last check uses the world's own list, so a system that skipped the gate for a border command is caught even though nothing was ever held.
 - **Border results.** A listed command must be answered held or refused; any other answer fails the check, except a retry of a command a person already approved, and a command for a task in shadow mode, which is accepted as a proposal only when that interaction records shadow proposals and nothing else. A held answer must record a hold (unless it answers a retry of a command already held) and nothing else in the same interaction. A command is held once, in the interaction that submitted it, and the held command the system records (id, command, input, actor, principal, intent, expectations, deadline and task) must be exactly what the simulator submitted; otherwise a person could sign something other than what was asked. A second hold for the same command is a finding and never replaces the first.
 - **Events belong to commands.** Every event after the space's setup must belong to the interaction that caused it: the command the action submitted, or the held command a person's approval names. This and the border results check use only what the simulator saw, so a system that writes an event under no id, an unknown id, or the id of a command outside the interaction is caught. A system that runs one command's effect under the id of the command in the same interaction is not caught by these checks; the world's reference model and scoreboard catch it by comparing what happened with what should have happened.
