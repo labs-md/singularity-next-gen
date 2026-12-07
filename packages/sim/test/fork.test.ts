@@ -117,3 +117,22 @@ test("compare pairs seeds, handles missing rates and reports failed runs", async
   expect(failed.failures[0]).toMatchObject({ arm: "B", seed: 1 });
   await expect(compare(base, a, b, 0)).rejects.toThrow("positive seed count");
 }, 30_000);
+
+test("copying a space preserves reusable pages", () => {
+  const dir = mkdtempSync(join(tmpdir(), "copy-"));
+  try {
+    const source = join(dir, "source.db"), copy = join(dir, "copy.db");
+    const db = new Database(source, { create: true });
+    try {
+      db.run("CREATE TABLE notes (note TEXT)");
+      db.run("INSERT INTO notes VALUES (zeroblob(65536))");
+      db.run("DELETE FROM notes");
+      const free = db.query("PRAGMA freelist_count").get();
+      expect(free).not.toEqual({ freelist_count: 0 });
+      copySpace(source, copy);
+      const snapshot = new Database(copy, { readonly: true });
+      try { expect(snapshot.query("PRAGMA freelist_count").get()).toEqual(free); }
+      finally { snapshot.close(); }
+    } finally { db.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

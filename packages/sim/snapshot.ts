@@ -1,6 +1,5 @@
-import { constants, copyFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
-import { join } from "node:path";
-import { tmpdir } from "node:os";
+import { chmodSync, copyFileSync, linkSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { Database } from "bun:sqlite";
 import { openKernel, type KernelModule, type Space } from "@singularity/kernel";
 import { serialize, deserialize } from "node:v8";
@@ -13,39 +12,39 @@ function version(file: string) {
   return stat && [stat.dev, stat.ino, stat.size, stat.ctimeNs].join("/");
 }
 
-function readCopy<T>(source: string, read: (db: Database) => T): T {
-  const dir = mkdtempSync(join(tmpdir(), "space-copy-"));
+export function copySpace(source: string, destination: string) {
+  const dir = mkdtempSync(join(dirname(destination), ".space-copy-"));
   const copy = join(dir, "space.db");
   try {
     for (let attempt = 0; attempt < 5; attempt++) {
       const main = version(source), wal = version(source + "-wal");
       copyFileSync(source, copy);
+      chmodSync(copy, 0o600);
       if (wal) {
-        try { copyFileSync(source + "-wal", copy + "-wal"); }
-        catch (error) {
+        try {
+          copyFileSync(source + "-wal", copy + "-wal");
+          chmodSync(copy + "-wal", 0o600);
+        } catch (error) {
           if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
           throw error;
         }
       } else rmSync(copy + "-wal", { force: true });
       if (wal !== version(source + "-wal") || main !== version(source)) continue;
       const db = new Database(copy);
-      try { return read(db); } finally { db.close(); }
+      try { db.run("PRAGMA wal_checkpoint(TRUNCATE)"); } finally { db.close(); }
+      // Publish the checkpointed file without overwriting an existing destination.
+      linkSync(copy, destination);
+      return;
     }
     throw new Error("Space changed while copying");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-export function copySpace(source: string, destination: string) {
-  readCopy(source, db => {
-    // Consolidate committed WAL pages before publishing the standalone file.
-    const file = db.filename + ".snapshot";
-    db.query("VACUUM INTO ?").run(file);
-    copyFileSync(file, destination, constants.COPYFILE_EXCL);
-  });
-}
-
-export function spaceName(file: string) {
-  return readCopy(file, db => db.query<{ name: string }, []>("SELECT name FROM space").get()!.name);
+// The caller owns this private copy. SQLite may create sidecars when opening it.
+export function copiedSpaceName(file: string) {
+  const db = new Database(file, { readonly: true });
+  try { return db.query<{ name: string }, []>("SELECT name FROM space").get()!.name; }
+  finally { db.close(); }
 }
 
 export function verify(space: Space) {

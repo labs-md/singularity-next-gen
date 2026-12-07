@@ -3,24 +3,26 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openSpace } from "@singularity/kernel";
-import { copySpace, compareProjections, spaceName, verify } from "./snapshot";
+import { copySpace, compareProjections, copiedSpaceName, verify } from "./snapshot";
 import { runPopulation } from "./runner";
 import { clock } from "./clock";
 import type { World } from "./world";
 import { pairedValues, type Configure } from "./compare";
 
-async function withCopy<T>(source: string, use: (file: string) => Promise<T> | T) {
+type WorldSource = World | ((name: string) => Promise<World>);
+
+async function withCopy<T>(source: string, world: WorldSource, use: (file: string, world: World) => Promise<T> | T) {
   const dir = mkdtempSync(join(tmpdir(), "sim-fork-"));
   try {
     const copy = join(dir, "space.db");
     copySpace(source, copy);
-    spaceName(copy);
-    return await use(copy);
+    const name = copiedSpaceName(copy);
+    return await use(copy, typeof world === "function" ? await world(name) : world);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-export function replay(source: string, world: World) {
-  return withCopy(source, file => compareProjections(file, world.userspace));
+export function replay(source: string, world: WorldSource) {
+  return withCopy(source, world, (file, world) => compareProjections(file, world.userspace));
 }
 
 /**
@@ -49,9 +51,9 @@ export function cut(file: string, cutoff: string) {
   } finally { space.close(); }
 }
 
-export function whatif(source: string, world: World, at: string, change: Configure, days: number, seed: number) {
+export function whatif(source: string, world: WorldSource, at: string, change: Configure, days: number, seed: number) {
   const cutoff = clock(at).now().toISOString();
-  return withCopy(source, async file => {
+  return withCopy(source, world, async (file, world) => {
     const head = cut(file, cutoff);
     const options = { prefix: { file, at: cutoff, head } };
     const baseline = (await runPopulation(world, days, seed, options)).report;

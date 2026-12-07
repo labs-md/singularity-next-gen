@@ -11,7 +11,6 @@ import type { Scenario } from "./scenario";
 import { validateFaults, type World } from "./world";
 import { replay, whatif } from "./fork";
 import { compare, defaultComparisonDays, type Configure } from "./compare";
-import { spaceName } from "./snapshot";
 
 async function config(file: string | undefined): Promise<Configure> {
   if (!file) throw new Error("Expected a configuration file");
@@ -34,24 +33,25 @@ async function main() {
   if (!Object.hasOwn(allowed, mode)) throw new Error("Expected a simulator mode");
   if (positionals.length !== (["replay", "whatif"].includes(mode) ? 2 : 1)) throw new Error("Unexpected positional arguments");
   if (Object.keys(values).some(key => !["out", "world", ...allowed[mode]].includes(key))) throw new Error("Unexpected option for " + mode);
-  let selectedWorld = values.world;
-  if (!selectedWorld && file) {
-    selectedWorld = spaceName(file);
-    if (!/^[a-z][a-z0-9-]*$/.test(selectedWorld)) throw new Error("Specify --world for this space");
-    selectedWorld = join(import.meta.dir, "../../examples", selectedWorld, "world.ts");
-  }
-  if (!selectedWorld) throw new Error("Expected --world");
+  if (!file && !values.world) throw new Error("Expected --world");
   if (mode === "run" && Boolean(values.scenario) === Boolean(values.all)) throw new Error("Use --scenario NAME or --all");
 
   const seed = values.seed === undefined ? undefined : Number(values.seed);
   if (values.seed !== undefined && (!/^-?\d+$/.test(values.seed) || !Number.isSafeInteger(seed))) {
     throw new Error("Expected an integer seed");
   }
-  const source = /^[a-z][a-z0-9-]*$/.test(selectedWorld) && !existsSync(selectedWorld)
-    ? join(import.meta.dir, "../../examples", selectedWorld, "world.ts") : selectedWorld;
-  const { default: world, scenarios } = await import(pathToFileURL(resolve(source)).href) as
-    { default: World; scenarios: Scenario[] };
-  validateFaults(world);
+  async function loadWorld(selectedWorld: string) {
+    const source = /^[a-z][a-z0-9-]*$/.test(selectedWorld) && !existsSync(selectedWorld)
+      ? join(import.meta.dir, "../../examples", selectedWorld, "world.ts") : selectedWorld;
+    const loaded = await import(pathToFileURL(resolve(source)).href) as { default: World; scenarios: Scenario[] };
+    validateFaults(loaded.default);
+    return loaded;
+  }
+  async function forkWorld(name: string) {
+    if (values.world) return (await loadWorld(values.world)).default;
+    if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error("Specify --world for this space");
+    return (await loadWorld(join(import.meta.dir, "../../examples", name, "world.ts"))).default;
+  }
   const out = values.out ?? (mode === "run" ? "sim-output" : join("sim-output", mode));
   if (values.space && ["report.json", "report.txt", "trace.jsonl"].some(name =>
     resolve(out, name) === resolve(values.space!))) throw new Error("Space output conflicts with the report or trace");
@@ -69,18 +69,19 @@ async function main() {
     await new Promise<void>(resolve => process.stdout.write(text, () => resolve()));
   }
   if (mode === "replay") {
-    const differences = await replay(file, world);
+    const differences = await replay(file, forkWorld);
     await writeReport(out, { differences }, differences.length ? differences.join("\n") + "\n" : "All projections match\n");
     return differences.length ? 1 : 0;
   }
   if (mode === "whatif") {
     if (!values.at) throw new Error("Expected --at");
-    const report = await whatif(file, world, values.at, await config(values.change), Number(values.days ?? defaultComparisonDays), seed ?? 1);
+    const report = await whatif(file, forkWorld, values.at, await config(values.change), Number(values.days ?? defaultComparisonDays), seed ?? 1);
     await writeReport(out, report, ["Verified prefix through event " + report.head, "Baseline", reportText(report.baseline),
       "Changed", reportText(report.changed), "Changed minus baseline",
       ...report.differences.map(d => d.name + "  " + (d.difference ?? "n/a"))].join("\n") + "\n");
     return report.passed ? 0 : 1;
   }
+  const { default: world, scenarios } = await loadWorld(values.world!);
   if (mode === "compare") {
     const report = await compare(world, await config(values.a), await config(values.b), Number(values.seeds), Number(values.days ?? defaultComparisonDays));
     await writeReport(out, report, ["Paired mean difference (B minus A), 95% bootstrap interval",
