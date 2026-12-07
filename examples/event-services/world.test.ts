@@ -139,3 +139,43 @@ test("a cash purchase needs the proof the owner approved", async () => {
       data: { ...l.event.data, proof: { ...l.event.data.proof, pointer: "records/other" } } } } : l);
   expect(disbursements.inspect(changed)).toContain("Cash purchase differs from the approved proof or payment");
 });
+
+// Hand-made traces for each disbursement rule.
+function line(type: string, data: Record<string, unknown>, command: string | null = null, stream = "ledger"): Line {
+  const at = "2027-01-04T00:00:00.000Z";
+  return { kind: "event", at, event: { type, data, command, stream, seq: 1, v: 1, streamVersion: 1, id: type, space: "rental",
+    at, actor: { kind: "person", id: "owner" }, principal: null, intent: { id: "accounts", v: 1 }, prev: "", hash: "" } };
+}
+const bill = [line("account.opened", { id: "pay:supplier", kind: "payable" }),
+  line("movement.posted", { id: "bill", debit: "supplies", credit: "pay:supplier", amount: 100 }, "bill")];
+function payout(amount: number, id = "settle") {
+  const posting = { id, debit: "pay:supplier", credit: "cash", amount };
+  return [line("gate.held", { command: { id, type: "movement.post", input: posting } }, id, "gate:" + id),
+    line("movement.posted", posting, id)];
+}
+
+test("a payment to a supplier stays within the amount owed", () => {
+  expect(disbursements.inspect([...bill, ...payout(100)])).toEqual([]);
+  expect(disbursements.inspect([...bill, ...payout(150)])).toEqual(["Cash payment exceeds amount owed"]);
+});
+
+test("a cash purchase needs its payment, and a second hold never replaces the first", () => {
+  const proof = { pointer: "records/supplies", sha256: "b".repeat(64) };
+  const purchase = { id: "buy", debit: "supplies", credit: "cash", amount: 40, proof };
+  const held = line("gate.held", { command: { id: "buy", type: "purchase.record", input: purchase } }, "buy", "gate:buy");
+  expect(disbursements.inspect([held, line("purchase.recorded", purchase, "buy")])).toEqual(["Cash purchase is missing its payment"]);
+  const [first, posted] = payout(100);
+  const rewritten = line("gate.held", { command: { id: "settle", type: "movement.post",
+    input: { id: "settle", debit: "pay:supplier", credit: "cash", amount: 5 } } }, "settle", "gate:settle");
+  const smaller = line("movement.posted", { id: "settle", debit: "pay:supplier", credit: "cash", amount: 5 }, "settle");
+  expect(disbursements.inspect([...bill, first!, rewritten, smaller])).toContain("Cash payment differs from the approved request");
+  expect(posted).toBeDefined();
+});
+
+test("one approval releases cash once, and unreadable amounts are findings, not crashes", () => {
+  const [held, posted] = payout(50);
+  expect(disbursements.inspect([...bill, held!, posted!, posted!])).toContain("Cash payment differs from the approved request");
+  const broken = line("movement.posted", { id: "settle", debit: "pay:supplier", credit: "cash", amount: Number.NaN }, "settle");
+  expect(() => disbursements.inspect([...bill, held!, broken])).not.toThrow();
+  expect(disbursements.inspect([...bill, held!, broken])).toContain("Cash payment differs from the approved request");
+});

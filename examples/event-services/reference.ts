@@ -142,6 +142,11 @@ export const bookingRules: Check = {
   },
 };
 
+// Data that is not valid JSON (a NaN amount, for example) never equals an approved request.
+function same(a: unknown, b: unknown) {
+  try { return canonicalJson(a) === canonicalJson(b); } catch { return false; }
+}
+
 // The gate verifies the signature. Compare the cash and purchase proof with that request.
 export const disbursements: Check = {
   name: "rental-disbursements",
@@ -165,7 +170,7 @@ export const disbursements: Check = {
       const input = request?.input;
       if (type === "purchase.recorded") {
         if (data.credit === "cash") {
-          if (request?.type !== "purchase.record" || !isObject(input) || canonicalJson(input) !== canonicalJson(data) ||
+          if (request?.type !== "purchase.record" || !isObject(input) || !same(input, data) ||
               !isObject(data.proof) || typeof data.proof.pointer !== "string" || !data.proof.pointer ||
               typeof data.proof.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(data.proof.sha256)) {
             findings.push("Cash purchase differs from the approved proof or payment");
@@ -184,7 +189,7 @@ export const disbursements: Check = {
           posting = movement;
         }
         if ((!purchase && request?.type !== "movement.post") || !isObject(posting) ||
-            canonicalJson(posting) !== canonicalJson(data) || paid.has(id)) {
+            !same(posting, data) || paid.has(id)) {
           findings.push("Cash payment differs from the approved request");
         }
         paid.add(id);
