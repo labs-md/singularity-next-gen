@@ -188,3 +188,23 @@ test("copying a space preserves reusable pages", () => {
     } finally { db.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+// The copy test above counts copies made through the one copy path. This guard keeps that path
+// the only one: any other way to copy a database file in the simulator fails here.
+test("the simulator copies a database only through copySpace", () => {
+  const dir = join(import.meta.dir, "..");
+  const copyCalls: Record<string, number> = {};
+  for (const file of readdirSync(dir).filter(name => name.endsWith(".ts") && !name.endsWith(".test.ts"))) {
+    const source = readFileSync(join(dir, file), "utf8");
+    if (file !== "snapshot.ts") {
+      expect([file, source.match(/copyFileSync|linkSync|cpSync|VACUUM\s+INTO|\.serialize\(|deserialize\(/gi)]).toEqual([file, null]);
+    }
+    // Files the simulator writes outside copySpace are its reports and traces, never databases.
+    for (const line of source.split("\n").filter(line => /Bun\.write|writeFileSync|createWriteStream/.test(line))) {
+      expect([file, line.trim()]).toEqual([file, expect.not.stringMatching(/\.db\b/)]);
+      expect(file).toBe("cli.ts");
+    }
+    copyCalls[file] = (source.match(/copySpace\(/g) ?? []).length;
+  }
+  expect(Object.fromEntries(Object.entries(copyCalls).filter(([, n]) => n))).toEqual({ "fork.ts": 1, "runner.ts": 1, "snapshot.ts": 2 });
+});

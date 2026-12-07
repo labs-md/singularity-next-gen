@@ -1,6 +1,6 @@
 import type { Line } from "../trace";
 import { expect, test } from "bun:test";
-import { measure as count, measurements } from "../measure";
+import { measure as count, measurements, validateMeasurements } from "../measure";
 import { rentalMeasurements } from "../../../examples/event-services/measurements";
 
 function measure(lines: readonly Line[], owner: string) {
@@ -83,4 +83,9 @@ test("a quote recorded before its inquiry leaves a later valid reply measurable"
   const lines = [event("quote.sent", { id: "a" }), event("inquiry.received", { id: "a" }, 1),
     event("quote.sent", { id: "a" }, 4)];
   expect(measure(lines, "owner")).toMatchObject({ invalidResponses: 1, responses: 1, meanFirstResponseMinutes: 3 });
+});
+
+test("world measurements without declared counts get a clear error", () => {
+  expect(() => validateMeasurements({ count: () => ({}) } as unknown as Parameters<typeof validateMeasurements>[0]))
+    .toThrow("World measurements must declare countNames");
 });

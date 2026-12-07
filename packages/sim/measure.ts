@@ -36,7 +36,9 @@ function checkNames(countNames: readonly string[], ratios: Ratios, builtIn: Coun
 }
 
 export function validateMeasurements(world?: WorldMeasurements) {
-  if (world) checkNames(world.countNames, world.ratios ?? {}, measure([], "", 0));
+  if (!world) return;
+  if (!Array.isArray(world.countNames)) throw new Error("World measurements must declare countNames; use defineMeasurements");
+  checkNames(world.countNames, world.ratios ?? {}, measure([], "", 0));
 }
 
 export function measure(lines: readonly Line[], owner: string, start: number, world?: WorldMeasurements): Counts {
