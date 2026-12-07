@@ -27,6 +27,10 @@ const string: Schema = { type: "string" };
 const strings: Schema = { type: "array", items: string };
 const intentFields = { goal: string, why: string, check: string, owner: string, whatWouldChange: string };
 const fields = {
+  "gate.held": { command: { type: "json" } },
+  "gate.approved": { device: string, signature: string },
+  "gate.refused": { code: string },
+  "gate.expired": {},
   "identity.registered": { kind: { type: "enum", values: ["person", "agent", "code", "connector"] } },
   "identity.deactivated": {},
   "identity.assigned": { roles: strings },

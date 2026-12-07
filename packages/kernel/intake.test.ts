@@ -46,7 +46,7 @@ type Action<C> = C extends AdministrationCommand ? Pick<C, "type" | "input"> : n
 function setup(action: Action<AdministrationCommand>) {
   return administer(kernel.space, { ...action, id: "setup", actor: { kind: "kernel", id: "setup" }, principal: null });
 }
-const permits = ["fact.add", "fact.send", "fact.break", "fact.missing", "intent.retire"];
+const permits = ["gate.approve", "fact.add", "fact.send", "fact.break", "fact.missing", "intent.retire"];
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), "commands-"));
   tick = 0;
@@ -109,10 +109,11 @@ test("decisions use replayed state and append atomic, attributed events", () => 
     ] });
     refused({ expects: { "fact:a": 0 } }, "stale");
     expect(kernel.intake(command)).toMatchObject({ status: "accepted", events: [{ data: 3 }, { data: 3 }] });
-    const before = kernel.space.read();
     expect(kernel.intake(command)).toEqual({ status: "held" });
-    expect(kernel.intake({ ...command, type: "fact.send", input: "" })).toEqual({ status: "held" });
-    expect(() => kernel.intake({ ...command, type: "fact.break", input: "" })).toThrow();
+    expect(kernel.intake({ ...command, id: "send", type: "fact.send", input: "" })).toEqual({ status: "held" });
+    const before = kernel.space.read();
+    expect(before.slice(-2).map(e => e.type)).toEqual(["gate.held", "gate.held"]);
+    expect(() => kernel.intake({ ...command, id: "break", type: "fact.break", input: "" })).toThrow();
     expect(kernel.space.read()).toEqual(before);
     expect(kernel.space.verifyLog()).toEqual({ ok: true });
   } finally { writer.space.close(); }

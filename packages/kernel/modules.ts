@@ -9,6 +9,8 @@ export interface Command<Input = unknown> {
   principal: string | null;
   intent: { id: string } | null;
   expects: Readonly<Record<string, number>>;
+  /** Optional deadline for approving a held command, in ISO UTC format. */
+  expiresAt?: string;
   input: Input;
 }
 
@@ -39,7 +41,7 @@ type EventSchema = Pick<EventDefinition, "v" | "schema" | "upcast"> & Partial<Pi
 
 export interface ModuleRoute {
   schema: Schema;
-  run(space: Space, command: Command): Outcome;
+  run(space: Space, command: Command, approved?: boolean): Outcome;
 }
 
 export interface KernelModule {
@@ -65,13 +67,13 @@ export function defineModule<State, const Schemas extends Record<string, Schema>
   }
   for (const type in definition.commands) {
     const handler = definition.commands[type];
-    routes.set(type, { schema: handler.schema, run(space, command) {
+    routes.set(type, { schema: handler.schema, run(space, command, approved = false) {
       const events = space.readLatest();
       const state = Object.create(null) as State;
       for (const key in definition.projections) state[key] = reduce(key, events);
       // Intake validates input against this handler's schema before routing.
       const checked = command as Command<Input<Schemas[typeof type]>>;
-      if (typeof handler.border === "function" ? handler.border(state, checked) : handler.border) return { held: true };
+      if (!approved && (typeof handler.border === "function" ? handler.border(state, checked) : handler.border)) return { held: true };
       return handler.decide(state, checked);
     } });
   }

@@ -1,12 +1,13 @@
 import { administer, AdministrationRefusal, type AdministrationCommand } from "./administration";
 import { EventCatalog } from "./catalog";
-import { isObject, validate, type Schema } from "./json";
+import { approvalSchema, gateStream, pending, verifyApproval, type ApprovalProof } from "./gate";
+import { canonicalJson, isObject, validate, type Schema } from "./json";
 import type { Command, KernelModule, ModuleRoute } from "./modules";
 import { kernelRecords, registerKernelRecords } from "./records";
 import { openSpace, StreamConflict, type Event, type SpaceOptions } from "./space";
 
 export type RefusalCode = "actor_unknown" | "not_delegated" | "outside_role" | "outside_cap" |
-  "intent_inactive" | "stale" | "module_unknown" | "invalid_input" | "refused_by_module";
+  "approval_invalid" | "gate_closed" | "intent_inactive" | "stale" | "module_unknown" | "invalid_input" | "refused_by_module";
 export type CommandResult = { status: "accepted"; events: Event[] } | { status: "held" } |
   { status: "refused"; code: RefusalCode; message: string };
 
@@ -40,7 +41,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       }
     }
     for (const [type, route] of module.routes) {
-      if (routes.has(type) || isAdministration(type)) throw new Error("Duplicate command type " + type);
+      if (routes.has(type) || isAdministration(type) || type === "gate.approve") throw new Error("Duplicate command type " + type);
       routes.set(type, { module, route });
     }
   }
@@ -57,13 +58,16 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     return false;
   }
 
-  function handle(command: Command): CommandResult {
+  const now = options.clock ?? (() => new Date());
+  type Verified = Awaited<ReturnType<typeof verifyApproval>>;
+  function handle(command: Command, verified?: Verified, approved = false): CommandResult {
     if (!isObject(command) || !isObject(command.actor) || typeof command.type !== "string") {
       return refuse("invalid_input", "Expected a command with an actor and a type.");
     }
     const { actor, principal, type, expects } = command;
     const identity = actor && typeof actor.id === "string" && records.identity(actor.id);
     if (!identity || !identity.active || identity.kind !== actor.kind) return refuse("actor_unknown", "Expected an active actor of this kind.");
+    if (type === "gate.approve" && actor.kind !== "person") return refuse("approval_invalid", "Only a person may approve.");
     // Agents, code and connectors never act on their own authority: they act for a person.
     if (actor.kind !== "person") {
       const delegation = typeof principal === "string" && records.delegation(actor.id, principal);
@@ -100,15 +104,44 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       if (actual !== expected) return refuse("stale", new StreamConflict(stream, expected, actual).message);
     }
     const owned = routes.get(type);
-    if (!owned && !admin) return refuse("module_unknown", "No module owns this command.");
-    const schema: Schema = admin ? { type: "object", properties: administration[type] } : owned!.route.schema;
+    if (!owned && !admin && type !== "gate.approve") return refuse("module_unknown", "No module owns this command.");
+    const schema: Schema = admin ? { type: "object", properties: administration[type] } : type === "gate.approve" ? approvalSchema : owned!.route.schema;
     if (typeof command.id !== "string" || !command.id.trim()) return refuse("invalid_input", "Expected a command id.");
     try { validate(schema, command.input, "input"); }
     catch (error) {
       if (error instanceof TypeError) return refuse("invalid_input", error.message);
       throw error;
     }
+    if (type === "gate.approve") {
+      const proof = command.input as ApprovalProof;
+      const held = pending(space, proof.held);
+      if (!held) return refuse("gate_closed", "Expected a pending command.");
+      const key = identity.approvalKeys.find(k => k.device === proof.device);
+      const principalId = held.command.principal ?? (held.command.actor.kind === "person" ? held.command.actor.id : null);
+      if (!verified || verified.eventHash !== held.event.hash || verified.publicKey !== key?.publicKey ||
+          (principalId !== null && principalId !== actor.id)) {
+        return refuse("approval_invalid", "Expected a proof from the approving person's device.");
+      }
+      const transition = (type: string, data: unknown) => space.append({
+        type, v: 1, stream: held.event.stream, actor, principal, intent: held.event.intent, command: command.id, data,
+      }, { [held.event.stream]: 1 });
+      if (held.command.expiresAt && Date.parse(held.command.expiresAt) <= now().getTime()) {
+        transition("gate.expired", {});
+        return refuse("gate_closed", "The approval deadline has passed.");
+      }
+      const result = handle(held.command, undefined, true);
+      if (result.status === "refused") {
+        transition("gate.refused", { code: result.code });
+        return result;
+      }
+      if (result.status !== "accepted") throw new Error("Approved command was held again");
+      const receipt = transition("gate.approved", { device: proof.device, signature: proof.signature });
+      return { status: "accepted", events: [...result.events, receipt] };
+    }
     if (admin) {
+      if (type === "identity.registerkey" && (actor.kind !== "person" || actor.id !== (command.input as { id: string }).id)) {
+        return refuse("approval_invalid", "A person must register their own approval key.");
+      }
       try { return { status: "accepted", events: [administer(space, command as AdministrationCommand)] }; }
       catch (error) {
         if (error instanceof AdministrationRefusal) return refuse("refused_by_module", error.message);
@@ -116,12 +149,29 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
         throw error;
       }
     }
-    const outcome = owned!.route.run(space, command);
-    if ("held" in outcome) return { status: "held" };
+    const stream = gateStream(command.id);
+    if (!approved && space.streamVersion(stream) > 0) {
+      const held = pending(space, command.id);
+      if (held && canonicalJson(held.command) === canonicalJson(command)) return { status: "held" };
+      return refuse("gate_closed", "This command id already has a gate record.");
+    }
+    if (command.expiresAt !== undefined) {
+      const deadline = new Date(command.expiresAt);
+      if (!Number.isFinite(deadline.getTime()) || deadline.toISOString() !== command.expiresAt) {
+        return refuse("invalid_input", "Expected an ISO UTC approval deadline.");
+      }
+    }
+    const outcome = owned!.route.run(space, command, approved);
+    if ("held" in outcome) {
+      if (approved) throw new Error("Approved command was held again");
+      space.append({ type: "gate.held", stream, v: 1, actor, principal, intent: { id: command.intent!.id, v: intent!.version },
+        command: command.id, data: { command } }, { [stream]: 0 });
+      return { status: "held" };
+    }
     if ("refusal" in outcome) return refuse("refused_by_module", outcome.refusal);
     const events = outcome.events.map(event => {
       if (!Object.hasOwn(owned!.module.events, event.type)) throw new Error("Module does not own event " + event.type);
-      if (/^(identity|role|delegation|intent):/.test(event.stream)) throw new Error("Reserved kernel stream");
+      if (/^(identity|role|delegation|intent|gate):/.test(event.stream)) throw new Error("Reserved kernel stream");
       return { ...event, actor, principal, intent: { id: command.intent!.id, v: intent!.version }, command: command.id };
     });
     return { status: "accepted", events: space.appendBatch(events, expects) };
@@ -142,5 +192,19 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     });
   }
 
-  return { space, bootstrap, intake(command: Command) { return space.transaction(() => handle(command)); } };
+  async function approve(request: Command) {
+    // No writer lock is held during WebCrypto. Recheck the proof's inputs under the lock.
+    const command = structuredClone(request);
+    let verified: Verified;
+    if (command.actor?.kind === "person" && isObject(command.input) &&
+        typeof command.input.held === "string" && typeof command.input.device === "string" && typeof command.input.signature === "string") {
+      const { held, device, signature } = command.input;
+      verified = await verifyApproval(space, command.actor.id, { held, device, signature });
+    }
+    return space.transaction(() => handle(command, verified));
+  }
+
+  return { space, bootstrap, intake(command: Command) {
+    return isObject(command) && command.type === "gate.approve" ? approve(command) : space.transaction(() => handle(command));
+  } };
 }

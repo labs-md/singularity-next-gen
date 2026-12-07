@@ -28,6 +28,7 @@ export function canonicalJson(value: unknown): string {
 }
 
 export type Schema =
+  | { type: "json" }
   | { type: "string" | "number" | "boolean" }
   | { type: "enum"; values: readonly (string | number | boolean | null)[] }
   | { type: "array"; items: Schema }
@@ -35,6 +36,9 @@ export type Schema =
 
 export function validate(schema: Schema, data: unknown, path = "data"): void {
   switch (schema.type) {
+    case "json":
+      canonicalJson(data);
+      return;
     case "object":
       if (isObject(data)) {
         for (const key of Object.keys(data)) {
