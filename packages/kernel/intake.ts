@@ -9,7 +9,7 @@ import { kernelRecords, registerKernelRecords } from "./records";
 import { openSpace, StreamConflict, type Event, type SpaceOptions } from "./space";
 
 export type RefusalCode = "actor_unknown" | "not_delegated" | "outside_role" | "outside_cap" |
-  "budget_exhausted" | "task_restricted" | "insufficient_evidence" | "approval_invalid" | "gate_closed" | "intent_inactive" | "stale" | "module_unknown" | "invalid_input" | "refused_by_module";
+  "space_busy" | "budget_exhausted" | "task_restricted" | "insufficient_evidence" | "approval_invalid" | "gate_closed" | "intent_inactive" | "stale" | "module_unknown" | "invalid_input" | "refused_by_module";
 export type CommandResult = { status: "accepted"; events: Event[]; token?: string } | { status: "held" } |
   { status: "refused"; code: RefusalCode; message: string };
 
@@ -226,8 +226,8 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     return { status: "held" };
   }
 
-  function decideOnce(command: Command, verified?: Verified): CommandResult {
-    return space.transaction(() => {
+  function decideOnce(command: Command, verified?: Verified) {
+    return space.tryWrite(() => {
       if (!isObject(command) || typeof command.id !== "string" || !command.id.trim()) return handle(command, verified);
       let content: string;
       try { content = new Bun.CryptoHasher("sha256").update(canonicalJson(command)).digest("hex"); }
@@ -268,7 +268,23 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     });
   }
 
-  async function approve(request: Command) {
+  function decide(command: Command, verified?: Verified, wait = true) {
+    const result = decideOnce(command, verified);
+    if (result !== undefined) return result;
+    const busy = refuse("space_busy", "Another writer holds the space. Retry this command.");
+    if (!wait) return busy;
+    const request = structuredClone(command);
+    return (async () => {
+      for (const delay of [10, 20, 40, 80, 160]) {
+        await Bun.sleep(delay);
+        const result = decideOnce(request, verified);
+        if (result !== undefined) return result;
+      }
+      return busy;
+    })();
+  }
+
+  async function approve(request: Command, wait: boolean) {
     // No writer lock is held during WebCrypto. Recheck the proof's inputs under the lock.
     const command = structuredClone(request);
     let verified: Verified;
@@ -277,7 +293,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       const { held, device, signature } = command.input;
       verified = await verifyApproval(space, command.actor.id, { held, device, signature });
     }
-    return decideOnce(command, verified);
+    return decide(command, verified, wait);
   }
 
   const commands = new Map(credentialCommands);
@@ -287,7 +303,8 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
   for (const [name, { route }] of routes) commands.set(name, route.schema);
   return { space, modules, commands, checkPermission, bootstrap,
     authenticate: (token: string) => authenticateCredential(space, token, now()),
-    intake(command: Command) {
-    return isObject(command) && command.type === "gate.approve" ? approve(command) : decideOnce(command);
-  } };
+    intake(command: Command, { wait = true } = {}) {
+      return isObject(command) && command.type === "gate.approve" ? approve(command, wait) : decide(command, undefined, wait);
+    },
+  };
 }

@@ -1,5 +1,5 @@
 import { subscriptions } from "./subscriptions";
-import { Database } from "bun:sqlite";
+import { Database, SQLiteError } from "bun:sqlite";
 import { basename } from "node:path";
 import { EventCatalog } from "./catalog";
 import { canonicalJson, validate, type Schema } from "./json";
@@ -94,11 +94,13 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
     CREATE INDEX IF NOT EXISTS events_type ON events(json_extract(envelope, '$.type'));
     CREATE INDEX IF NOT EXISTS events_command ON events(json_extract(envelope, '$.command'));
     CREATE INDEX IF NOT EXISTS events_at ON events(at)`);
-    db.run("INSERT OR IGNORE INTO space VALUES (1, ?, 0)", [options.space ?? basename(path)]);
-    const { name } = db.query<{ name: string }, []>("SELECT name FROM space").get()!;
+    const readName = db.query<{ name: string }, []>("SELECT name FROM space");
+    if (!readName.get()) db.run("INSERT OR IGNORE INTO space VALUES (1, ?, 0)", [options.space ?? basename(path)]);
+    const { name } = readName.get()!;
     if (options.space !== undefined && options.space !== name) throw new Error("Space name mismatch");
-    const spaceId = db.transaction(() => {
-      const stored = db.query<{ id: string }, []>("SELECT id FROM space_identity").get();
+    const readId = db.query<{ id: string }, []>("SELECT id FROM space_identity");
+    const spaceId = readId.get()?.id ?? db.transaction(() => {
+      const stored = readId.get();
       if (stored) return stored.id;
       const id = options.spaceIdGenerator?.() ?? crypto.randomUUID();
       db.run("INSERT INTO space_identity VALUES (1, ?)", [id]);
@@ -243,7 +245,23 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
         closeListeners.add(listener);
         return () => closeListeners.delete(listener);
       },
-      // Keep intake checks and the resulting append on the same writable snapshot.
+      readTransaction<T>(run: () => T): T { return released(() => db.transaction(run).deferred()); },
+      // A busy BEGIN has run no application code. Only that failure is safe to retry.
+      tryWrite<T>(run: () => T): T | undefined {
+        let started = false;
+        db.run("PRAGMA busy_timeout = 0");
+        try {
+          return released(() => db.transaction(() => {
+            started = true;
+            return run();
+          }).immediate());
+        } catch (error) {
+          if (!started && error instanceof SQLiteError && (error.errno & 255) === 5) return undefined;
+          throw error;
+        } finally {
+          db.run("PRAGMA busy_timeout = 5000");
+        }
+      },
       transaction<T>(run: () => T): T { return released(() => db.transaction(run).immediate()); },
       append(input: EventInput, expects: Readonly<Record<string, number>> = {}) {
         return released(() => appendBatch.immediate([input], expects)[0]);

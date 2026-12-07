@@ -53,7 +53,8 @@ export class SpaceContext implements ContextSource {
     if (!identity || !this.options.intent) throw new Error("Capture requires an identity and an intent.");
     const result = this.kernel.intake({ id: crypto.randomUUID(), type: "claim.record", expects: {},
       actor: { id: who.id, kind: identity.kind }, principal: who.principal ?? null,
-      intent: { id: this.options.intent }, input: claim });
+      intent: { id: this.options.intent }, input: claim }, { wait: false });
+    if (!(result instanceof Promise) && result.status === "refused") throw new Error(result.code + ": " + result.message);
     if (result instanceof Promise || result.status !== "accepted") throw new Error("Claim refused.");
     return "claim:" + result.events[0].id;
   }

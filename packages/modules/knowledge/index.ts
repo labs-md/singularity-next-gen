@@ -100,7 +100,7 @@ export function pageVisibility(space: Space, actor: Actor, principal: string | n
 }
 
 export function readPage(space: Space, id: string, actor: Actor, principal: string | null = null) {
-  return space.transaction(() => {
+  return space.readTransaction(() => {
     const permits = pageVisibility(space, actor, principal);
     if (!permits) return;
     const index = rebuild(space, pages);

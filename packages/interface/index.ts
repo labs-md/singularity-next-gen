@@ -57,7 +57,7 @@ export function operations(kernel: Kernel, currentIntent?: (caller: Caller) => s
   function read(name: string, permission: string, description: string, schema: Schema, value: JsonSchema, run: Handler) {
     add({ name, permission, description, inputSchema: jsonSchema(schema), outputSchema: { oneOf: [object({ value }), refusal] } },
       async (args, caller) => {
-        const result = kernel.space.transaction(() => {
+        const result = kernel.space.readTransaction(() => {
           const denied = kernel.checkPermission(caller.actor, caller.principal, permission);
           if (denied) return denied;
           try {

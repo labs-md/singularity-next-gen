@@ -63,6 +63,10 @@ type Command = {
 
 Command ids are unique per space, and clients must use unpredictable ids (for example random UUIDs), so no caller can claim an id that another caller will use. A retry with identical content returns the original decision and appends nothing; a retried held command reports where it stands now (still held, run after approval, or closed, including past its deadline). A decision that changed the space is final, including a refusal that closed a held command. A refusal that changed nothing is not stored, so a retry is decided again against the facts at that moment, and an unknown caller writes nothing. Different content with the same id is refused.
 
+Several processes may submit commands to the same space. Intake takes the SQLite write lock before it checks a receipt or makes a decision. Events and the receipt commit together. While another writer holds the lock, readers see the last committed state. Intake retries after 10, 20, 40, 80 and 160 milliseconds. A caller that needs a synchronous answer can skip the waits.
+
+- `space_busy` means this submission could not acquire the write lock. It wrote no events or receipt. The caller can resend the same command id and content. Once intake acquires the lock, it checks for a receipt and decides any new work with the current facts and time.
+
 For commands recorded before retry receipts existed, the kernel compares the full request if the gate stored it. If the log lacks the full request, the kernel refuses the retry with `invalid_input` and appends nothing.
 
 **Intake** checks, in order, and refuses with a typed reason on the first failure:
