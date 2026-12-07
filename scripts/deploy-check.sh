@@ -19,11 +19,12 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' INT TERM
 export SNG_INSTALL="$scratch/app" SNG_SPACE="$scratch/data/space.db" SNG_PORT=0
+export SNG_DATA_DIR="$scratch/data" SNG_BIND=127.0.0.1
 export SNG_ACTOR='{"kind":"person","id":"owner"}'
 unset SNG_PRINCIPAL
 service="$SNG_INSTALL/service.js"
 start() {
-  bun "$service" serve "$scratch/data" > "$scratch/service.log" &
+  bun "$service" serve > "$scratch/service.log" &
   pid=$!
   for ((i=0; i<500; i++)); do
     if grep -q '^Listening on ' "$scratch/service.log"; then return; fi
@@ -34,6 +35,12 @@ start() {
   return 1
 }
 (cd deploy && bun install --frozen-lockfile && bun run typecheck && bun alchemy.run.ts)
+unset SNG_PORT SNG_BIND SNG_DATA_DIR
+set -a
+source "$SNG_INSTALL/service.env"
+set +a
+[[ -d $SNG_DATA_DIR && $SNG_PORT == 0 && $SNG_BIND == 127.0.0.1 ]]
+[[ -s $SNG_INSTALL/singularity.service ]]
 bun "$service" init "$scratch/data"
 start
 bun "$service" bootstrap "$scratch/data" owner

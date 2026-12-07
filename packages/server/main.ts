@@ -4,6 +4,10 @@ import { serveHttp } from "../interface/http";
 import { accessSpace, backup, checkIdentity, expectedId, initialize, lockSpace, restore } from "./storage";
 
 async function serve(dir: string) {
+  const port = process.env.SNG_PORT ?? "3000";
+  if (!/^\d+$/.test(port) || Number(port) > 65535) throw new Error("SNG_PORT must be an integer from 0 to 65535.");
+  const bind = process.env.SNG_BIND ?? "localhost";
+  if (!["localhost", "127.0.0.1", "::1"].includes(bind)) throw new Error("SNG_BIND must be a loopback address.");
   const lock = lockSpace(dir);
   try {
     const path = join(dir, "space.db");
@@ -14,7 +18,7 @@ async function serve(dir: string) {
       const server = serveHttp(app.api, request => {
         const auth = request.headers.get("Authorization");
         return auth?.startsWith("Bearer ") ? app.authenticate(auth.slice(7)) : null;
-      }, Number(process.env.SNG_PORT ?? 3000));
+      }, Number(port), undefined, bind);
       console.log("Listening on " + server.url);
       // Deliver a durable notification for each command awaiting approval.
       // The sequence lets a log consumer deduplicate after a restart.
@@ -44,7 +48,8 @@ async function serve(dir: string) {
 
 async function main() {
   process.umask(0o077);
-  const [command, dir, arg, ...extra] = process.argv.slice(2);
+  const [command, directory, arg, ...extra] = process.argv.slice(2);
+  const dir = directory ?? (command === "serve" ? process.env.SNG_DATA_DIR : undefined);
   if (dir && !extra.length) {
     if (command === "serve" && !arg) return serve(dir);
     if (command === "init" && !arg) return initialize(dir);
