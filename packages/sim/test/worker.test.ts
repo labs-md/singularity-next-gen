@@ -14,7 +14,7 @@ test("a worker without delegated boot access cannot propose or submit a command"
     })).rejects.toThrow("Missing delegated worker boot card.");
   };
   const fixture = world({ name: "worker", people: { owner: "owner" }, calendar: { start: "2027-01-01" },
-    userspace: [], actors: [actor("script", { kind: "agent", principal: "owner" })] });
+    userspace: [], borders: [], actors: [actor("script", { kind: "agent", principal: "owner" })] });
   const result = await run(fixture, scenario("no-delegation", { world: "worker", seed: 1, steps: [{ actor: "script", run: attempt }] }));
   expect(result.report.passed).toBe(true);
   expect(proposals).toBe(0);
