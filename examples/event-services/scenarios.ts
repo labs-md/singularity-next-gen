@@ -2,6 +2,8 @@ import { inject, runWorker, refused, scenario, type Check, type Step } from "@si
 import { isObject } from "@singularity/kernel";
 import { approve, buySupply, day, hour, postDeposit, submit } from "./actors";
 
+import { dispatchCheck } from "./reference";
+
 const date = "2027-02-14";
 const unit = "light-kit";
 const first = "request-a";
@@ -116,6 +118,7 @@ function richProposal(type: string, expiresAt?: string) {
 const posting = { id: "purchase:replacement", debit: "supplies", credit: "cash", amount: 550 };
 const activate = { id: salesSeat, task: quoteTask };
 export const scenarios = [
+
   path("happy-path", [
     action("owner", "party.create", { id: "party-" + first, name: "Sample customer", kind: "person" }, "reply"),
     action("owner", "conversation.open", { id: first, party: "party-" + first }, "reply"),
@@ -128,6 +131,18 @@ export const scenarios = [
     return isObject(books) && isObject(books.accounts) && isObject(invoice) && invoice.balance === 0 && isObject(books.accounts.supplies) && books.accounts.supplies.balance === lines.filter(l => l.kind === "event" && l.event.type === "purchase.recorded").length * 450
       ? [] : ["Expected a settled invoice and a recorded supply expense"];
   } }),
+  path("dispatch-checklist", [
+    action("owner", "project.create", { id: "dispatch", title: "Prepare for dispatch" }, "capacity"),
+    action("owner", "task.create", { id: "inspect-lead", definitionOfDone: "Lead tested and labelled",
+      project: "dispatch", dueAt: "2027-01-05T09:00:00Z", checklist: ["Test continuity", "Label lead"] }, "capacity"),
+    action("owner", "assignment.propose", { id: "inspection", task: "inspect-lead", assignee: "owner" }, "capacity"),
+    action("owner", "assignment.confirm", { id: "inspection" }, "capacity"),
+    action("owner", "assignment.start", { id: "inspection" }, "capacity"),
+    action("owner", "assignment.tick", { id: "inspection", step: "Test continuity" }, "capacity"),
+    action("owner", "assignment.tick", { id: "inspection", step: "Label lead" }, "capacity"),
+    action("owner", "assignment.complete", { id: "inspection", proof: "Ready for dispatch" }, "capacity"),
+    step("owner", async ctx => { await ctx.call("work.project", { id: "dispatch" }); }),
+  ], dispatchCheck),
   path("shadow-to-live", [...startShadow(), ...quoteCase(first, true), ...quoteCase(second, true),
     action("owner", "seat.activate", activate, "reply"), ...quoteCase("request-live", false)], count("quote.prepared", 1, "request-live")),
   path("shadow-alternative", [...startShadow(1, "quote.send", [quoteTask]), ...richProposal("quote.send")],

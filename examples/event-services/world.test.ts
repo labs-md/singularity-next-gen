@@ -4,7 +4,7 @@ import { eventIntent, logVerifies, run, runPopulation, signedRelease, type Conte
 import { erp } from "@singularity/modules";
 import { bank, buySupply, crew, day, owner, submit } from "./actors";
 import { faultCoverage } from "./fault-coverage";
-import { bookingRules, disbursements, money, scoreboard } from "./reference";
+import { bookingRules, disbursements, dispatchCheck, money, scoreboard } from "./reference";
 import world, { scenarios } from "./world";
 
 for (const name of Object.keys(faultCoverage)) {
@@ -36,7 +36,7 @@ test("only the steward handling the scripted inquiry stays silent", async () => 
 test("the example covers the happy path and every named fault", () => {
   expect(scenarios.map(s => s.name).sort()).toEqual([
     "shadow-alternative", "shadow-deadline", "shadow-owned-stream", "seat-budget", "happy-path", "shadow-to-live", "shadow-ignored", "shadow-premature-switch", "duplicateMessage", "lateMessage", "wrongReference", "wrongAmount", "overpayment", "factChanges",
-    "lateApproval", "agentOverreach", "workerSilent", "workerWrong", "staffDeclines", "doubleBooking",
+    "dispatch-checklist", "lateApproval", "agentOverreach", "workerSilent", "workerWrong", "staffDeclines", "doubleBooking",
   ].sort());
 });
 for (const scenario of scenarios) {
@@ -48,6 +48,12 @@ for (const scenario of scenarios) {
     expect(first.report.traceHash).toBe(second.report.traceHash);
   });
 }
+
+test("dispatch requires the finished project task and its checklist proof", async () => {
+  const { lines } = await run(world, scenarios.find(s => s.name === "dispatch-checklist")!);
+  expect(dispatchCheck.inspect(lines.filter(l => l.kind !== "result" || l.operation !== "work.project"))).toHaveLength(1);
+  expect(dispatchCheck.inspect(lines.filter(l => l.kind !== "event" || l.event.type !== "task.proved"))).toHaveLength(1);
+});
 
 test("each checker detects a broken trace", async () => {
   const { lines } = await run(world, scenarios[0]);

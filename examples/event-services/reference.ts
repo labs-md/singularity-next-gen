@@ -6,6 +6,22 @@ function observation(lines: readonly Line[], name: string) {
   if (last?.kind === "result" && isObject(last.output) && isObject(last.output.value)) return last.output.value;
 }
 
+// Before dispatch, the lighting lead needs a continuity check and a label.
+export const dispatchCheck: Check = {
+  name: "dispatch-checklist",
+  inspect(lines) {
+    const project = observation(lines, "work.project");
+    const row = Array.isArray(project?.done) && project.done.find(task => task.id === "inspect-lead");
+    const proof = lines.find(line => line.kind === "event" && line.event.type === "task.proved" && line.event.stream === "task:inspect-lead");
+    if (!row || row.dueAt !== "2027-01-05T09:00:00Z") return ["Missing finished lead inspection before dispatch"];
+    if (proof?.kind !== "event" || !isObject(proof.event.data) ||
+        !same(proof.event.data.checked, ["Test continuity", "Label lead"]) || Date.parse(proof.at) > Date.parse(row.dueAt)) {
+      return ["Missing timely proof of both dispatch checks"];
+    }
+    return [];
+  },
+};
+
 // Predict prices and reservations from the actors' inputs alone.
 export const scoreboard: Check = {
   name: "rental-scoreboard",
