@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { actor, regress, runPopulation } from "../index";
+import { actor, regress, regressionText, world as defineWorld, runPopulation } from "../index";
 import world, { scenarios } from "./world";
 import example from "../../../examples/event-services/world";
 
@@ -14,6 +14,7 @@ test("regression visits every seed even after failure and combines observed cove
   expect(report.runs).toBe(4);
   expect(report.passed).toBe(false);
   expect(report.rows[0].failures.map(f => f.seed)).toEqual([1, 2]);
+  expect(regressionText(report)).toContain("signal-delivered: Missing signal");
   expect(report.rows[1].passed).toBe(2);
   expect(report.coverage).toEqual([{ name: "delivered", hit: true }, { name: "absent", hit: false }]);
   await expect(regress(world, [], 2)).rejects.toThrow();
@@ -22,9 +23,9 @@ test("regression visits every seed even after failure and combines observed cove
 
 test("population stops at the horizon, applies declared rates and reports invariant failures", async () => {
   const day = 86_400_000;
-  const result = await runPopulation({ ...world, faults: { always: 1, never: 0 }, actors: [
+  const result = await runPopulation({ ...world, faults: { lateApproval: 1, workerSilent: 0 }, actors: [
     actor("owner", { start(ctx) {
-      if (ctx.fault("always") && !ctx.fault("never")) ctx.after(day, async ctx => { await ctx.call("gate.held", {}); });
+      if (ctx.fault("lateApproval") && !ctx.fault("workerSilent")) ctx.after(day, async ctx => { await ctx.call("gate.held", {}); });
       ctx.after(day + 1, () => { throw new Error("past horizon"); });
     } }),
   ], invariants: [{ name: "failed", inspect: () => ["broken"] }] }, 1, 7);
@@ -32,7 +33,7 @@ test("population stops at the horizon, applies declared rates and reports invari
   expect(result.lines.at(-1)?.at).toBe("2027-01-02T00:00:00.000Z");
   expect(result.lines.filter(l => l.kind === "action" && l.operation === "gate.held")).toHaveLength(2);
   await expect(runPopulation(world, 0, 1)).rejects.toThrow();
-  await expect(runPopulation({ ...world, faults: { invalid: 2 } }, 1, 1)).rejects.toThrow();
+  await expect(runPopulation({ ...world, faults: { workerSilent: 2 } }, 1, 1)).rejects.toThrow();
 });
 test("households keep arriving across weeks and reproduce the same month", async () => {
   const first = await runPopulation(example, 30, 3);
@@ -51,6 +52,64 @@ test("CLI writes failed regression reports and rejects invalid run lengths", asy
     expect(await Bun.file(join(dir, "report.txt")).text()).toBe(result.stdout.toString());
     expect(await Bun.file(join(dir, "report.json")).json()).toMatchObject({ passed: false, runs: 2 });
     expect(invoke("population", "--days", "-1").exitCode).toBe(1);
+    expect(invoke("population", "--days", "1", "--space", join(dir, "trace.jsonl")).stderr.toString())
+      .toContain("conflicts with the report or trace");
     expect(invoke("regress", "--seeds", "1.5").exitCode).toBe(1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("unknown faults fail when loading a world", () => {
+  expect(() => defineWorld({ ...world, faults: { lateAproval: 0.1 } })).toThrow("Unknown fault");
+});
+
+test("an untyped explicit id cannot claim a generated id", async () => {
+  const result = await runPopulation({ ...world, actors: [actor("owner", { async start(ctx) {
+    await ctx.command("role.set", { id: "first", permits: [] }, { id: 1 as unknown as string });
+    await ctx.command("role.set", { id: "second", permits: [] });
+  } })] }, 1, 1);
+  const ids = result.lines.flatMap(line => line.kind === "action" && line.operation === "role.set"
+    ? [(line.input as { id: string }).id] : []);
+  expect(ids).toHaveLength(2);
+  expect(new Set(ids).size).toBe(2);
+});
+
+test("an occupied snapshot path fails before any actor starts", async () => {
+  let started = false;
+  const busy = { ...world, actors: [actor("owner", { start() { started = true; } })] };
+  await expect(runPopulation(busy, 1, 1, { saveTo: import.meta.path })).rejects.toThrow();
+  expect(started).toBe(false);
+});
+
+test("world counts and ratios pool observed cases across runs", async () => {
+  const result = await regress({ ...world, measurements: {
+    count(lines) {
+      return { delivered: lines.filter(l => l.kind === "event" && l.event.type === "signal.sent").length,
+        attempts: lines.filter(l => l.kind === "action" && l.operation === "signal.send").length };
+    },
+    ratios: { deliveryRate: ["delivered", "attempts"] },
+  } }, scenarios, 2);
+  expect(result.measurements).toMatchObject({ delivered: 2, attempts: 2, deliveryRate: 1 });
+  expect(result.measurements).not.toHaveProperty("conversion");
+});
+
+test("weekly owner time excludes setup even when regular work starts the same day", async () => {
+  const result = await runPopulation({ ...world, actors: [actor("owner", {
+    async setup(ctx) { await ctx.command("role.set", { id: "first", permits: [] }); },
+    async start(ctx) { await ctx.command("role.set", { id: "second", permits: [] }); },
+  })] }, 14, 1);
+  expect(result.report.measurements).toMatchObject({ setupOwnerMinutes: 2, estimatedOwnerMinutes: 4,
+    simulatedWeeks: 2, ownerMinutesPerWeek: 1 });
+});
+
+test("an unexpected population answer leaves its trace and all final checks", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "failed-population-"));
+  try {
+    const result = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli.ts"), "population",
+      "--world", join(import.meta.dir, "unexpected.ts"), "--out", dir, "--days", "1"]);
+    expect(result.exitCode).toBe(1);
+    const report = await Bun.file(join(dir, "report.json")).json();
+    expect(report.checks).toContainEqual({ name: "actor-work-complete", findings: [expect.stringContaining("unexpected answer")] });
+    expect(report.checks).toContainEqual({ name: "log-verifies", findings: [] });
+    expect(await Bun.file(join(dir, "trace.jsonl")).text()).toContain("unexpected answer");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { serialize } from "node:v8";
@@ -15,9 +15,17 @@ import fixture from "./world";
 test("replay reports all changed, absent and obsolete projections, including committed WAL writes", async () => {
   const dir = mkdtempSync(join(tmpdir(), "replay-"));
   try {
-    const file = join(dir, "space.db");
+    const sourceDir = join(dir, "source");
+    mkdirSync(sourceDir);
+    const file = join(sourceDir, "space.db");
     await runPopulation(world, 1, 1, { saveTo: file });
-    expect(await replay(file, world)).toEqual([]);
+    chmodSync(sourceDir, 0o555);
+    try {
+      expect(await replay(file, world)).toEqual([]);
+      const fork = await whatif(file, world, "2027-01-05", faster, 1, 1);
+      expect(fork.passed).toBe(true);
+      expect(readdirSync(sourceDir)).toEqual(["space.db"]);
+    } finally { chmodSync(sourceDir, 0o755); }
     const db = new Database(file);
     try {
       db.run("PRAGMA journal_mode=WAL");
@@ -39,6 +47,7 @@ test("what-if verifies the prefix and runs both arms forward without changing th
     const file = join(dir, "report.json");
     const original = await runPopulation(world, 7, 1, { saveTo: file });
     const bytes = readFileSync(file);
+    expect(readdirSync(dir)).toEqual(["report.json"]);
     const conflict = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli.ts"), "replay", file, "--out", dir]);
     expect(conflict.exitCode).toBe(1);
     expect(conflict.stderr.toString()).toContain("overwrite the source space");
@@ -50,7 +59,14 @@ test("what-if verifies the prefix and runs both arms forward without changing th
     expect(result.head).toBe(prefix.length);
     expect(result.head).toBeLessThan(events.length);
     expect(result.baseline.measurements.inquiries).toBeGreaterThan(prefix.filter(l => l.event.type === "inquiry.received").length);
-    expect(result.changed.measurements.responseMinutes).toBeLessThan(result.baseline.measurements.responseMinutes);
+    expect(result.changed.measurements.responseMinutes).toBeLessThan(result.baseline.measurements.responseMinutes!);
+    const cli = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli.ts"), "whatif", file,
+      "--at", cutoff, "--change", join(import.meta.dir, "../../../examples/event-services/configs/b.ts"),
+      "--out", join(dir, "comparison")]);
+    expect(cli.exitCode).toBe(0);
+    const report = await Bun.file(join(dir, "comparison/report.json")).json();
+    expect(report.baseline.measurements.simulatedWeeks).toBe(1);
+    expect(readdirSync(dir).sort()).toEqual(["comparison", "report.json"]);
     expect(readFileSync(file)).toEqual(bytes);
     const db = new Database(file);
     try { db.run("UPDATE space SET head=head+1"); } finally { db.close(); }
@@ -82,7 +98,7 @@ test("a cut keeps only the command receipts whose events remain", async () => {
 }, 30_000);
 
 test("compare pairs seeds, handles missing rates and reports failed runs", async () => {
-  const base = { ...fixture, actors: [] };
+  const base = { ...fixture, measurements: world.measurements, actors: [] };
   const changed = { ...base, actors: [actor("owner", { async start(ctx) {
     await ctx.command("role.set", { id: "sample", permits: [] });
   } })] };
