@@ -65,6 +65,12 @@ export function operations(kernel: Kernel) {
   }
   const empty: Schema = { type: "object", properties: {} };
   const list = { type: "array", items: { type: "object" } };
+  read("kernel.events", "kernel.events", "Read the full event log after a sequence number.",
+    { type: "object", properties: { afterSeq: { type: "number" } }, optional: ["afterSeq"] }, list, args => {
+      const afterSeq = (args.afterSeq ?? 0) as number;
+      if (!Number.isSafeInteger(afterSeq) || afterSeq < 0) throw new TypeError("Invalid sequence.");
+      return kernel.space.read({ afterSeq });
+    });
   read("kernel.verifyLog", "kernel.verifyLog", "Check the event log for a broken hash chain.", empty,
     { oneOf: [object({ ok: { const: true } }), object({ ok: { const: false }, seq: { type: "integer" } })] },
     () => kernel.space.verifyLog());
