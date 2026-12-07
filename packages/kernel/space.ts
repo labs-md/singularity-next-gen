@@ -91,6 +91,7 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
     CREATE TABLE IF NOT EXISTS command_receipts (
       id TEXT PRIMARY KEY, content TEXT NOT NULL, result TEXT NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS events_type ON events(json_extract(envelope, '$.type'));
     CREATE INDEX IF NOT EXISTS events_command ON events(json_extract(envelope, '$.command'));
     CREATE INDEX IF NOT EXISTS events_at ON events(at)`);
     db.run("INSERT OR IGNORE INTO space VALUES (1, ?, 0)", [options.space ?? basename(path)]);
@@ -193,6 +194,11 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
 
     return {
       name, id: spaceId, clock, catalog, streamVersion, read, verifyLog, storage,
+      eventsOfType(type: string): Event[] {
+        return db.query<{ envelope: string }, [string]>(
+          "SELECT envelope FROM events WHERE json_extract(envelope, '$.type') = ? ORDER BY seq").all(type)
+          .map(row => JSON.parse(row.envelope));
+      },
       commandReceipt(id: string) {
         return db.query<{ content: string; result: string }, [string]>(
           "SELECT content, result FROM command_receipts WHERE id = ?").get(id);

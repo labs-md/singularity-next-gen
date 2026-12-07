@@ -74,6 +74,8 @@ For commands recorded before retry receipts existed, the kernel compares the ful
 5. Every stream in `expects` is still at that version.
 6. The module that owns the command type exists.
 
+Seat restrictions return `task_restricted` when a worker tries to perform a task reserved for a person or another holder. A premature switch to live returns `insufficient_evidence`.
+
 Then the module **decides**:
 
 ```ts
@@ -232,8 +234,10 @@ scenario("a quote goes stale when the date changes", {
 
 - A **seat** (for example a steward) is a kernel stream: area, intents, budget, holder (person or agent) and the task types it handles, each with a mode: `manual`, `shadow` or `live`.
 - A **worker** implements one contract: given a task and its boot card, propose commands. Scripted workers come first. Model-driven workers plug in through the same contract.
-- In **shadow** mode, a worker's proposed commands are recorded as `shadow.proposed` events and never executed. When a person later performs the task, the kernel records whether the proposal matched, with the differences.
-- Switching a task to **live** is a person's command and requires evidence: at least N shadowed cases (default 20), at least a set agreement rate (default 95 %), and zero proposals that would have crossed a border wrongly. Live tasks still go through the gate.
+- People can perform a task in any mode. In manual or shadow mode, only people may perform it. The shadow holder may submit proposals. An agent may perform a bound task directly only when it is the live holder for every seat binding that type. Live commands still go through the gate.
+- Each recorded `shadow.proposed` opens one case for that seat and task. It executes nothing. A case ID identifies one proposal and cannot be reused by the worker. A successful command by the proposal's human principal closes the case when it carries the same seat, task type, case ID and intent version. The kernel records `shadow.compared` with differences in command type, input, expected versions and expiry. A held command closes the case only on approved execution. An action without the reference leaves the case open. The principal can instead issue `seat.close` with a reason, recording `shadow.closed` without executing the task.
+- The evidence window begins at seat creation. A person can issue `seat.shadow` from any mode, including shadow itself. The resulting `seat.shadowed` starts a fresh window for that task. Changing or retiring any intent on the seat also starts fresh evidence for all its tasks. Earlier cases stay in the log and cannot supply new evidence.
+- Only a person can switch a shadow task to live. Count every proposal in the current window (default minimum 20). Divide exact matches by that count (default minimum 95 %). Open, explicitly closed and mismatched cases contribute zero matches. Every border proposal in the window must have a matching executed action, regardless of the agreement threshold.
 
 ## 10. How we know the core works
 

@@ -1,7 +1,7 @@
 import { canonicalJson, type Schema } from "./json";
 import type { Command, ModuleRoute } from "./modules";
 import type { CommandResult } from "./intake";
-import type { kernelRecords } from "./records";
+import { intentStream, type kernelRecords } from "./records";
 import type { Event, Space } from "./space";
 
 const string = { type: "string" } as const;
@@ -15,11 +15,13 @@ const definition = { id: string, area: string, intents: strings, budget: number,
 const selection = { id: string, task: string };
 export const seatCommands = new Map<string, Schema>([
   ["seat.create", { type: "object", properties: definition, optional: ["minCases", "minAgreement"] }],
+  ["seat.close", { type: "object", properties: { ...selection, caseId: string, reason: string } }],
   ...["seat.shadow", "seat.activate"].map((type): [string, Schema] => [type, { type: "object", properties: selection }]),
 ]);
 export const seatFields = {
   "seat.created": definition, "seat.bound": selection, "seat.shadowed": selection, "seat.activated": selection,
   "shadow.proposed": { task: string, caseId: string, proposal: json, border: flag },
+  "shadow.closed": { ...selection, caseId: string, reason: string },
   "shadow.compared": { task: string, caseId: string, matched: flag, differences: json, wrongBorder: flag },
 };
 type Definition = { id: string; area: string; holder: string; intents: string[]; budget: number;
@@ -52,16 +54,22 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     }
     const state = taskState(id, task);
     if (!state || !state.definition.intents.includes(command.intent!.id)) return invalid("Unknown task for this intent.");
-    if (command.type === "seat.shadow" && state.mode === "manual") {
+    if (command.type === "seat.shadow") {
       return { status: "accepted", events: [record(stream, "seat.shadowed", { id, task })] };
     }
+    if (command.type === "seat.close") {
+      const { caseId, reason } = command.input as { caseId: string; reason: string };
+      const events = state.window.filter(e => (e.data as Case).caseId === caseId);
+      if (!reason.trim() || !openForPerson(events)) return invalid("Expected an open proposal and a reason.");
+      return { status: "accepted", events: [record(stream, "shadow.closed", { id, task, caseId, reason })] };
+    }
     if (command.type !== "seat.activate" || state.mode !== "shadow") return invalid("Unexpected task mode.");
-    const comparisons = state.history.filter(e => e.type === "shadow.compared").map(e => e.data as { caseId: string; matched: boolean; wrongBorder: boolean });
+    const proposals = state.window.filter(e => e.type === "shadow.proposed");
+    const matches = new Set(state.window.filter(e => e.type === "shadow.compared" && (e.data as { matched: boolean }).matched)
+      .map(e => (e.data as Case).caseId));
     const { minCases, minAgreement } = state.definition;
-    const compared = new Set(comparisons.map(c => c.caseId));
-    if (comparisons.length < minCases || comparisons.filter(c => c.matched).length / comparisons.length < minAgreement ||
-        comparisons.some(c => c.wrongBorder) || state.history.some(e => e.type === "shadow.proposed" &&
-          (e.data as { border: boolean }).border && !compared.has((e.data as Case).caseId))) {
+    if (proposals.length < minCases || matches.size / proposals.length < minAgreement ||
+        proposals.some(e => (e.data as { border: boolean }).border && !matches.has((e.data as Case).caseId))) {
       return { status: "refused", code: "insufficient_evidence", message: "Shadow evidence does not meet this seat's thresholds." };
     }
     return { status: "accepted", events: [record(stream, "seat.activated", { id, task })] };
@@ -74,19 +82,40 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     const history = events.filter(e => (e.data as { task?: string }).task === type);
     const change = history.findLast(e => ["seat.activated", "seat.shadowed"].includes(e.type));
     const mode = change ? (change.type === "seat.activated" ? "live" : "shadow") : initial.mode;
-    return { definition, mode, history };
+    // Any edit to a seat intent starts fresh evidence for all its tasks.
+    const start = definition.intents.reduce((seq, intent) =>
+      Math.max(seq, space.read({ stream: intentStream(intent) }).at(-1)?.seq ?? 0),
+      history.findLast(e => e.type === "seat.shadowed")?.seq ?? events[0].seq);
+    return { definition, mode, history, window: history.filter(e => e.seq > start) };
+  }
+  function openForPerson(events: Event[]) {
+    const [prior] = events;
+    return events.length === 1 && prior.type === "shadow.proposed" && prior.principal === actor.id &&
+      prior.intent?.id === command.intent!.id && prior.intent.v === version;
   }
   function decide(route: ModuleRoute): CommandResult | (() => Event) | undefined {
     const ref = command.task;
     if (!ref && actor.kind === "person") return;
     const bound = space.read({ stream: binding(actor.id, command.type) })[0]?.data as { id: string } | undefined;
-    if (!ref && !bound) return;
+    const restricted = (message: string): CommandResult => ({ status: "refused", code: "task_restricted", message });
+    if (actor.kind !== "person" && !bound) {
+      if (ref || space.eventsOfType("seat.bound").some(e => (e.data as { task: string }).task === command.type))
+        return restricted("Wrong task holder.");
+      return;
+    }
     const id = ref?.seat ?? bound!.id;
     const type = ref?.type ?? command.type;
     const state = taskState(id, type);
     if (!state || !state.definition.intents.includes(command.intent!.id)) return invalid("Unknown task for this intent.");
-    if (actor.kind !== "person" && (bound?.id !== id || type !== command.type || state.definition.holder !== actor.id)) return invalid("Wrong task holder.");
-    if (actor.kind !== "person" && state.mode === "manual") return invalid("This task requires a person.");
+    if (actor.kind !== "person" && (bound?.id !== id || type !== command.type || state.definition.holder !== actor.id)) return restricted("Wrong task holder.");
+    if (type !== command.type) return invalid("Task reference has a different command type.");
+    if (actor.kind !== "person") {
+      if (state.mode === "manual" || (state.mode === "shadow" && !ref)) return restricted("This task requires a person.");
+      if (state.mode === "live" && space.eventsOfType("seat.bound").some(e => {
+        const other = e.data as { task: string; id: string };
+        return other.task === type && other.id !== id;
+      })) return restricted("Another seat also binds this task.");
+    }
     const events = ref ? state.history.filter(e => (e.data as Case).caseId === ref.caseId) : [];
     const prior = events.find(e => e.type === "shadow.proposed");
     if (state.mode !== "shadow" && !prior) return;
@@ -100,7 +129,7 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
       const outcome = route.run(space, command);
       return { status: "accepted", events: [record(stream, "shadow.proposed", { ...fields, proposal, border: "held" in outcome })] };
     }
-    if (!prior || events.length !== 1 || prior.intent?.id !== command.intent!.id || prior.principal !== actor.id) {
+    if (!prior || !openForPerson(events) || !state.window.includes(prior)) {
       return invalid("Expected an open proposal for this person and intent.");
     }
     const { proposal: expected, border } = prior.data as { proposal: Record<string, unknown>; border: boolean };

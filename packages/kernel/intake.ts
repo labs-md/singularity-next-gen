@@ -9,7 +9,7 @@ import { kernelRecords, registerKernelRecords } from "./records";
 import { openSpace, StreamConflict, type Event, type SpaceOptions } from "./space";
 
 export type RefusalCode = "actor_unknown" | "not_delegated" | "outside_role" | "outside_cap" |
-  "insufficient_evidence" | "approval_invalid" | "gate_closed" | "intent_inactive" | "stale" | "module_unknown" | "invalid_input" | "refused_by_module";
+  "task_restricted" | "insufficient_evidence" | "approval_invalid" | "gate_closed" | "intent_inactive" | "stale" | "module_unknown" | "invalid_input" | "refused_by_module";
 export type CommandResult = { status: "accepted"; events: Event[]; token?: string } | { status: "held" } |
   { status: "refused"; code: RefusalCode; message: string };
 

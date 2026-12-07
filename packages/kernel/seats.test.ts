@@ -6,7 +6,8 @@ import { defineModule, openKernel, type Command } from "./index";
 
 const facts = defineModule({ name: "facts", projections: {},
   events: { "fact.changed": { v: 1, schema: { type: "number" } } },
-  commands: { "fact.change": { schema: { type: "number" }, border: (_, cmd) => cmd.input > 10,
+  commands: { "fact.other": { schema: { type: "string" }, decide: (_, cmd) => ({
+    events: [{ stream: cmd.input, type: "fact.changed", v: 1, data: 1 }] }) }, "fact.change": { schema: { type: "number" }, border: (_, cmd) => cmd.input > 10,
     decide: (_, cmd) => cmd.input < 0 ? { refusal: "Negative fact." } :
       { events: [{ stream: "fact:a", type: "fact.changed", v: 1, data: cmd.input }] } } },
 });
@@ -35,7 +36,7 @@ beforeEach(async () => {
   kernel.bootstrap("owner");
   await send("intent.set", { id: "i", goal: "Measure", why: "Check", check: "Count", owner: "owner", whatWouldChange: "Evidence" });
   await send("identity.register", { id: "worker", kind: "agent" });
-  await send("delegation.grant", { agent: "worker", principal: "owner", cap: [selection.task, "seat.activate"] });
+  await send("delegation.grant", { agent: "worker", principal: "owner", cap: [selection.task, "fact.other", "seat.activate"] });
 });
 afterEach(() => { kernel.space.close(); rmSync(dir, { recursive: true, force: true }); });
 
@@ -43,7 +44,7 @@ test("a manual seat stores its definition and only a person can perform its task
   const result = await send("seat.create", definition);
   expect(result).toMatchObject({ status: "accepted", events: [expect.objectContaining({ type: "seat.created",
     stream: "seat:desk", data: { ...definition, minCases: 20, minAgreement: 0.95 } }), expect.anything()] });
-  expect(await change(1, worker)).toHaveProperty("code", "invalid_input");
+  expect(await change(1, worker)).toHaveProperty("code", "task_restricted");
   expect(await change(1, person)).toHaveProperty("status", "accepted");
   expect(await activate()).toHaveProperty("code", "invalid_input");
   expect(await send("seat.create", { ...definition, id: "other" })).toHaveProperty("code", "invalid_input");
@@ -57,7 +58,7 @@ test("creation refuses live mode and invalid thresholds", async () => {
 });
 test("shadow proposals are case-specific and only completed personal commands supply evidence", async () => {
   await shadow();
-  expect(await change(1, worker)).toHaveProperty("code", "invalid_input");
+  expect(await change(1, worker)).toHaveProperty("code", "task_restricted");
   expect(await change(1, worker, "a")).toHaveProperty("status", "accepted");
   expect(await change(1, worker, "a")).toHaveProperty("code", "invalid_input");
   expect(await change(1, person, "other")).toHaveProperty("code", "invalid_input");
@@ -100,4 +101,65 @@ test("an unchecked or incorrect border proposal prevents activation at any agree
   expect(await change(2, person, "b")).toMatchObject({ events: [expect.anything(),
     expect.objectContaining({ data: expect.objectContaining({ wrongBorder: true }) })] });
   expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+});
+
+test("open and explicitly closed proposals both count against agreement", async () => {
+  await shadow({ minCases: 1, minAgreement: 1 });
+  await change(1, worker, "matched");
+  await change(1, person, "matched");
+  await change(2, worker, "ignored");
+  await change(2, person);
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  const close = { ...selection, caseId: "ignored", reason: "Not performed" };
+  expect(await send("seat.close", close)).toMatchObject({ events: [{ type: "shadow.closed", data: close }] });
+  expect(await change(2, person, "ignored")).toHaveProperty("code", "invalid_input");
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+});
+
+test("an explicitly closed border proposal blocks activation until a new window", async () => {
+  await shadow({ minCases: 1, minAgreement: 0 });
+  await change(12, worker, "border");
+  expect(await send("seat.close", { ...selection, caseId: "border", reason: "Declined" })).toHaveProperty("status", "accepted");
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  expect(await send("seat.shadow", selection)).toMatchObject({ events: [{ type: "seat.shadowed" }] });
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  await change(1, worker, "new");
+  expect(await activate()).toHaveProperty("status", "accepted");
+});
+
+test("changing any seat intent discards both open and matched evidence", async () => {
+  const intent = { id: "other", goal: "Review", why: "Check", check: "Count", owner: "owner", whatWouldChange: "Evidence" };
+  await send("intent.set", intent);
+  await shadow({ minCases: 1, minAgreement: 0.5, intents: ["i", "other"] });
+  await change(1, worker, "done");
+  await change(1, person, "done");
+  await change(2, worker, "open");
+  await send("intent.change", { ...intent, goal: "Recheck" });
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  expect(await change(2, person, "open")).toHaveProperty("code", "invalid_input");
+});
+
+test("only the live holder can act directly, and shadow case ids cannot run live", async () => {
+  const other = { id: "other", kind: "agent" } as const;
+  await send("identity.register", other);
+  await send("delegation.grant", { agent: other.id, principal: person.id, cap: [selection.task] });
+  await send("seat.create", { ...definition, minCases: 1 });
+  expect(await change(1, other)).toHaveProperty("code", "task_restricted");
+  await send("seat.shadow", selection);
+  expect(await change(1, other)).toHaveProperty("code", "task_restricted");
+  expect(await change(1, other, "a")).toMatchObject({ code: "task_restricted", message: "Wrong task holder." });
+  expect(await send("fact.other", "fact:a", worker, "a")).toHaveProperty("message", "Wrong task holder.");
+  await change(1, worker, "a");
+  expect(await send("fact.other", "fact:a", person, "a")).toHaveProperty("code", "invalid_input");
+  expect(await change(1, person, "a")).toHaveProperty("status", "accepted");
+  await activate();
+  expect(await change(1, other)).toHaveProperty("code", "task_restricted");
+  expect(await change(1, worker, "a")).toHaveProperty("message", "This case already has a proposal.");
+});
+
+test("modules cannot append to seat or binding streams", () => {
+  for (const stream of ["seat:desk", "seat-binding:desk"]) {
+    expect(() => send("fact.other", stream)).toThrow("Reserved kernel stream");
+    expect(kernel.space.streamVersion(stream)).toBe(0);
+  }
 });
