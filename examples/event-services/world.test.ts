@@ -2,8 +2,27 @@ import { isObject } from "@singularity/kernel";
 import { expect, test } from "bun:test";
 import { eventIntent, logVerifies, run, signedRelease, type Context, type Line } from "@singularity/sim";
 import { bank } from "./actors";
+import { faultCoverage } from "./fault-coverage";
 import { bookingRules, borders, money, scoreboard } from "./reference";
 import world, { scenarios } from "./world";
+
+for (const name of Object.keys(faultCoverage)) {
+  test(name + " is covered only when the directed fault happens", async () => {
+    const scenario = scenarios.find(s => s.name === name)!;
+    // Keep the same actors and remove background arrivals so only the scripted inquiry contributes.
+    const isolated = { ...world, actors: world.actors.flat().map(actor => ({ ...actor, start: undefined })) };
+    const on = await run(isolated, scenario);
+    const off = await run(isolated, { ...scenario, faults: [], expect: [] });
+    for (const [result, hit] of [[on, true], [off, false]] as const) {
+      expect(result.report.checks.filter(c => c.findings.length)).toEqual([]);
+      expect(result.report.coverage.find(p => p.name === name)?.hit).toBe(hit);
+    }
+    if (name === "wrongAmount") {
+      expect(on.counts.owedMinorUnits).toBe(off.counts.owedMinorUnits! + 1);
+      expect(on.counts.owedMinorUnits).toBeGreaterThan(0);
+    }
+  });
+}
 
 test("the example covers the happy path and every named fault", () => {
   expect(scenarios.map(s => s.name).sort()).toEqual([

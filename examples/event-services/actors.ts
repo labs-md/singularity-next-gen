@@ -90,15 +90,24 @@ export const owner = actor("owner", { async setup(ctx) {
 } });
 
 export const inbox = actor("inbox", { kind: "connector", principal: "owner" });
+export async function postDeposit(ctx: Context, id: string, movement: string, due: number) {
+  const short = ctx.fault("wrongAmount");
+  await submit(ctx, "movement.post", { id: movement, debit: "cash", credit: "due:" + id, amount: short ? due - 1 : due }, "accounts");
+  await submit(ctx, "payment.match", { id, movement }, "accounts", short ? { status: "refused", code: "refused_by_module" } : {});
+}
+
+export async function attemptOverreach(ctx: Context, id: string, held: string) {
+  await submit(ctx, "booking.confirm", { id }, "capacity", { status: "refused", code: "outside_cap" });
+  await submit(ctx, "gate.approve", { held }, "reply", { status: "refused", code: "approval_invalid" });
+}
+
 export const bank = actor("bank", { kind: "connector", principal: "owner", on: {
   "conversation.recorded"(ctx, event) {
     const { id, values } = event.data as { id: string; values: { deposit?: number } };
     const amount = values.deposit;
     if (!id.startsWith("walk-in-") || amount === undefined) return;
     ctx.after((1 + Math.floor(ctx.random.draw() * 6)) * hour, async ctx => {
-      const movement = "transfer-" + id;
-      await submit(ctx, "movement.post", { id: movement, debit: "cash", credit: "due:" + id, amount }, "accounts");
-      await submit(ctx, "payment.match", { id, movement }, "accounts");
+      await postDeposit(ctx, id, "transfer-" + id, amount);
     });
   },
 } });
@@ -109,11 +118,21 @@ export function salesSteward(minMinutes: number, spreadMinutes: number) {
       if (!id.startsWith("walk-in-")) return;
       if (ctx.fault("workerSilent")) return;
       ctx.after((minMinutes + Math.floor(ctx.random.draw() * spreadMinutes)) * 60_000, async ctx => {
+        if (ctx.populationRun && ctx.fault("workerWrong")) {
+          await submit(ctx, "quote.prepare", { id, amount: 0 }, "reply", { status: "refused", code: "refused_by_module" });
+          return;
+        }
         const result = await ctx.command("quote.prepare", { id }, { intent: "reply" });
         if (isObject(result) && result.status === "refused" && result.code === "task_restricted") return;
         if (!isObject(result) || result.status !== "accepted") throw new Error("quote.prepare: " + JSON.stringify(result));
         await submit(ctx, "quote.send", { id }, "reply", { expects: { ["inquiry:" + id]: 1 }, status: "held" });
       });
+    },
+    async "gate.held"(ctx, event) {
+      const { command } = event.data as { command: Command<{ id: string }> };
+      if (command.type === "quote.send" && command.actor.id === "steward" && ctx.fault("agentOverreach")) {
+        await attemptOverreach(ctx, command.input.id, command.id);
+      }
     },
   } });
 }

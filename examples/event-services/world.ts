@@ -4,15 +4,18 @@ import space from "./space";
 import { bank, customers, inbox, owner, steward } from "./actors";
 import { bookingRules, borders, money, scoreboard } from "./reference";
 import { rentalMeasurements } from "./measurements";
+import { faultCoverage } from "./fault-coverage";
 export { scenarios } from "./scenarios";
 
 export default world({
   name: "event-services", userspace: space.modules, calendar: { start: "2027-01-04" },
   people: { owner: "owner" }, actors: [customers, owner, inbox, bank, steward, actor("quote-worker", { kind: "agent", principal: "owner" }), actor("crew"), actor("relief")],
   observations: ["rental.requests", "erp.ledger"].map(operation => ({ operation, input: {} })),
-  faults: { duplicateMessage: 0.1, lateApproval: 0.1, workerSilent: 0.05 },
+  faults: { duplicateMessage: 0.1, lateApproval: 0.1, workerSilent: 0.05, wrongAmount: 0.05,
+    agentOverreach: 0.05, workerWrong: 0.05 },
   measurements: rentalMeasurements,
   coverage: {
+    ...faultCoverage,
     "booking.confirmed": l => l.kind === "event" && l.event.type === "booking.confirmed",
     "assignment.declined": l => l.kind === "event" && l.event.type === "assignment.rejected",
     "approval.stale-refused": l => l.kind === "event" && l.event.type === "gate.refused" &&

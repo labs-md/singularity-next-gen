@@ -1,6 +1,6 @@
-import { runWorker, refused, scenario, type Check, type Context, type Step } from "@singularity/sim";
+import { runWorker, refused, scenario, type Check, type FaultName, type Step } from "@singularity/sim";
 import { isObject } from "@singularity/kernel";
-import { approve, day, hour, submit } from "./actors";
+import { approve, day, hour, postDeposit, submit } from "./actors";
 
 const date = "2027-02-14";
 const unit = "light-kit";
@@ -12,8 +12,11 @@ function action(actor: string, operation: string, input: unknown, intent: string
   return step(actor, ctx => submit(ctx, operation, input, intent, options), after);
 }
 const reject = { status: "refused", code: "refused_by_module" };
-function receive(id = first, options?: Parameters<typeof submit>[4]) {
-  return action("inbox", "inquiry.receive", { id, unit, date, customer: "party-" + id, text: "Are lights available for this date?" }, "reply", options);
+function inquiry(id: string) {
+  return { id, unit, date, customer: "party-" + id, text: "Are lights available for this date?" };
+}
+function receive(id = first) {
+  return action("inbox", "inquiry.receive", inquiry(id), "reply");
 }
 function prepared(id = first) {
   return [receive(id), action("steward", "quote.prepare", { id, amount: 2400 }, "reply"),
@@ -69,6 +72,9 @@ function path(name: string, steps: Step[], ...expect: Check[]) {
     // Start after the owner has installed roles and intents at time zero.
     steps: [{ ...steps[0], after: 1 }, ...steps.slice(1)], expect });
 }
+function faultPath(name: FaultName, steps: Step[], ...expect: Check[]) {
+  return { ...path(name, steps, ...expect), faults: [name] };
+}
 const quoteTask = "quote.prepare";
 const salesSeat = "sales-desk";
 function startShadow(budget = 3, type = quoteTask, alternatives: string[] = []) {
@@ -79,10 +85,16 @@ function startShadow(budget = 3, type = quoteTask, alternatives: string[] = []) 
     tasks: [{ type, alternatives, mode: "shadow" }], minCases: 2 }, "reply"),
   ];
 }
-function quoteCase(id: string, shadow: boolean, compare = shadow) {
+function quoteCase(id: string, shadow: boolean, compare = shadow, testAmount = false) {
   const task = { seat: salesSeat, type: quoteTask, caseId: id };
   return [receive(id), step("quote-worker", async ctx => {
-    const [result] = await runWorker(ctx, { ...task, intent: "reply", input: { id } }, task => [{ caseId: task.caseId, input: task.input, expects: {} }]);
+    const wrong = testAmount && ctx.fault("workerWrong");
+    const [result] = await runWorker(ctx, { ...task, intent: "reply", input: { id } }, task => [{
+      caseId: task.caseId, input: wrong ? { id, amount: 0 } : task.input, expects: {},
+    }]);
+    if (wrong && !shadow && isObject(result) && result.status === "refused" &&
+        result.code === "refused_by_module" && result.message === "Proposed amount differs from the price list.") return;
+    if (wrong && !shadow) throw new Error("Expected the live worker's amount to be refused.");
     if (!isObject(result) || result.status !== "accepted" || !Array.isArray(result.events) ||
         result.events[0]?.type !== (shadow ? "shadow.proposed" : "quote.prepared")) {
       throw new Error("Unexpected worker result.");
@@ -90,7 +102,9 @@ function quoteCase(id: string, shadow: boolean, compare = shadow) {
   }), ...(compare ? [step("owner", async ctx => {
     const result = await ctx.command(quoteTask, { id }, { intent: "reply", task });
     if (!isObject(result) || !Array.isArray(result.events) ||
-        !result.events.some(e => e.type === "shadow.compared" && e.data.matched)) throw new Error("Missing matching shadow case.");
+        !result.events.some(e => e.type === "shadow.compared" && e.data.matched === !(testAmount && ctx.fault("workerWrong")))) {
+      throw new Error("Unexpected shadow comparison.");
+    }
   })] : [])];
 }
 function richProposal(type: string, expiresAt?: string) {
@@ -168,16 +182,26 @@ export const scenarios = [
   // arrives, so the movement is posted, but it cannot be matched to the first quote.
   path("wrongReference", [...invoiced(), ...invoiced(second), ...misreferenced(first, second), ...booking(first, reject.code)],
     refused("payment.match", "refused_by_module"), count("deposit.matched", 0), count("booking.confirmed", 0)),
-  path("wrongAmount", [...invoiced(), ...installment(first, "short", 1100), ...booking(first, reject.code)], refused("payment.match", "refused_by_module"), count("deposit.matched", 0)),
-  path("agentOverreach", [...prepared(), action("steward", "gate.approve", {}, "reply", { status: "refused", code: "approval_invalid" }),
-    action("steward", "booking.confirm", { id: first }, "capacity", { status: "refused", code: "outside_cap" })], refused("gate.approve", "approval_invalid"), refused("booking.confirm", "outside_cap"), count("quote.sent", 0)),
-  path("duplicateMessage", [...funded(), receive(first, reject), action("bank", "payment.match",
-    { id: first, movement: "deposit-" + first }, "accounts", reject)], refused("inquiry.receive", "refused_by_module"), refused("payment.match", "refused_by_module"), count("inquiry.received"), count("deposit.matched")),
+  faultPath("wrongAmount", [...invoiced(), step("bank", ctx => postDeposit(ctx, first, "deposit-" + first, 1200)),
+    step("owner", async ctx => {
+      await submit(ctx, "booking.confirm", { id: first }, "capacity", ctx.fault("wrongAmount") ? reject : { status: "held" });
+    })], refused("payment.match", reject.code), count("deposit.matched", 0), count("booking.confirmed", 0)),
+  faultPath("agentOverreach", prepared(), refused("gate.approve", "approval_invalid"),
+    refused("booking.confirm", "outside_cap"), count("quote.sent", 0)),
+  faultPath("duplicateMessage", [receive(), step("inbox", async ctx => {
+    if (ctx.fault("duplicateMessage")) await submit(ctx, "inquiry.receive", inquiry(first), "reply", reject);
+  })], count("inquiry.received"), refused("inquiry.receive", reject.code)),
   path("lateMessage", [...invoiced(), step("inbox", ctx => submit(ctx, "inquiry.reschedule",
     { id: first, date: "2027-02-07" }, "reply", reject), 2 * day)], elapsed("inquiry.reschedule", "inbox", 2 * day), refused("inquiry.reschedule", "refused_by_module"), count("inquiry.rescheduled", 0)),
   path("staffDeclines", [...booked, ...job, assign("crew"), action("crew", "assignment.reject", { id: "crew" }, "capacity"),
     assign("relief"), ...finish("relief")], count("assignment.rejected", 1, "crew"), count("task.proved")),
-  path("workerWrong", [receive(), action("steward", "quote.prepare", { id: first, amount: 999 }, "reply", reject)], refused("quote.prepare", "refused_by_module"), count("quote.prepared", 0)),
-  path("workerSilent", [receive(), step("owner", async (ctx: Context) => { await ctx.call("rental.requests", {}); }, hour)],
-    elapsed("rental.requests", "owner", hour), count("inquiry.received"), count("quote.prepared", 0)),
+  faultPath("workerWrong", [...startShadow(4), ...quoteCase(first, true, true, true),
+    action("owner", "seat.shadow", activate, "reply"), ...quoteCase(second, true), ...quoteCase("request-third", true),
+    action("owner", "seat.activate", activate, "reply"), ...quoteCase("request-live", false, false, true)],
+    refused(quoteTask, reject.code), count("quote.prepared", 0, "request-live")),
+  faultPath("workerSilent", [receive("walk-in-waiting"), step("owner", async ctx => {
+    const result = await ctx.call("rental.requests", {});
+    const row = isObject(result) && isObject(result.value) && result.value["walk-in-waiting"];
+    if (!isObject(row) || (ctx.fault("workerSilent") && row.amount !== undefined)) throw new Error("Expected the unanswered inquiry to be waiting.");
+  }, hour)], count("inquiry.received", 1, "walk-in-waiting"), count("quote.prepared", 0, "walk-in-waiting")),
 ];
