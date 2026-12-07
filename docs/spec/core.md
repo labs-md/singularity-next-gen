@@ -7,8 +7,8 @@ Status: accepted for the first build. It settles the decisions on the [roadmap](
 *Settles: [Which runtime and event store does the first version use?](https://github.com/labs-md/singularity-next-gen/issues/3)*
 
 - **Runtime:** Bun 1.3 or later. It runs TypeScript directly and includes SQLite, an HTTP server and a test runner, which keeps dependencies near zero.
-- **Store:** one SQLite file per space, opened with `bun:sqlite` in WAL mode. The event log is a single append-only table. Projections are tables in the same file and can be dropped and rebuilt at any time.
-- **Dependencies:** the kernel, the standard modules, the interface and the simulator have **no runtime dependencies** beyond Bun. Development dependencies are TypeScript and Bun's types. Anything else needs a written reason in its pull request.
+- **Store:** one SQLite file per space, opened with `bun:sqlite` in WAL mode with `synchronous=FULL`, so a committed event survives a power loss. Backups use SQLite's online backup. The event log is a single append-only table. Projections are tables in the same file and can be dropped and rebuilt at any time.
+- **Dependencies:** the kernel, the standard modules, the interface and the simulator have **no runtime dependencies** beyond Bun. Deployment tooling (Alchemy) lives in its own `deploy/` package and is never imported by the runtime. Development dependencies are TypeScript and Bun's types. Anything else needs a written reason in its pull request.
 - **Layout:** Bun workspaces. `bun run verify` runs type checks, all tests, the simulator regression and the public-content check, and is the single gate for every change.
 
 ## 2. Events
