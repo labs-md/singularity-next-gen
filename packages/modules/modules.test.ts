@@ -64,7 +64,7 @@ test("a thread checks the parent on every command and read", async () => {
   await accept("comment.add", note);
   await refuse("comment.add", note);
   const bytes = new TextEncoder().encode("File contents");
-  const file = { ...key, address: "files/guide", sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") };
+  const file = { ...key, address: "https://example.org/guide", sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") };
   await refuse("attachment.add", file, { actor: reader });
   await refuse("attachment.add", { ...file, address: "data:text/plain,inline" });
   await refuse("attachment.add", { ...file, sha256: "invalid" });
@@ -89,6 +89,46 @@ test("a thread checks the parent on every command and read", async () => {
   await refuse("comment.add", note);
   await accept("page.setpermissions", { id: "guide", readRoles: [] });
   expect(read(reader)).toBeNull();
+});
+
+test("moderators can remove a departed author's comment", async () => {
+  const author = { id: "author", kind: "person" } as const;
+  const moderator = { id: "moderator", kind: "person" } as const;
+  for (const actor of [author, moderator]) await accept("identity.register", actor);
+  await accept("role.set", { id: "writer", permits: ["work.tasks", "comment.add"] });
+  await accept("role.set", { id: "mod", permits: ["work.tasks", "comment.moderate", "comment.edit"] });
+  await accept("identity.assign", { id: author.id, roles: ["writer"] });
+  await accept("identity.assign", { id: moderator.id, roles: ["mod"] });
+  await accept("task.create", { id: "test", definitionOfDone: "Reviewed" });
+  const key = { item: "task:test", id: "one" };
+  const note = { ...key, body: "Review" };
+  await accept("comment.add", note, { actor: author });
+  await accept("comment.add", { ...note, id: "two" }, { actor: author });
+  await accept("identity.deactivate", { id: author.id });
+  await refuse("comment.edit", note, { actor: moderator });
+  await accept("comment.moderate", key, { actor: moderator });
+  await accept("comment.remove", { ...key, id: "two" });
+  expect(kernel.space.read().filter(e => e.type === "comment.removed")).toMatchObject([
+    { actor: moderator, data: { moderated: true } }, { actor: owner, data: { moderated: true } },
+  ]);
+});
+
+test("attachments require an absolute HTTPS URL without credentials", async () => {
+  await accept("task.create", { id: "test", definitionOfDone: "Reviewed" });
+  const file = { item: "task:test", id: "file", sha256: "a".repeat(64) };
+  for (const address of ["file:///document", "javascript:alert(1)", "data:text/plain,x", "docs/file",
+    "C:\\docs\\file", "https://user@example.org/doc", "https://example.org/\nfile", "https://example.org/" + "a".repeat(2048)]) {
+    await refuse("attachment.add", { ...file, address });
+  }
+  await refuse("attachment.add", { ...file, address: "https://example.org", sha256: "A".repeat(64) });
+});
+
+test("comment text has a size limit on add and edit", async () => {
+  await accept("task.create", { id: "test", definitionOfDone: "Reviewed" });
+  const note = { item: "task:test", id: "note", body: "a".repeat(16385) };
+  await refuse("comment.add", note);
+  await accept("comment.add", { ...note, body: "a".repeat(16384) });
+  await refuse("comment.edit", note);
 });
 
 test("mention push checks the recipient and current parent access at delivery", async () => {

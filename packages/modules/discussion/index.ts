@@ -1,6 +1,19 @@
 import { defineModule, kernelRecords, rebuild, type Actor, type ModuleRoute, type Projection, type Space } from "@singularity/kernel";
 import { object, record, string, strings } from "../schema";
-import { isPointer } from "../reference";
+
+function externalAddress(value: string) {
+  if (value.length > 2048 || /[^\x21-\x7e]|\\/.test(value) || !/^https:\/\/[^/@?#]+(?:[/?#]|$)/i.test(value)) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+function removed(input: { item: string; id: string }, moderated: boolean) {
+  return { events: [{ type: "comment.removed", stream: stream("comment", input.item, input.id), v: 2, data: { ...input, moderated } }] };
+}
 
 export type ItemReader = (space: Space, id: string, actor: Actor, principal: string | null) => boolean;
 const target = { item: string, id: string };
@@ -59,27 +72,32 @@ export function createDiscussion(readers: ReadonlyMap<string, ItemReader>) {
     } },
     events: {
       "comment.added": { v: 1, schema: revision }, "comment.edited": { v: 1, schema: revision },
-      "comment.removed": { v: 1, schema: key }, "attachment.added": { v: 1, schema: attachment },
+      "comment.removed": [{ v: 1, schema: key }, { v: 2, schema: object({ ...target, moderated: { type: "boolean" } }),
+        upcast: old => ({ ...(old as object), moderated: false }) }], "attachment.added": { v: 1, schema: attachment },
       "comment.mentioned": { v: 1, schema: mention },
     },
     commands: {
       "comment.add": { schema: revision, decide({ threads }, { input }) {
         if (!input.id.trim() || threads.get(input.item)?.comments.some(c => c.id === input.id)) return { refusal: "Expected a new comment id." };
-        if (!input.body.trim()) return { refusal: "Expected comment text." };
+        if (input.body.length > 16384 || !input.body.trim()) return { refusal: "Expected comment text." };
         return record("comment.added", stream("comment", input.item, input.id), input);
       } },
       "comment.edit": { schema: revision, decide({ threads }, { input, actor, principal }) {
         if (!editable(threads.get(input.item), input.id, actor, principal)) return { refusal: "Comment unavailable." };
-        if (!input.body.trim()) return { refusal: "Expected comment text." };
+        if (input.body.length > 16384 || !input.body.trim()) return { refusal: "Expected comment text." };
         return record("comment.edited", stream("comment", input.item, input.id), input);
       } },
       "comment.remove": { schema: key, decide({ threads }, { input, actor, principal }) {
         if (!editable(threads.get(input.item), input.id, actor, principal)) return { refusal: "Comment unavailable." };
-        return record("comment.removed", stream("comment", input.item, input.id), input);
+        return removed(input, false);
+      } },
+      "comment.moderate": { schema: key, decide({ threads }, { input }) {
+        if (!threads.get(input.item)?.comments.some(c => c.id === input.id && !c.removed)) return { refusal: "Comment unavailable." };
+        return removed(input, true);
       } },
       "attachment.add": { schema: attachment, decide({ threads }, { input }) {
         if (!input.id.trim() || threads.get(input.item)?.attachments.some(a => a.id === input.id)) return { refusal: "Expected a new attachment id." };
-        if (!isPointer(input.address) || !/^[a-f0-9]{64}$/.test(input.sha256)) return { refusal: "Expected an address and SHA-256 digest." };
+        if (!externalAddress(input.address) || !/^[a-f0-9]{64}$/.test(input.sha256)) return { refusal: "Expected an address and SHA-256 digest." };
         return record("attachment.added", stream("attachment", input.item, input.id), input);
       } },
     },
@@ -87,10 +105,16 @@ export function createDiscussion(readers: ReadonlyMap<string, ItemReader>) {
   // Intake holds the write transaction while checking the parent and recording the revision.
   const routes = new Map<string, ModuleRoute>();
   for (const [type, route] of module.routes) {
-    routes.set(type, { ...route, run(space, command) {
+    routes.set(type, { ...route, run(space, command, approved) {
       const { item, id, mentions = [] } = command.input as { item: string; id: string; mentions?: string[] };
       if (!canRead(space, item, command.actor, command.principal)) return { refusal: "Item unavailable." };
-      const decision = route.run(space, command);
+      let decision = route.run(space, command, approved);
+      if (type === "comment.remove" && "refusal" in decision) {
+        const records = kernelRecords(space);
+        const permits = command.actor.kind === "person" ? records.personPermits(command.actor.id, "comment.moderate")
+          : !!command.principal && records.delegationPermits(command.actor.id, command.principal, "comment.moderate");
+        if (permits) decision = module.routes.get("comment.moderate")!.run(space, command, approved);
+      }
       if ("refusal" in decision || !mentions.length) return decision;
       const events = [...decision.events];
       const records = kernelRecords(space);
