@@ -1,0 +1,214 @@
+# Specification: the core and the simulator
+
+Status: accepted for the first build. It settles the decisions on the [roadmap](https://github.com/labs-md/singularity-next-gen/issues/1) that the core depends on. Each section names the decision it settles. Connectors to outside services (messaging, payments, banks) and the app come after the core and are out of scope here.
+
+## 1. Runtime, store and dependencies
+
+*Settles: [Which runtime and event store does the first version use?](https://github.com/labs-md/singularity-next-gen/issues/3)*
+
+- **Runtime:** Bun 1.3 or later. It runs TypeScript directly and includes SQLite, an HTTP server and a test runner, which keeps dependencies near zero.
+- **Store:** one SQLite file per space, opened with `bun:sqlite` in WAL mode. The event log is a single append-only table. Projections are tables in the same file and can be dropped and rebuilt at any time.
+- **Dependencies:** the kernel, the standard modules, the interface and the simulator have **no runtime dependencies** beyond Bun. Development dependencies are TypeScript and Bun's types. Anything else needs a written reason in its pull request.
+- **Layout:** Bun workspaces. `bun run verify` runs type checks, all tests, the simulator regression and the public-content check, and is the single gate for every change.
+
+## 2. Events
+
+*Settles: [What is in an event, and how are event types versioned?](https://github.com/labs-md/singularity-next-gen/issues/4)*
+
+```ts
+type Event = {
+  space: string          // the space this log belongs to
+  seq: number            // position in the log, starting at 1, no gaps
+  id: string             // unique id
+  type: string           // "<noun>.<past-tense verb>", e.g. "quote.sent"
+  v: number              // version of this event type's schema
+  at: string             // ISO time from the space's clock (simulated in the simulator)
+  stream: string         // the thing this event is about, e.g. "quote:Q-12"
+  streamVersion: number  // 1, 2, 3 … per stream: the fact version
+  actor: Actor           // who caused it
+  principal: string | null // the person the actor worked for
+  intent: { id: string; v: number } | null
+  command: string | null // id of the command that produced it
+  data: unknown          // validated against the catalog schema for (type, v)
+  prev: string           // hash of the previous event ("" for seq 1)
+  hash: string           // sha256 of the canonical JSON of every field above
+}
+type Actor = { kind: "person" | "agent" | "code" | "connector" | "kernel"; id: string }
+```
+
+- **Naming:** event types are `<noun>.<past-tense verb>` in lower case. Command types are `<noun>.<imperative verb>`.
+- **Versioning:** a change to an event's data shape creates a new version. Old events are never rewritten. The catalog holds an upcaster from each version to the next, and projections only see the latest version.
+- **Integrity:** `prev` and `hash` chain every event. `verifyLog()` recomputes the chain and reports the first mismatch. Any alteration is detected.
+- **Facts carry versions:** `streamVersion` is the version of a fact. A command states the versions it relied on, and is refused if any of them has moved.
+
+## 3. Commands, modules and projections
+
+*Settles: [How does the kernel take in, check and route a command?](https://github.com/labs-md/singularity-next-gen/issues/5) and [How does a module declare its commands, events and projections?](https://github.com/labs-md/singularity-next-gen/issues/6)*
+
+```ts
+type Command = {
+  id: string
+  type: string                       // "quote.send"
+  actor: Actor
+  principal: string | null
+  intent: { id: string } | null      // required for every command except kernel administration
+  expects: Record<string, number>    // stream → streamVersion the issuer saw
+  input: unknown
+}
+```
+
+**Intake** checks, in order, and refuses with a typed reason on the first failure:
+
+1. The actor exists and is active.
+2. If the actor is an agent, it holds a delegation from the principal, and the command type is within both the principal's roles and the agent's own cap.
+3. If the actor is a person, the command type is within their roles.
+4. The intent exists and is active, unless the command is kernel administration.
+5. Every stream in `expects` is still at that version.
+6. The module that owns the command type exists.
+
+Then the module **decides**:
+
+```ts
+defineModule({
+  name: "quotes",
+  events:   { "quote.sent": { v: 1, schema: {...} } },
+  commands: {
+    "quote.send": {
+      schema: {...},
+      border: true,                       // or (state, cmd) => boolean
+      decide: (state, cmd) => Decision,   // pure: returns events or a refusal
+    },
+  },
+  projections: { quotes: { init, apply } }, // pure reducers over events
+})
+```
+
+- `decide` is pure. It reads projection state and returns events or a refusal. It never writes.
+- The kernel appends the events atomically with their stream versions. A conflicting concurrent append is refused, never merged.
+- **Projections** are pure reducers. The kernel can rebuild any projection from the log, as of any `seq` or time.
+- **Subscriptions** are durable cursors over the log, filtered by event type. A subscriber receives every matching event at least once, in order.
+- **Schemas** use a small built-in validator for JSON shapes (objects, strings, numbers, booleans, enums, arrays, optional fields). The catalog is generated from module declarations.
+
+## 4. Identity, roles, intents and the gate
+
+*Settles: [How is a person's own approval proven at the gate?](https://github.com/labs-md/singularity-next-gen/issues/7)*
+
+- **Identities** (people, agents, code, connectors), **roles**, **delegations** (an agent acts for a person, within a cap) and **intents** are kernel streams, written through kernel commands and recorded as events.
+- **Intents** have goal, why, how it is checked, owner and what would change it. `intent.set`, `intent.changed` and `intent.retired` give direction a history.
+- **Border-crossing commands** are held: the kernel records `gate.held` with the command and the stream versions it relied on, and returns `held`.
+- **Approval** is a kernel command, `gate.approve`, that only a person can issue, carrying an **approval proof**: a signature over the held command's hash made with a key registered to that person's device. Agents have no approval keys. In the first version the key is an Ed25519 key pair held by the person's client. A passkey can replace it later behind the same check.
+- On approval the kernel re-runs intake and `decide` against the current facts. If a fact moved since the command was held, the approval fails and the command must be prepared again.
+- Every event records both the actor and the principal.
+
+## 5. The interface
+
+- One table of **operations**: every command type, every projection query, the gate operations and the simulator operations, each with an input schema, an output schema and a permission rule.
+- Exposed three ways from that table, with no hand-written per-client code: a **CLI** (`sng`), an **HTTP** API (JSON over `Bun.serve`) and an **MCP** server over stdio (JSON-RPC, implemented in-house).
+- A **parity test** runs the same scripted session through all three and compares results, including refusals.
+
+## 6. Context contract
+
+*Settles: [What exactly is the context contract between the kernel and the context fabric?](https://github.com/labs-md/singularity-next-gen/issues/8)*
+
+```ts
+interface ContextDriver {
+  boot(who: Actor, principal: string | null, task?: string): Promise<BootCard>
+  recall(who: Actor, query: string, limit?: number): Promise<Item[]>   // permission-filtered, each with source and version
+  capture(who: Actor, item: Claim): Promise<string>                     // stays a claim until a person accepts it
+  resolve(who: Actor, pointer: Pointer): Promise<Content>
+  push(subscription: PushSpec, deliver: (card: Card) => void): Unsubscribe
+}
+```
+
+- Knowledge pages live in the **Knowledge module** as events, so they have history and permissions like everything else. The context fabric indexes them, together with the rest of the log; it does not own them.
+- A shared **contract test suite** lives in Singularity. Any driver, including UNVRS, must pass it.
+
+## 7. Userspaces
+
+*Settles: [How does a userspace plug in, and how does it stay in sync with the core?](https://github.com/labs-md/singularity-next-gen/issues/9)*
+
+- A userspace is a folder with a `space.ts` that names its modules, roles, initial intents and settings. The kernel loads it at start.
+- Public examples live in `examples/`. Private userspaces live in private repositories that track this one as an upstream remote; core changes made there are sent back as core-only commits. Nothing in the core may import from a userspace.
+
+## 8. The simulator
+
+*Settles: [What does a simulator scenario look like?](https://github.com/labs-md/singularity-next-gen/issues/10)*
+
+The simulator is a testbench for a whole business. Singularity plus one userspace is the system under test. The simulator plays everything around it: customers, staff, suppliers, the bank, the clock, and agents that misbehave.
+
+**Principles**
+
+1. **Black box.** The simulator drives the system only through the one interface. It never imports module internals.
+2. **Everything from a seed.** The same seed, world, scenarios and build produce the same trace, byte for byte.
+3. **An independent reference.** Each world carries its own model of what the business should do. A scoreboard compares the system with it.
+4. **A checker is tested before it is trusted.** Every invariant ships with a trace that breaks it.
+5. **Messages declare their values.** Simulated messages carry structured values next to their text, so checks never have to parse prose.
+
+**Parts**
+
+| Part | What it is |
+|---|---|
+| Clock | Virtual time. A month of business runs in seconds. The kernel takes its time from it. |
+| Random source | One seeded generator, split into independent streams per actor. |
+| World | A business's environment, as code: populations of actors, demand over time, prices and rules of the reference model, fault rates. |
+| Actor | A behavior that drives the system the way a real party would: customers, staff, the owner, suppliers, the bank, agents. Actors are state machines with probabilities and delays. |
+| Scenario | A directed situation: setup, scripted steps and expected outcomes. Also the unit of a regression. |
+| Population run | Constrained-random activity from the world's populations over a period of simulated time. |
+| Fault injection | The world misbehaves on purpose: duplicated or late messages, payments with the wrong reference, facts that change mid-way, workers that answer wrong or not at all, an agent that tries to approve. |
+| Trace | Every interaction and every event on one time axis. The waveform of a run. |
+| Invariants | Properties checked over every trace, for example "no date is promised twice", "no border command executes without a person's approval", "every event names its intent". |
+| Coverage | Named situations a run actually exercised, so gaps are visible. |
+| Measurements | Business numbers computed from the outside: response times, conversion, the owner's attention, money owed. |
+| Report | Pass or fail, findings, coverage and measurements, as JSON and as readable text. |
+
+**Modes**
+
+- `sim run <scenario>`: one scenario, one seed.
+- `sim regress`: every scenario, many seeds, one verdict. Part of `bun run verify`.
+- `sim population --days N`: random activity over simulated time, with measurements.
+- `sim replay <space>`: feed a space's real log through the current build and compare projections.
+- `sim whatif <space> --at <time> --change <file>`: fork a space's log at a point in time, apply a change, run forward and compare.
+- `sim compare A B --seeds N`: test a hypothesis. Run two configurations over the same seeds and report the difference in each measurement with a confidence interval.
+
+**Fidelity.** The first version runs scripted actors and scripted workers (exact repeats, fast). A model-driven worker or customer can be plugged in later through the same actor and worker contracts.
+
+**Scenario format** (TypeScript, so scenarios are typed and refactorable):
+
+```ts
+scenario("a quote goes stale when the date changes", {
+  world: "event-services",
+  seed: 7,
+  steps: [
+    customer("ana").asks({ date: "2027-02-14", guests: 80 }),
+    agent("sales").prepares("quote.send"),
+    customer("ana").changes({ date: "2027-02-21" }),
+    owner().approves("quote.send"),
+  ],
+  expect: [refused("quote.send", "stale"), invariant("no-stale-quote-sent")],
+})
+```
+
+## 9. Shadow mode, seats and workers
+
+*Settles: [How does shadow mode work, and when is a task switched on?](https://github.com/labs-md/singularity-next-gen/issues/11)*
+
+- A **seat** (for example a steward) is a kernel stream: area, intents, budget, holder (person or agent) and the task types it handles, each with a mode: `manual`, `shadow` or `live`.
+- A **worker** implements one contract: given a task and its boot card, propose commands. Scripted workers come first. Model-driven workers plug in through the same contract.
+- In **shadow** mode, a worker's proposed commands are recorded as `shadow.proposed` events and never executed. When a person later performs the task, the kernel records whether the proposal matched, with the differences.
+- Switching a task to **live** is a person's command and requires evidence: at least N shadowed cases (default 20), at least a set agreement rate (default 95 %), and zero proposals that would have crossed a border wrongly. Live tasks still go through the gate.
+
+## 10. How we know the core works
+
+*Settles: [How will we know the first version works?](https://github.com/labs-md/singularity-next-gen/issues/19), for the core.*
+
+The core is done when, in a clean clone, `bun install && bun run verify` passes, and that run shows:
+
+1. Every kernel rule in sections 2 to 4 has tests, including a tampered log that `verifyLog()` catches.
+2. The interface parity test passes for every operation.
+3. The example userspace runs end to end through the simulator: inquiry, quote, approval, booking, job, payment and purchase, over a simulated month, with every invariant holding across at least 100 seeds.
+4. Every fault in the fault list is injected by at least one scenario and handled without breaking an invariant.
+5. Replay, what-if and compare each run on the example and produce a report.
+6. A task moves from shadow to live in a scenario, and a premature switch is refused.
+7. The context contract tests pass against the UNVRS driver.
+
+The measures for a month of real use (the owner's minutes per week, tasks done without help, gate bypasses, unexplained events) are computed by the same measurement code, so they work in simulation before they are needed for real.
