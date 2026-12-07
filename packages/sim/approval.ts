@@ -2,10 +2,17 @@ import { createPublicKey, verify } from "node:crypto";
 import { approvalDigest, isObject, type Command } from "@singularity/kernel";
 import type { Check } from "./invariants";
 
+// Every command that crosses a border must run only after a person's signed approval.
+// `borders` comes from the world's own reference, not from the system under test, so a kernel
+// that skipped the gate for a border command is caught even though nothing was ever held.
 // The kernel writes the released events and the approval receipt in one transaction.
-export const signedRelease: Check = {
-  name: "held-execution-has-signed-approval",
+export function approvals(borders: readonly string[]): Check {
+  const crosses = new Set(borders);
+  return {
+  name: "border-commands-have-signed-approval",
   inspect(lines) {
+    const operationOf = new Map<string, string>();
+    const approved = new Set<string>();
     const keys = new Map<string, string>();
     const held = new Map<string, Command>();
     const closed = new Set<string>();
@@ -16,7 +23,10 @@ export const signedRelease: Check = {
       executed.clear();
     }
     for (const line of lines) {
-      if (line.kind === "action") endInteraction();
+      if (line.kind === "action") {
+        endInteraction();
+        if (isObject(line.input) && typeof line.input.id === "string") operationOf.set(line.input.id, line.operation);
+      }
       if (line.kind !== "event") continue;
       const { type, stream, actor, data, command, space, seq } = line.event;
       if (type === "identity.keyregistered" && isObject(data) && typeof data.publicKey === "string") {
@@ -39,12 +49,21 @@ export const signedRelease: Check = {
         }
         closed.add(stream);
         if (!valid) findings.push("Invalid approval at event " + seq);
-        if (request) executed.delete(request.id);
+        if (request) {
+          executed.delete(request.id);
+          if (valid) approved.add(request.id);
+        }
       } else if (command && held.has("gate:" + command)) {
         executed.add(command);
+      } else if (command && crosses.has(operationOf.get(command) ?? "") && !approved.has(command)) {
+        findings.push("Border command ran without a signed approval: " + command + " at event " + seq);
       }
     }
     endInteraction();
     return findings;
   },
-};
+  };
+}
+
+/** The approval check with no border list: only commands that were held are checked. */
+export const signedRelease = approvals([]);

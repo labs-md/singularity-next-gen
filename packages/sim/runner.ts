@@ -10,7 +10,7 @@ import { personKey } from "./keys";
 import { actor, type Context } from "./actor";
 import { trace, type Item } from "./trace";
 import { eventIntent, logVerifies } from "./invariants";
-import { signedRelease } from "./approval";
+import { approvals } from "./approval";
 import { port } from "./port";
 import type { World } from "./world";
 import type { Scenario } from "./scenario";
@@ -67,19 +67,27 @@ export async function run(world: World, scenario: Scenario, seed = scenario.seed
         const ctx = contexts.get(step.actor);
         if (!ctx) throw new Error("Unknown scenario actor " + step.actor);
         ctx.after(step.after ?? 0, async () => {
-          await step.run(ctx);
+          try { await step.run(ctx); }
+          catch (error) {
+            // A failing step ends the scenario, but the run still produces its trace and report.
+            log.record({ kind: "check", name: "scenario-step-" + (index + 1), findings: [String(error instanceof Error ? error.message : error)] });
+            stepFailures.push("Step " + (index + 1) + " failed: " + (error instanceof Error ? error.message : String(error)));
+            return;
+          }
           enqueueStep(index + 1);
         });
       }
+      const stepFailures: string[] = [];
       enqueueStep(0);
-      await schedule.run();
+      await schedule.run(() => client.settled());
       for (const read of world.observations ?? []) {
         if (kernel.commands.has(read.operation)) throw new Error("Expected a final-state query");
         await client.call(observer, read.operation, read.input);
       }
       await client.call(observer, "kernel.verifyLog", {});
       const checks = [];
-      for (const rule of [eventIntent, signedRelease, logVerifies, ...world.invariants ?? [], ...scenario.expect ?? []]) {
+      const steps = { name: "scenario-steps-complete", inspect: () => stepFailures };
+      for (const rule of [steps, eventIntent, approvals(world.borders ?? []), logVerifies, ...world.invariants ?? [], ...scenario.expect ?? []]) {
         const findings = rule.inspect(log.lines);
         checks.push({ name: rule.name, findings });
         log.record({ kind: "check", name: rule.name, findings });

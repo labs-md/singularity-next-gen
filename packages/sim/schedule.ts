@@ -10,12 +10,15 @@ export function scheduler(time: ReturnType<typeof clock>) {
       if (!Number.isSafeInteger(delay) || delay < 0) throw new RangeError("Invalid delay");
       queue.push({ at: time.now().getTime() + delay, name, seq: ++seq, task });
     },
-    async run() {
+    // `settle` runs after every task, so work a task started but did not await finishes, and its
+    // consequences are scheduled, before anything else happens.
+    async run(settle: () => Promise<void> = async () => {}) {
       while (queue.length) {
         queue.sort((a, b) => a.at - b.at || (a.name < b.name ? -1 : a.name > b.name ? 1 : a.seq - b.seq));
         const next = queue.shift()!;
         time.advance(next.at);
         await next.task();
+        await settle();
       }
     },
   };

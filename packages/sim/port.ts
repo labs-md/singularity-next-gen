@@ -15,6 +15,8 @@ export function port(api: Operations, observer: Caller, record: (item: Item) => 
   let pending = Promise.resolve();
   return {
     events,
+    /** Resolves when every call started so far has finished and its events are recorded. */
+    async settled() { await pending; },
     async call(caller: Caller, operation: string, input: unknown) {
       const interaction = pending.then(async () => {
         record({ kind: "action", caller, operation, input });

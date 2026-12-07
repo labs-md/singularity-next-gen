@@ -13,6 +13,7 @@ const signal = defineModule({
 
 export default world({
   name: "test", calendar: { start: "2027-01-01" }, userspace: [signal], people: { owner: "owner" },
+  borders: ["signal.send"],
   observations: [{ operation: "gate.held", input: {} }],
   actors: [actor("owner"), population("probe", { count: 2, interval: 5, kind: "connector", principal: "owner",
     async start(ctx) { await ctx.call("gate.held", {}); } })],

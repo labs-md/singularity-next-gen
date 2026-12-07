@@ -59,6 +59,7 @@ export default world({
   actors: [customers, owner, staff, bank, salesSteward],
   demand: { inquiriesPerWeek: byMonth({ jan: 6, feb: 14, /* … */ }) },
   reference,                                 // the independent model of what should happen
+  borders: ["quote.send", "payment.send"],     // what crosses a border, from the reference, not from the system
   faults: { duplicateMessage: 0.02, wrongReference: 0.05, lateApproval: 0.1 },
 })
 ```
@@ -122,6 +123,8 @@ Every fault is exercised by at least one scenario, and the system must handle it
 ## 8. Trace, invariants, coverage and measurements
 
 - **Trace.** One line per item, in order: actions (what an actor asked), results (what the system answered, including refusals), events (what the log recorded) and checks. Stored as JSON lines, hashed for determinism.
+- **Built-in checks.** Every run checks that every event names its intent, that the log verifies, that every scripted step completed, and that every command the world lists in `borders` ran only after a person's valid, signed approval through the gate. That last check uses the world's own list, so a system that skipped the gate for a border command is caught even though nothing was ever held.
+- **Scheduling.** After every task the runner waits for the calls the task started, so their consequences are scheduled before anything else happens. Delays belong in the scheduler (`after`), never in timers.
 - **Invariants.** Properties checked over the whole trace and the final state, for example: no resource is promised twice for the same day; no border command executes without a person's valid approval; every event names its intent; money balances; the log verifies. Each invariant ships with a small trace that breaks it, and a test that the invariant catches it.
 - **Reference model and scoreboard.** Each world states what the business should do in its own terms (for example, which dates should be booked given the accepted quotes and payments). The scoreboard compares the system's projections with the reference at the end of a run, and reports every difference.
 - **Coverage.** Named cover points (for example `quote.stale-refused`, `payment.wrong-reference`, `assignment.declined`) are hit when observed. The report shows which were hit and which were not.

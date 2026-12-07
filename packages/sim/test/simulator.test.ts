@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { actor, eventIntent, logVerifies, refused, run, signedRelease, type Line } from "../index";
+import { actor, approvals, eventIntent, logVerifies, refused, run, signedRelease, type Line } from "../index";
 import { clock } from "../clock";
 import { scheduler } from "../schedule";
 import { personKey } from "../keys";
@@ -58,6 +58,11 @@ test("repeat a scenario including a refusal and a signed approval", async () => 
     const forged = first.lines.map(l => l.kind === "event" && l.event.type === "gate.approved"
       ? { ...l, event: { ...l.event, data: { device: "simulated", signature: "" } } } : l);
     expect(signedRelease.inspect(forged)).toHaveLength(1);
+    // A kernel that let the border command skip the gate entirely: no held, no approval.
+    const skippedGate = first.lines.filter(l => l.kind !== "event" || !l.event.type.startsWith("gate."));
+    expect(signedRelease.inspect(skippedGate)).toEqual([]);
+    expect(approvals(["signal.send"]).inspect(skippedGate)).toHaveLength(1);
+    expect(approvals(["signal.send"]).inspect(first.lines)).toEqual([]);
     const broken: Line[] = [{ kind: "event", at: event.at, event: { ...event, intent: null } }];
     expect(eventIntent.inspect(broken)).toEqual(["Missing intent on event " + event.seq]);
   }
@@ -106,4 +111,33 @@ test("CLI writes both reports and hashes the exact trace file, including failed 
       expect(await Bun.file(join(dir, "1/report.txt")).text()).toBe(proc.stdout.toString());
     }
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("the scheduler waits for unfinished work before moving on", async () => {
+  // Work a task starts but does not await (for example a slow call) can schedule follow-up tasks.
+  // Without settling, the run would end before those tasks ever ran.
+  for (const settle of [false, true]) {
+    const time = clock("2027-01-01");
+    const schedule = scheduler(time);
+    const seen: string[] = [];
+    let inflight: Promise<void> = Promise.resolve();
+    schedule.after(0, "a", () => {
+      inflight = new Promise<void>(resolve => setTimeout(() => {
+        schedule.after(0, "b", () => { seen.push("follow-up"); });
+        resolve();
+      }, 5));
+    });
+    await schedule.run(settle ? () => inflight : undefined);
+    expect(seen).toEqual(settle ? ["follow-up"] : []);
+  }
+});
+
+test("a failing step ends the scenario but still produces a failing report", async () => {
+  const result = await run(world, { ...script, expect: [], steps: [
+    { actor: "owner", run() { throw new Error("boom"); } },
+    { actor: "owner", run() { throw new Error("never reached"); } },
+  ] });
+  expect(result.report.passed).toBe(false);
+  expect(result.report.checks.find(c => c.name === "scenario-steps-complete")?.findings).toEqual(["Step 1 failed: boom"]);
+  expect(result.jsonl).toContain("scenario-step-1");
 });
