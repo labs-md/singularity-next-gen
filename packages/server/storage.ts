@@ -5,21 +5,28 @@ import { openSpace } from "@singularity/kernel";
 
 // SQLite releases this lock even if the service is killed. Keep identity and
 // coordination outside the file an operator may need to replace.
-export function lockSpace(dir: string, exclusive = false) {
-  const lock = new Database(join(dir, "identity.db"), { create: true });
+// Only init creates identity.db. Serving or restoring never creates it, so a missing identity
+// cannot be replaced by an empty one, and a later init cannot give the folder a new identity
+// by accident.
+export function lockSpace(dir: string, exclusive = false, create = false) {
+  const path = join(dir, "identity.db");
+  if (!create && !existsSync(path)) {
+    throw new Error("No identity.db in " + dir + ". Run init for a new space, or copy the trusted offline identity.db into place to restore one.");
+  }
+  const lock = new Database(path, { create });
   try {
     lock.run("CREATE TABLE IF NOT EXISTS identity (singleton INTEGER PRIMARY KEY CHECK(singleton=1), id TEXT NOT NULL)");
     lock.run(exclusive ? "BEGIN EXCLUSIVE" : "BEGIN IMMEDIATE");
     return lock;
   } catch (error) {
     lock.close();
-    throw new Error("Cannot lock space. Stop the service before restoring.", { cause: error });
+    throw new Error("Cannot lock the space: another process is using it. Stop the service first.", { cause: error });
   }
 }
 
 export function initialize(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const lock = lockSpace(dir);
+  const lock = lockSpace(dir, false, true);
   try {
     if (lock.query("SELECT id FROM identity").get()) throw new Error("Space already initialized.");
     const space = openSpace(join(dir, "space.db"));
@@ -37,7 +44,7 @@ function idOf(path: string) {
 
 export function expectedId(lock: Database) {
   const row = lock.query<{ id: string }, []>("SELECT id FROM identity WHERE singleton=1").get();
-  if (!row) throw new Error("Initialize the space first.");
+  if (!row) throw new Error("identity.db holds no space identity. Copy the trusted offline identity.db for this space into place, or run init only for a new space.");
   return row.id;
 }
 
