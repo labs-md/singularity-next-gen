@@ -4,7 +4,7 @@ Thank you for your interest in Singularity.
 
 ## Pull requests
 
-We do not accept pull requests yet. The core is still being designed, and outside changes would be hard to review well at this stage, so pull requests are limited to collaborators. You are free to fork the project under the MIT license. We will announce here when this changes, together with how contributions will be signed off.
+We do not accept pull requests yet. The core runs and is checked by `bun run acceptance`, but its interfaces are still changing quickly and outside changes would be hard to review well at this stage, so pull requests are limited to collaborators. You are free to fork the project under the MIT license. We will announce here when this changes, together with how contributions will be signed off.
 
 Please do not paste patches into issues. Describe the problem or the idea instead.
 
@@ -16,7 +16,7 @@ Much of this project is written with AI coding assistants, under review by the p
 
 Issues and [discussions](https://github.com/labs-md/singularity-next-gen/discussions) are welcome:
 
-- **Bug reports**, once there is code to run.
+- **Bug reports**: run `bun install && bun run acceptance` (or the command closest to the problem) and include its output.
 - **Questions** about the design or the roadmap.
 - **Ideas**, especially from people who would run Singularity for a business or for themselves.
 
