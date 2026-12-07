@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { operations, type Caller } from "@singularity/interface";
 import { openKernel } from "@singularity/kernel";
 import { lstatSync, mkdtempSync, rmSync } from "node:fs";
@@ -13,7 +14,7 @@ import { eventIntent, eventsBelongToCommands, logVerifies, type Check } from "./
 import { approvals } from "./approval";
 import { port } from "./port";
 import { isFaultName, validateFaults, type World } from "./world";
-import type { Scenario } from "./scenario";
+import type { Scenario, Step } from "./scenario";
 import type { Report } from "./report";
 import { measure, measurements, validateMeasurements } from "./measure";
 import { coverage } from "./coverage";
@@ -81,6 +82,7 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
       const client = port(api, observer, record);
       let inSetup = false;
       let actorsClosed = false;
+      const work = new AsyncLocalStorage<{ task: string; actor: string; target?: Step["fault"] }>();
       function record(item: Item) {
         if (readingHistory && item.kind === "event") {
           log.record({ ...item, historical: true });
@@ -90,27 +92,38 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
         if (actorsClosed || item.kind !== "event") return;
         for (const a of people) {
           const react = a.on?.[item.event.type];
-          if (react) schedule.after(0, a.name, () => react(contexts.get(a.name)!, structuredClone(item.event)));
+          if (!react) continue;
+          const origin = work.getStore();
+          const forced = origin?.target;
+          const targeted = forced?.reaction?.actor === a.name && forced.reaction.event === item.event.type;
+          const target = targeted ? { name: forced.name } : undefined;
+          const task = (targeted && origin ? origin.task + " / " : "") + item.event.type + " " + item.event.id;
+          schedule.after(0, a.name, () => work.run({ task, target, actor: a.name }, () => react(contexts.get(a.name)!, structuredClone(item.event))));
         }
       }
       for (const a of people) {
         if (contexts.has(a.name)) throw new Error("Duplicate actor " + a.name);
         const caller = { actor: { id: a.name, kind: a.kind ?? "person" }, principal: a.principal ?? null };
-        let serial = 0;
+        let serial = 0, taskNumber = 0;
         const faults = random(seed, "faults", a.name);
         const ctx: Context = {
           populationRun: days !== undefined, forkId: namespace,
           fault: name => {
             // An actor naming an unknown fault would otherwise never see it fire.
             if (!isFaultName(name)) throw new Error("Unknown fault " + name);
-            if (days === undefined) return scenario.faults?.includes(name) ?? false;
-            return faults.draw() < (world.faults?.[name] ?? 0);
+            const current = work.getStore();
+            if (current?.actor !== a.name || actorsClosed) throw new Error("Fault draw outside actor work");
+            const fired = days === undefined ? current.target?.name === name && !current.target.reaction :
+              faults.draw() < (world.faults?.[name] ?? 0);
+            if (fired) log.record({ kind: "fault", name, actor: a.name, task: current.task });
+            return fired;
           },
           caller, now: time.now, random: random(seed, "actor", a.name),
           key: caller.actor.kind === "person" ? personKey(seed, a.name, prefix ? "simulated-" + namespace + seed : undefined) : undefined,
           after: (ms, task) => {
             if (actorsClosed) throw new Error("Run closed");
-            schedule.after(ms, a.name, () => task(ctx));
+            const label = "task " + ++taskNumber;
+            schedule.after(ms, a.name, () => work.run({ task: label, actor: a.name }, () => task(ctx)));
           },
           call: (op, input) => client.call(caller, op, input),
           command(op, input, { id, intent, expects = {}, expiresAt, task } = {}) {
@@ -140,7 +153,7 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
         const ctx = contexts.get(step.actor);
         if (!ctx) throw new Error("Unknown scenario actor " + step.actor);
         ctx.after(step.after ?? 0, async () => {
-          try { await step.run(ctx); }
+          try { await work.run({ task: "step " + (index + 1), target: step.fault, actor: step.actor }, () => step.run(ctx)); }
           catch (error) {
             if (actorsClosed) return;
             // A failing step ends the scenario, but the run still produces its trace and report.

@@ -1,4 +1,4 @@
-import { scenario, type Step } from "@singularity/sim";
+import { inject, scenario, type Step } from "@singularity/sim";
 import { approve, day, payment, send } from "./actors";
 
 const client = "client-1", coach = "coach-dawn";
@@ -47,17 +47,17 @@ export const scenarios = [
       n === 4 ? "refused" : "accepted", { seat: "desk", type: "reminder.draft", caseId: "case-" + n },
       n === 4 ? "The seat has spent its daily budget." : undefined),
   }))]),
-  path("doubleBooking", [...booked, act("owner", "session.book", { ...row, id: "second" }, "Coach slot taken.")]),
-  path("staffDeclines", [...funded, book, act(coach, "session.decline", id),
+  path("doubleBooking", [...booked, inject("doubleBooking", act("owner", "session.book", { ...row, id: "second" }, "Coach slot taken."))]),
+  path("staffDeclines", [...funded, book, inject("staffDeclines", act(coach, "session.decline", id)),
     act("owner", "session.book", { ...row, id: "replacement" })]),
   path("latePayment", [act("owner", "session.book", row, "No available package credit."),
-    { ...receipt, after: day }, match, book]),
-  path("wrongReference", [act("bank", "movement.post", payment("receipt", "client-2")),
+    inject("lateMessage", { ...receipt, after: day }), match, book]),
+  path("wrongReference", [inject("wrongReference", act("bank", "movement.post", payment("receipt", "client-2"))),
     act("books", "package.match", { client, movement: "receipt" }, "No unused receipt for this client and package."),
     act("owner", "session.book", row, "No available package credit.")]),
-  path("factChanges", [...booked, { actor: client, run: ctx => send(ctx, "session.move", {
+  path("factChanges", [...booked, inject("factChanges", { actor: client, run: ctx => send(ctx, "session.move", {
     ...id, slot: new Date(Date.parse(later.slot) + Math.floor(ctx.random.draw() * 7) * day).toISOString(),
-  }) },
+  }) }),
     close("attended", coach, "Only the assigned coach can close a confirmed session."), confirm,
     act(coach, "session.move", { ...later, slot: "2027-01-07T09:00:00.000Z" }), confirm,
     close("absent", coach, undefined, 3 * day + 9 * 3_600_000)]),

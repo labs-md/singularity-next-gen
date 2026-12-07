@@ -12,7 +12,7 @@ for (const name of Object.keys(faultCoverage)) {
     // Keep the same actors and remove background arrivals so only the scripted inquiry contributes.
     const isolated = { ...world, actors: world.actors.flat().map(actor => ({ ...actor, start: undefined })) };
     const on = await run(isolated, scenario);
-    const off = await run(isolated, { ...scenario, faults: [], expect: [] });
+    const off = await run(isolated, { ...scenario, steps: scenario.steps.map(step => ({ ...step, fault: undefined })), expect: [] });
     for (const [result, hit] of [[on, true], [off, false]] as const) {
       expect(result.report.checks.filter(c => c.findings.length)).toEqual([]);
       expect(result.report.coverage.find(p => p.name === name)?.hit).toBe(hit);
@@ -23,6 +23,14 @@ for (const name of Object.keys(faultCoverage)) {
     }
   });
 }
+
+test("only the steward handling the scripted inquiry stays silent", async () => {
+  const scenario = scenarios.find(s => s.name === "workerSilent")!;
+  const result = await run(world, scenario, 7);
+  expect(result.lines.filter(l => l.kind === "fault")).toMatchObject([
+    { name: "workerSilent", actor: "steward", task: expect.stringContaining("step 1 / inquiry.received") },
+  ]);
+});
 
 test("the example covers the happy path and every named fault", () => {
   expect(scenarios.map(s => s.name).sort()).toEqual([

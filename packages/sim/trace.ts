@@ -1,7 +1,9 @@
+import type { FaultName } from "./world";
 import { canonicalJson, type Event } from "@singularity/kernel";
 import type { Caller } from "@singularity/interface";
 
 export type Item =
+  | { kind: "fault"; name: FaultName; actor: string; task: string }
   | ({ kind: "action"; input: unknown; setup?: true } & Interaction)
   | ({ kind: "result"; output: unknown } & Interaction)
   | { kind: "event"; event: Event; historical?: true }

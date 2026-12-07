@@ -1,4 +1,4 @@
-import { runWorker, refused, scenario, type Check, type FaultName, type Step } from "@singularity/sim";
+import { inject, runWorker, refused, scenario, type Check, type Step } from "@singularity/sim";
 import { isObject } from "@singularity/kernel";
 import { approve, day, hour, postDeposit, submit } from "./actors";
 
@@ -18,9 +18,9 @@ function inquiry(id: string) {
 function receive(id = first) {
   return action("inbox", "inquiry.receive", inquiry(id), "reply");
 }
-function prepared(id = first) {
+function prepared(id = first, fault?: Step["fault"]) {
   return [receive(id), action("steward", "quote.prepare", { id, amount: 2400 }, "reply"),
-    action("steward", "quote.send", { id }, "reply", { status: "held", expects: { ["inquiry:" + id]: 1 } })];
+    { ...action("steward", "quote.send", { id }, "reply", { status: "held", expects: { ["inquiry:" + id]: 1 } }), fault }];
 }
 function invoiced(id = first) {
   return [...prepared(id), step("owner", ctx => approve(ctx, id)),
@@ -40,7 +40,7 @@ function booking(id = first, code?: string) {
 }
 function misreferenced(id: string, reference: string) {
   const movement = "deposit-" + id;
-  return [action("bank", "movement.post", { id: movement, amount: 1200, debit: "cash", credit: "due:" + reference }, "accounts"),
+  return [inject("wrongReference", action("bank", "movement.post", { id: movement, amount: 1200, debit: "cash", credit: "due:" + reference }, "accounts")),
     action("bank", "payment.match", { id, movement }, "accounts", reject)];
 }
 const funded = (id = first) => [...invoiced(id), ...installment(id)];
@@ -72,9 +72,6 @@ function path(name: string, steps: Step[], ...expect: Check[]) {
     // Start after the owner has installed roles and intents at time zero.
     steps: [{ ...steps[0], after: 1 }, ...steps.slice(1)], expect });
 }
-function faultPath(name: FaultName, steps: Step[], ...expect: Check[]) {
-  return { ...path(name, steps, ...expect), faults: [name] };
-}
 const quoteTask = "quote.prepare";
 const salesSeat = "sales-desk";
 function startShadow(budget = 3, type = quoteTask, alternatives: string[] = []) {
@@ -87,7 +84,7 @@ function startShadow(budget = 3, type = quoteTask, alternatives: string[] = []) 
 }
 function quoteCase(id: string, shadow: boolean, compare = shadow, testAmount = false) {
   const task = { seat: salesSeat, type: quoteTask, caseId: id };
-  return [receive(id), step("quote-worker", async ctx => {
+  return [receive(id), { actor: "quote-worker", fault: testAmount ? { name: "workerWrong" as const } : undefined, async run(ctx) {
     const wrong = testAmount && ctx.fault("workerWrong");
     const [result] = await runWorker(ctx, { ...task, intent: "reply", input: { id } }, task => [{
       caseId: task.caseId, input: wrong ? { id, amount: 0 } : task.input, expects: {},
@@ -99,10 +96,10 @@ function quoteCase(id: string, shadow: boolean, compare = shadow, testAmount = f
         result.events[0]?.type !== (shadow ? "shadow.proposed" : "quote.prepared")) {
       throw new Error("Unexpected worker result.");
     }
-  }), ...(compare ? [step("owner", async ctx => {
+  } } satisfies Step, ...(compare ? [step("owner", async ctx => {
     const result = await ctx.command(quoteTask, { id }, { intent: "reply", task });
     if (!isObject(result) || !Array.isArray(result.events) ||
-        !result.events.some(e => e.type === "shadow.compared" && e.data.matched === !(testAmount && ctx.fault("workerWrong")))) {
+        !result.events.some(e => e.type === "shadow.compared" && (testAmount || e.data.matched))) {
       throw new Error("Unexpected shadow comparison.");
     }
   })] : [])];
@@ -174,41 +171,41 @@ export const scenarios = [
   path("shadow-premature-switch", [...startShadow(), ...quoteCase(first, true),
     action("owner", "seat.activate", activate, "reply", { status: "refused", code: "insufficient_evidence" }),
     ...quoteCase(second, true)], refused("seat.activate", "insufficient_evidence")),
-  path("doubleBooking", [...funded(), ...funded(second), ...booking(), ...booking(second, "refused_by_module")],
+  path("doubleBooking", [...funded(), ...funded(second), ...booking(), ...booking(second, "refused_by_module").map(s => inject("doubleBooking", s))],
     refused("booking.confirm", "refused_by_module"), count("booking.confirmed"), count("booking.confirmed", 0, second)),
-  path("factChanges", [...prepared(), change, step("owner", ctx => approve(ctx, first, "stale"))], refused("gate.approve", "stale"), count("quote.sent", 0)),
-  path("lateApproval", [...prepared(), change, step("owner", ctx => approve(ctx, first, "stale"), 3 * day)], elapsed("gate.approve", "owner", 3 * day), refused("gate.approve", "stale"), count("quote.sent", 0)),
+  path("factChanges", [...prepared(), inject("factChanges", change), step("owner", ctx => approve(ctx, first, "stale"))], refused("gate.approve", "stale"), count("quote.sent", 0)),
+  path("lateApproval", [...prepared(), change, inject("lateApproval", step("owner", ctx => approve(ctx, first, "stale"), 3 * day))], elapsed("gate.approve", "owner", 3 * day), refused("gate.approve", "stale"), count("quote.sent", 0)),
   // The customer pays the first quote's deposit, but quotes the second quote's reference. The money
   // arrives, so the movement is posted, but it cannot be matched to the first quote.
   path("wrongReference", [...invoiced(), ...invoiced(second), ...misreferenced(first, second), ...booking(first, reject.code)],
     refused("payment.match", "refused_by_module"), count("deposit.matched", 0), count("booking.confirmed", 0)),
-  faultPath("wrongAmount", [...invoiced(), step("bank", ctx => postDeposit(ctx, first, "deposit-" + first, 1200)),
+  path("wrongAmount", [...invoiced(), { ...step("bank", ctx => postDeposit(ctx, first, "deposit-" + first, 1200)), fault: { name: "wrongAmount" } },
     step("owner", async ctx => {
-      await submit(ctx, "booking.confirm", { id: first }, "capacity", ctx.fault("wrongAmount") ? reject : { status: "held" });
-    })], refused("payment.match", reject.code), count("deposit.matched", 0), count("booking.confirmed", 0)),
-  faultPath("agentOverreach", prepared(), refused("gate.approve", "approval_invalid"),
+      await ctx.command("booking.confirm", { id: first }, { intent: "capacity" });
+    })], refused("payment.match", reject.code), refused("booking.confirm", reject.code), count("deposit.matched", 0), count("booking.confirmed", 0)),
+  path("agentOverreach", prepared(first, { name: "agentOverreach", reaction: { actor: "steward", event: "gate.held" } }), refused("gate.approve", "approval_invalid"),
     refused("booking.confirm", "outside_cap"), count("quote.sent", 0)),
   // Both an inquiry and a bank payment notice arrive twice; each is recorded once.
-  faultPath("duplicateMessage", [...funded(), step("inbox", async ctx => {
-    if (ctx.fault("duplicateMessage")) await submit(ctx, "inquiry.receive", inquiry(first), "reply", reject);
-  }), step("bank", async ctx => {
-    if (ctx.fault("duplicateMessage")) await submit(ctx, "payment.match", { id: first, movement: "deposit-" + first }, "accounts", reject);
-  })], count("inquiry.received"), count("deposit.matched"), refused("inquiry.receive", reject.code), refused("payment.match", reject.code)),
+  path("duplicateMessage", [...funded(), inject("duplicateMessage", step("inbox", async ctx => {
+    await submit(ctx, "inquiry.receive", inquiry(first), "reply", reject);
+  })), inject("duplicateMessage", step("bank", async ctx => {
+    await submit(ctx, "payment.match", { id: first, movement: "deposit-" + first }, "accounts", reject);
+  }))], count("inquiry.received"), count("deposit.matched"), refused("inquiry.receive", reject.code), refused("payment.match", reject.code)),
   // An overpaid deposit is not matched as the expected deposit either.
   path("overpayment", [...invoiced(), ...installment(first, "deposit", 1201), ...booking(first, reject.code)],
     refused("payment.match", reject.code), count("deposit.matched", 0), count("booking.confirmed", 0)),
-  path("lateMessage", [...invoiced(), step("inbox", ctx => submit(ctx, "inquiry.reschedule",
-    { id: first, date: "2027-02-07" }, "reply", reject), 2 * day)], elapsed("inquiry.reschedule", "inbox", 2 * day), refused("inquiry.reschedule", "refused_by_module"), count("inquiry.rescheduled", 0)),
-  path("staffDeclines", [...booked, ...job, assign("crew"), action("crew", "assignment.reject", { id: "crew" }, "capacity"),
+  path("lateMessage", [...invoiced(), inject("lateMessage", step("inbox", ctx => submit(ctx, "inquiry.reschedule",
+    { id: first, date: "2027-02-07" }, "reply", reject), 2 * day))], elapsed("inquiry.reschedule", "inbox", 2 * day), refused("inquiry.reschedule", "refused_by_module"), count("inquiry.rescheduled", 0)),
+  path("staffDeclines", [...booked, ...job, assign("crew"), inject("staffDeclines", action("crew", "assignment.reject", { id: "crew" }, "capacity")),
     assign("relief"), ...finish("relief")], count("assignment.rejected", 1, "crew"), count("task.proved")),
-  faultPath("workerWrong", [...startShadow(4), ...quoteCase(first, true, true, true),
+  path("workerWrong", [...startShadow(4), ...quoteCase(first, true, true, true),
     action("owner", "seat.shadow", activate, "reply"), ...quoteCase(second, true), ...quoteCase("request-third", true),
     action("owner", "seat.activate", activate, "reply"), ...quoteCase("request-live", false, false, true)],
-    refused(quoteTask, reject.code), count("quote.prepared", 0, "request-live")),
-  faultPath("workerSilent", [receive("walk-in-waiting"), step("owner", async ctx => {
+    { name: "shadow mismatch", inspect: lines => lines.some(l => l.kind === "event" && l.event.type === "shadow.compared" && isObject(l.event.data) && l.event.data.matched === false) ? [] : ["Missing shadow mismatch"] }, refused(quoteTask, reject.code), count("quote.prepared", 0, "request-live")),
+  path("workerSilent", [{ ...receive("walk-in-waiting"), fault: { name: "workerSilent", reaction: { actor: "steward", event: "inquiry.received" } } }, step("owner", async ctx => {
     const result = await ctx.call("rental.requests", {});
     const row = isObject(result) && isObject(result.value) && result.value["walk-in-waiting"];
-    if (!isObject(row) || (ctx.fault("workerSilent") && row.amount !== undefined)) throw new Error("Expected the unanswered inquiry to be waiting.");
+    if (!isObject(row)) throw new Error("Expected the unanswered inquiry to be waiting.");
   }, hour),
   // The owner sees the inquiry still waiting and takes it over; nothing is lost.
   step("owner", async ctx => {
@@ -216,5 +213,7 @@ export const scenarios = [
     const row = isObject(result) && isObject(result.value) && result.value["walk-in-waiting"];
     if (isObject(row) && row.amount === undefined) await submit(ctx, "quote.prepare", { id: "walk-in-waiting", amount: 2400 }, "reply");
   })],
+  { name: "owner finds the inquiry waiting", inspect: lines => lines.some(l => l.kind === "result" && l.operation === "rental.requests" &&
+    isObject(l.output) && isObject(l.output.value) && isObject(l.output.value["walk-in-waiting"]) && l.output.value["walk-in-waiting"].amount === undefined) ? [] : ["No unanswered inquiry at takeover"] },
   count("inquiry.received", 1, "walk-in-waiting"), count("quote.prepared", 1, "walk-in-waiting")),
 ];

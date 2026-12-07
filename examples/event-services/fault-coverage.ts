@@ -34,9 +34,19 @@ export const faultCoverage = {
       l.output.status === "refused" && l.output.code === code);
     return refused("booking.confirm", "outside_cap") && refused("gate.approve", "approval_invalid");
   } },
-  workerWrong: line => line.kind === "result" && line.operation === "quote.prepare" &&
-    line.caller.actor.kind === "agent" && isObject(line.output) && line.output.status === "refused" &&
-    line.output.message === "Proposed amount differs from the price list.",
+  workerWrong: { inspect(lines) {
+    let wrongQuote = false;
+    for (const line of lines) {
+      if (line.kind === "event" && line.event.type === "shadow.compared" &&
+          isObject(line.event.data) && line.event.data.matched === false) return true;
+      if (line.kind === "action") {
+        wrongQuote = line.operation === "quote.prepare" && line.caller.actor.kind === "agent" && inputOf(line)?.amount === 0;
+      }
+      if (wrongQuote && line.kind === "result" && line.operation === "quote.prepare" &&
+          isObject(line.output) && line.output.code === "refused_by_module") return true;
+    }
+    return false;
+  } },
   workerSilent: { inspect(lines) {
     const waiting = new Map<string, number>();
     for (const line of lines) {
