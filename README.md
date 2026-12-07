@@ -85,7 +85,7 @@ bun run verify
 
 Verification type-checks the workspaces, runs their tests and checks tracked files for private content. Run `bun run typecheck` or `bun run test` to run either check on its own.
 
-The fast regression in verification runs every event-services scenario with seeds 1 through 10.
+The fast regression in verification runs every event-services and personal-training scenario with seeds 1 through 10.
 Run the full regression and a month of population activity with:
 
 ```sh
@@ -118,6 +118,21 @@ command. Commands in an actor's one-time `setup` count toward setup minutes. Wee
 divides operating minutes by elapsed simulated weeks, using only runs of at least seven simulated days; a shorter
 run reports no weekly figure, and pooled reports leave short runs out of it while their raw totals still count. Waiting holds count unresolved requests
 whose approval deadlines have yet to pass.
+
+### Personal training studio
+
+Run a quarter of studio activity with `bun run sim population --world personal-training --days 90 --seed 1`.
+Two coaches each offer one hour daily, at 09:00 and 17:00 UTC respectively. Each matched advance buys two
+sessions. A booking reserves one credit. A coach declining releases the reservation. A change of time
+requires fresh confirmation. Attendance, a no-show or a client reporting a late cancellation consumes
+one credit. Returning unused credits earns a cash refund. An attended session earns a coach fee.
+The owner signs outgoing cash movements. The scheduling steward drafts internal reminders and proposes
+bookings in shadow mode. The bookkeeper matches each bank receipt once.
+
+Utilisation divides attended hours by available hours. The no-show rate divides absences by attended
+sessions plus absences. Recognised revenue includes forfeited credits. Collections are gross cash receipts,
+and refunds are reported separately. Unused sessions measure the service still owed. All amounts are
+invented integer minor units.
 
 ### Replay and compare changes
 

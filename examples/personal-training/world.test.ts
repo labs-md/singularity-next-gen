@@ -1,0 +1,64 @@
+import { expect, test } from "bun:test";
+import { measure, measurements, run, runPopulation, type Line } from "@singularity/sim";
+import { cash, promises, scoreboard } from "./reference";
+import { studioMeasurements } from "./measurements";
+import world, { scenarios } from "./world";
+
+const at = "2027-01-04T00:00:00.000Z";
+function event(type: string, data: Record<string, unknown>, actor = "owner"): Line {
+  return { kind: "event", at, event: { type, data, seq: 1, stream: "test", v: 1, streamVersion: 1,
+    command: "example", id: "event", space: "studio", actor: { id: actor, kind: "person" },
+    principal: null, intent: { id: "training", v: 1 }, at, prev: "", hash: "" } };
+}
+const caller = { actor: { id: "owner", kind: "person" as const }, principal: null };
+test("independent checks detect broken traces", () => {
+  const slot = { coach: "coach-dawn", slot: "2027-01-05T09:00:00.000Z" };
+  expect(promises.inspect([event("session.booked", { id: "a", ...slot }), event("session.booked", { id: "b", ...slot })]))
+    .toEqual(["Two promises for coach-dawn at " + slot.slot]);
+  const withdrawal = event("movement.posted", { debit: "fee-coach-dawn", credit: "cash", amount: 53 });
+  expect(cash.inspect([withdrawal])).toEqual(["Cash left without a matching hold", "Payment exceeds earned amount",
+    "Missing owner approval for gate:example"]);
+  const observations: Line[] = ["studio.sessions", "studio.credits"].map(operation => ({
+    kind: "result", at, caller, operation, output: { value: operation.endsWith("credits") ? { invented: 2 } : {} },
+  }));
+  observations.push({ kind: "result", at, caller, operation: "erp.ledger", output: { value: { accounts: { earned: { balance: 0 } } } } });
+  expect(scoreboard.inspect(observations)).toEqual(["credits differ from the studio register"]);
+});
+test("measure attendance, forfeits, cash, shadow agreement and attention over one week", () => {
+  const input = { expects: {}, intent: { id: "training" } };
+  const lines: Line[] = [
+    event("package.matched", {}), event("package.matched", {}), event("package.matched", {}),
+    event("movement.posted", { debit: "cash", amount: 822 }),
+    event("session.closed", { outcome: "attended" }, "coach-dusk"), event("session.closed", { outcome: "absent" }),
+    event("session.cancelled", {}), event("package.returned", { count: 1 }),
+    event("movement.posted", { debit: "advance-client-1", credit: "cash", amount: 137 }),
+    event("movement.posted", { debit: "fee-coach-dusk", credit: "cash", amount: 53 }),
+    event("shadow.proposed", {}), event("shadow.proposed", {}), event("shadow.compared", { matched: true }),
+    { kind: "action", at, caller, input, operation: "identity.register", setup: true },
+    { kind: "action", at, caller, input, operation: "session.book" },
+    { kind: "action", at, caller, input, operation: "gate.approve" },
+    { kind: "check", at: "2027-01-11T00:00:00.000Z", name: "end", findings: [] },
+  ];
+  const totals = measure(lines, "owner", Date.parse(at), studioMeasurements);
+  expect(measurements([totals], studioMeasurements)).toMatchObject({
+    dawnUtilisation: 0, duskUtilisation: 1 / 7, coachUtilisation: 1 / 14, noShowRate: 0.5,
+    packageSessionsOutstanding: 2, revenueRecognisedMinorUnits: 411, collectedMinorUnits: 822, refundedMinorUnits: 137,
+    ownerMinutesPerWeek: 3, workerAgreement: 0.5,
+  });
+});
+test("the directed scenarios exercise every studio fault", async () => {
+  const hits = new Set<string>();
+  for (const scenario of scenarios) {
+    const { report } = await run(world, scenario);
+    expect(report.checks.filter(c => c.findings.length)).toEqual([]);
+    for (const point of report.coverage) if (point.hit) hits.add(point.name);
+  }
+  expect([...hits].sort()).toEqual(Object.keys(world.coverage!).sort());
+});
+test("the same population repeats its shadow cases and trace", async () => {
+  const first = await runPopulation(world, 14, 1), second = await runPopulation(world, 14, 1);
+  expect(first.report.checks.filter(c => c.findings.length)).toEqual([]);
+  expect(first.counts.shadowMatches).toBeGreaterThan(0);
+  expect(first.report.traceHash).toBe(second.report.traceHash);
+});
+
