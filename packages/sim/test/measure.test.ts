@@ -21,11 +21,11 @@ test("only the first sent quote sets response time and only received inquiries c
   expect(measure([], "owner")).toMatchObject({ meanFirstResponseMinutes: null, conversion: null });
 });
 test("worker agreement counts outstanding proposals across runs", () => {
-  const empty = measure([event("shadow.proposed", {})], "owner");
-  expect(empty.workerAgreement).toBe(0);
+  expect(measure([event("shadow.proposed", {})], "owner").workerAgreement).toBe(0);
   const row = (matched: boolean) => event("shadow.compared", { matched });
-  expect(measurements([empty, measure([event("shadow.proposed", {}), row(true), event("shadow.proposed", {}), row(true)], "owner"), measure([event("shadow.proposed", {}), row(false)], "owner")]))
-    .toMatchObject({ shadowCases: 4, shadowMatches: 2, workerAgreement: 0.5 });
+  const runs = [[event("shadow.proposed", {})], [event("shadow.proposed", {}), row(true), event("shadow.proposed", {}), row(true)],
+    [event("shadow.proposed", {}), row(false)]].map(lines => count(lines, "owner", Date.UTC(2027, 0, 1)));
+  expect(measurements(runs)).toMatchObject({ shadowCases: 4, shadowMatches: 2, workerAgreement: 0.5 });
 });
 test("personal command attempts consume owner attention", () => {
   const action = { kind: "action" as const, caller: { actor, principal: null }, input: { expects: {}, intent: null },
