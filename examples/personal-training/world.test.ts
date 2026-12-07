@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { measure, measurements, run, runPopulation, type Line } from "@singularity/sim";
 import { cash, promises, scoreboard } from "./reference";
 import { studioMeasurements } from "./measurements";
+import space from "./space";
 import world, { scenarios } from "./world";
 
 const at = "2027-01-04T00:00:00.000Z";
@@ -80,5 +81,24 @@ test("seeds change the requested appointment time", async () => {
     if (moved?.kind === "event") slots.add((moved.event.data as { slot: string }).slot);
   }
   expect(slots.size).toBeGreaterThan(1);
+});
+
+
+test("measurements follow the configured package, duration and coach hours", () => {
+  const { terms, hours } = space.settings;
+  const originalTerms = { ...terms }, originalHours = { ...hours };
+  try {
+    Object.assign(terms, { sessions: 5, unit: 42, sessionMinutes: 30 });
+    Object.assign(hours, { "coach-dawn": 10, "coach-dusk": 8 });
+    const totals = studioMeasurements.count([
+      event("package.matched", {}), event("session.closed", { outcome: "attended" }, "coach-dusk"),
+      { kind: "check", at: "2027-01-04T09:00:00.000Z", name: "end", findings: [] },
+    ]);
+    expect(totals).toMatchObject({ packageSessionsOutstanding: 4, revenueRecognisedMinorUnits: 42,
+      dawnHours: 0, duskHours: 0.5, offeredDawn: 0, offeredDusk: 0.5, availableCoachHours: 0.5 });
+  } finally {
+    Object.assign(terms, originalTerms);
+    Object.assign(hours, originalHours);
+  }
 });
 
