@@ -105,7 +105,7 @@ async function session(transport: "cli" | "http" | "mcp") {
   const command = (name: string, input: unknown) => call(name, envelope(input));
   try {
     const ops = api.list();
-    expect(ops.length).toBe(kernel.commands.size + kernel.modules.reduce((sum, mod) => sum + (mod.queries?.size ?? 0), 0) + 6);
+    expect(ops.length).toBe(kernel.commands.size + kernel.modules.reduce((sum, mod) => sum + (mod.queries?.size ?? 0), 0) + 7);
     for (const op of ops) {
       expect(op.permission).toBeTruthy();
       expect(op.description).toBeTruthy();
@@ -120,6 +120,7 @@ async function session(transport: "cli" | "http" | "mcp") {
     expect((await call("context.recall", { query: "records" })).value).toMatchObject([{ id: "intent:goal" }]);
     expect((await call("kernel.events", { afterSeq: -1 })).code).toBe("invalid_input");
     expect((await call("kernel.events", { afterSeq: 3 })).value.map((event: { seq: number }) => event.seq)).toEqual([4]);
+    expect((await call("seat.usage", {})).value).toEqual([]);
     await command("identity.register", { id: "helper", kind: "agent" });
     expect((await call("erp.ledger", {}, agent)).code).toBe("not_delegated");
     await command("delegation.grant", { agent: "helper", principal: "owner", cap: ["movement.post"] });

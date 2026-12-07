@@ -71,18 +71,18 @@ function path(name: string, steps: Step[], ...expect: Check[]) {
 }
 const quoteTask = "quote.prepare";
 const salesSeat = "sales-desk";
-const startShadow = [
+function startShadow(budget = 3) { return [
   action("owner", "identity.register", { id: "quote-worker", kind: "agent" }, "reply"),
   action("owner", "delegation.grant", { agent: "quote-worker", principal: "owner", cap: [quoteTask, "context.boot"] }, "reply"),
-  action("owner", "seat.create", { id: salesSeat, holder: "quote-worker", area: "sales", budget: 0, intents: ["reply"],
+  action("owner", "seat.create", { id: salesSeat, holder: "quote-worker", area: "sales", budget, intents: ["reply"],
     tasks: [{ type: quoteTask, mode: "shadow" }], minCases: 2 }, "reply"),
-];
+]; }
 function quoteCase(id: string, shadow: boolean, compare = shadow) {
   const task = { seat: salesSeat, type: quoteTask, caseId: id };
   return [receive(id), step("quote-worker", async ctx => {
     const [result] = await runWorker(ctx, { ...task, intent: "reply", input: { id } }, task => [{ caseId: task.caseId, input: task.input, expects: {} }]);
     if (!isObject(result) || result.status !== "accepted" || !Array.isArray(result.events) ||
-        result.events.length !== 1 || result.events[0].type !== (shadow ? "shadow.proposed" : "quote.prepared")) {
+        result.events[0].type !== (shadow ? "shadow.proposed" : "quote.prepared")) {
       throw new Error("Unexpected worker result.");
     }
   }), ...(compare ? [step("owner", async ctx => {
@@ -108,13 +108,23 @@ export const scenarios = [
     return isObject(books) && isObject(books.accounts) && isObject(invoice) && invoice.balance === 0 && isObject(books.accounts.supplies) && books.accounts.supplies.balance === 200
       ? [] : ["Expected a settled invoice and a recorded supply expense"];
   } }),
-  path("shadow-to-live", [...startShadow, ...quoteCase(first, true), ...quoteCase(second, true),
+  path("shadow-to-live", [...startShadow(), ...quoteCase(first, true), ...quoteCase(second, true),
     action("owner", "seat.activate", activate, "reply"), ...quoteCase("request-live", false)], count("quote.prepared", 1, "request-live")),
-  path("shadow-ignored", [...startShadow, ...quoteCase(first, true), ...quoteCase(second, true),
+  path("seat-budget", [...startShadow(1), ...quoteCase(first, true), receive(second),
+    step("quote-worker", async ctx => {
+      const task = { seat: salesSeat, type: quoteTask, caseId: second };
+      const result = await ctx.command(quoteTask, { id: second }, { intent: "reply", task });
+      if (!isObject(result) || result.code !== "budget_exhausted") throw new Error("Expected a spent seat budget.");
+    }), step("quote-worker", async ctx => {
+      const task = { seat: salesSeat, type: quoteTask, caseId: second };
+      const result = await ctx.command(quoteTask, { id: second }, { intent: "reply", task });
+      if (!isObject(result) || result.status !== "accepted") throw new Error("Expected a fresh daily budget.");
+    }, day)], refused(quoteTask, "budget_exhausted"), count("quote.prepared", 0, second)),
+  path("shadow-ignored", [...startShadow(), ...quoteCase(first, true), ...quoteCase(second, true),
     ...quoteCase("request-ignored", true, false),
     action("owner", "seat.activate", activate, "reply", { status: "refused", code: "insufficient_evidence" })],
     refused("seat.activate", "insufficient_evidence")),
-  path("shadow-premature-switch", [...startShadow, ...quoteCase(first, true),
+  path("shadow-premature-switch", [...startShadow(), ...quoteCase(first, true),
     action("owner", "seat.activate", activate, "reply", { status: "refused", code: "insufficient_evidence" }),
     ...quoteCase(second, true)], refused("seat.activate", "insufficient_evidence")),
   path("doubleBooking", [...funded(), ...funded(second), ...booking(), ...booking(second, "refused_by_module")],

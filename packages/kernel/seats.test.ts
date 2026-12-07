@@ -14,10 +14,11 @@ const facts = defineModule({ name: "facts", projections: {},
 const person = { id: "owner", kind: "person" } as const;
 const worker = { id: "worker", kind: "agent" } as const;
 const selection = { id: "desk", task: "fact.change" };
-const definition = { id: "desk", area: "facts", holder: "worker", intents: ["i"], budget: 5,
+const definition = { id: "desk", area: "facts", holder: "worker", intents: ["i"], budget: 30,
   tasks: [{ type: "fact.change", mode: "manual" }] };
 let kernel: ReturnType<typeof openKernel>;
 let serial: number;
+let day: number;
 let dir: string;
 function send(type: string, input: unknown, actor: Command["actor"] = person, caseId?: string) {
   return kernel.intake({ id: String(++serial), type, input, actor, principal: actor.kind === "person" ? null : person.id,
@@ -31,8 +32,9 @@ async function shadow(options = {}) {
 }
 beforeEach(async () => {
   serial = 0;
+  day = 0;
   dir = mkdtempSync(join(tmpdir(), "seat-"));
-  kernel = openKernel(join(dir, "space.db"), [facts], { clock: () => new Date(0), spaceIdGenerator: () => "space", idGenerator: () => String(++serial) });
+  kernel = openKernel(join(dir, "space.db"), [facts], { clock: () => new Date(day * 86_400_000), spaceIdGenerator: () => "space", idGenerator: () => String(++serial) });
   kernel.bootstrap("owner");
   await send("intent.set", { id: "i", goal: "Measure", why: "Check", check: "Count", owner: "owner", whatWouldChange: "Evidence" });
   await send("identity.register", { id: "worker", kind: "agent" });
@@ -209,6 +211,21 @@ test("only the live holder can act directly, and shadow case ids cannot run live
   await activate();
   expect(await change(1, other)).toHaveProperty("code", "task_restricted");
   expect(await change(1, worker, "a")).toHaveProperty("message", "This case already has a proposal.");
+});
+
+test("daily usage survives mode changes and retries and resets at midnight UTC", async () => {
+  await shadow({ budget: 1, minCases: 1 });
+  await change(1, worker, "one");
+  expect(await change(1, worker, "two")).toHaveProperty("code", "budget_exhausted");
+  await change(1, person, "one");
+  await activate();
+  expect(await change(1, worker)).toHaveProperty("code", "budget_exhausted");
+  day++;
+  const live = { id: "live", type: selection.task, input: 1, actor: worker, principal: person.id, expects: {}, intent: { id: "i" } };
+  expect(await kernel.intake(live)).toHaveProperty("status", "accepted");
+  expect(await kernel.intake(live)).toHaveProperty("status", "accepted");
+  expect(await change(1, worker)).toHaveProperty("code", "budget_exhausted");
+  expect(kernel.space.eventsOfType("seat.used")).toHaveLength(1);
 });
 
 test("modules cannot append to seat or binding streams", () => {

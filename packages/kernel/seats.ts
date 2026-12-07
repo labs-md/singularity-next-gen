@@ -19,7 +19,7 @@ export const seatCommands = new Map<string, Schema>([
   ...["seat.shadow", "seat.activate"].map((type): [string, Schema] => [type, { type: "object", properties: selection }]),
 ]);
 export const seatFields = {
-  "seat.created": definition, "seat.bound": selection, "seat.shadowed": selection, "seat.activated": selection,
+  "seat.used": { task: string }, "seat.created": definition, "seat.bound": selection, "seat.shadowed": selection, "seat.activated": selection,
   "shadow.proposed": { task: string, caseId: string, proposal: json, border: flag },
   "shadow.closed": { ...selection, caseId: string, reason: string },
   "shadow.compared": { task: string, caseId: string, matched: flag, differences: json, wrongBorder: flag },
@@ -30,6 +30,16 @@ type SeatInput = Omit<Definition, "minCases" | "minAgreement"> & { minCases?: nu
 type Case = { caseId: string };
 const binding = (holder: string, task: string) => "seat-binding:" + JSON.stringify([holder, task]);
 function invalid(message: string): CommandResult { return { status: "refused", code: "invalid_input", message }; }
+function usage(events: Event[], period: string) {
+  return events.filter(e => (e.type === "shadow.proposed" || e.type === "seat.used") && e.at.slice(0, 10) === period).length;
+}
+export function seatUsage(space: Space) {
+  const period = space.clock().toISOString().slice(0, 10);
+  return space.eventsOfType("seat.created").map(event => {
+    const { id, budget } = event.data as Definition;
+    return { id, budget, period, used: usage(space.read({ stream: event.stream }), period) };
+  });
+}
 export function seatControl(space: Space, records: ReturnType<typeof kernelRecords>, command: Command, version: number) {
   const { actor, principal } = command;
   function record(stream: string, type: string, data: unknown) {
@@ -43,7 +53,7 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     if (command.type === "seat.create") {
       const seat = { minCases: 20, minAgreement: 0.95, ...command.input as SeatInput };
       const holder = records.identity(seat.holder);
-      if (!id.trim() || !seat.area.trim() || space.streamVersion(stream) || seat.budget < 0) return invalid("Invalid or existing seat.");
+      if (!id.trim() || !seat.area.trim() || space.streamVersion(stream) || !Number.isSafeInteger(seat.budget) || seat.budget < 0) return invalid("Invalid or existing seat.");
       if (!holder?.active || !["person", "agent"].includes(holder.kind)) return invalid("Expected an active person or agent.");
       if (!seat.intents.includes(command.intent!.id) || !seat.intents.every(i => records.intent(i)?.active)) return invalid("Expected active seat intents.");
       if (!Number.isSafeInteger(seat.minCases) || seat.minCases < 1 || seat.minAgreement < 0 || seat.minAgreement > 1) return invalid("Invalid evidence thresholds.");
@@ -94,7 +104,7 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     const shadowed = history.findLast(e => e.type === "seat.shadowed")?.seq ?? events[0].seq;
     const start = definition.intents.reduce((seq, intent) =>
       Math.max(seq, space.read({ stream: intentStream(intent) }).findLast(e => e.actor.kind === "person")?.seq ?? 0), shadowed);
-    return { definition, mode, history, window: history.filter(e => e.seq > start), evidence: history.filter(e => e.seq > shadowed) };
+    return { definition, mode, events, history, window: history.filter(e => e.seq > start), evidence: history.filter(e => e.seq > shadowed) };
   }
   function openForPerson(events: Event[]) {
     const [prior] = events;
@@ -126,7 +136,13 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     }
     const events = ref ? state.history.filter(e => (e.data as Case).caseId === ref.caseId) : [];
     const prior = events.find(e => e.type === "shadow.proposed");
-    if (state.mode !== "shadow" && !prior) return;
+    if (actor.kind !== "person" && usage(state.events, space.clock().toISOString().slice(0, 10)) >= Math.floor(state.definition.budget)) {
+      return { status: "refused", code: "budget_exhausted", message: "The seat has spent its daily budget." };
+    }
+    if (state.mode !== "shadow" && !prior) {
+      if (actor.kind !== "person") return () => record("seat:" + id, "seat.used", { task: type });
+      return;
+    }
     if (state.mode === "live" && prior && actor.kind !== "person") return invalid("This case already has a proposal.");
     if (!ref?.caseId.trim()) return invalid("A shadow task needs a case id.");
     const fields = { task: type, caseId: ref.caseId };

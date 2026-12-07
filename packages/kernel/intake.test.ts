@@ -265,7 +265,7 @@ test("a matching border proposal counts only after signed execution and activate
   const key = await registerDevice();
   const task = { seat: "desk", type: "fact.add", caseId: "first" };
   const create = { ...command, actor: person, type: "seat.create", input: { id: "desk", holder: "a", area: "facts",
-    budget: 0, intents: ["i"], minCases: 1, tasks: ["fact.add", "fact.send"].map(type => ({ type, mode: "shadow" })) } };
+    budget: 2, intents: ["i"], minCases: 1, tasks: ["fact.add", "fact.send"].map(type => ({ type, mode: "shadow" })) } };
   expect(await kernel.intake(create)).toHaveProperty("status", "accepted");
   expect(await kernel.intake({ ...held, task })).toMatchObject({ events: [{ type: "shadow.proposed", data: { border: true } }] });
   const actual = { ...held, actor: person, id: "actual", task };
