@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { administer, defineModule, openKernel, rebuild, type AdministrationCommand, type Command, type Projection } from "./index";
+import { approvalDigest, administer, defineModule, openKernel, rebuild, type AdministrationCommand, type Command, type Projection } from "./index";
 
 const total: Projection<number> = {
   init: () => 0,
@@ -233,4 +233,100 @@ test("ownership can only be changed by an owner in person, and a space always ke
     no(run("m", "identity.deactivate", { id: "m" }), "refused_by_module");
     expect(fresh.space.verifyLog()).toEqual({ ok: true });
   } finally { fresh.space.close(); }
+});
+
+const held: Command = { ...command, id: "pending", input: 11, expects: { "fact:a": 0 } };
+
+// Public Ed25519 test vectors from RFC 8032, section 7.1.
+async function registerDevice(id = "p", second = false) {
+  const seed = second ? "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb"
+    : "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60";
+  const raw = second ? "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c"
+    : "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+  setup({ type: "identity.registerkey", input: { id, device: "device", publicKey: Buffer.from(raw, "hex").toString("base64") } });
+  return crypto.subtle.importKey("pkcs8", Buffer.from("302e020100300506032b657004220420" + seed, "hex"), "Ed25519", false, ["sign"]);
+}
+
+async function approval(key: CryptoKey, target = held, space = kernel.space.name) {
+  const bytes = await crypto.subtle.sign("Ed25519", key, approvalDigest(space, target));
+  return { ...command, id: "approve", type: "gate.approve", actor: person,
+    input: { held: target.id, device: "device", signature: Buffer.from(bytes).toString("base64") } };
+}
+
+test("approval survives reopening and executes the held command once under concurrent requests", async () => {
+  const key = await registerDevice();
+  expect(kernel.intake(held)).toEqual({ status: "held" });
+  expect(kernel.intake(held)).toEqual({ status: "held" });
+  expect(kernel.space.read({ stream: "gate:pending" })).toMatchObject([{ data: { command: held } }]);
+  const request = await approval(key);
+  kernel.space.close();
+  kernel = open();
+  const other = open();
+  try {
+    const results = await Promise.all([kernel.intake(request), other.intake(request)]);
+    expect(results.map(r => r.status).sort()).toEqual(["accepted", "refused"]);
+    expect(kernel.space.read({ stream: "fact:a" })).toMatchObject([{ actor, principal: "p", command: held.id, data: 11 }]);
+    expect(kernel.space.read({ stream: "gate:pending" }).at(-1)).toMatchObject({
+      type: "gate.approved", actor: person, command: request.id, data: { signature: request.input.signature },
+    });
+    expect(await kernel.intake(request)).toMatchObject({ status: "refused", code: "gate_closed" });
+  } finally { other.space.close(); }
+});
+
+test("only the principal's own device can approve the exact command in this space", async () => {
+  const key = await registerDevice();
+  setup({ type: "identity.register", input: { id: "other", kind: "person" } });
+  setup({ type: "identity.assign", input: { id: "other", roles: ["writer"] } });
+  const otherKey = await registerDevice("other", true);
+  setup({ type: "identity.register", input: { id: "worker", kind: "code" } });
+  kernel.intake(held);
+  const proof = await approval(key);
+  const wrongKey = await approval(otherKey);
+  const before = kernel.space.read();
+  for (const request of [
+    { ...proof, actor }, { ...proof, actor: { id: "worker", kind: "code" as const } },
+    wrongKey, { ...wrongKey, actor: { ...person, id: "other" }, principal: "other" },
+    await approval(key, held, "other-space"), await approval(key, { ...held, input: 12 }),
+    { ...proof, input: { ...proof.input, signature: "invalid" } },
+    { ...proof, input: { ...proof.input, device: "unknown" } },
+  ]) expect(await kernel.intake(request)).toMatchObject({ status: "refused", code: "approval_invalid" });
+  expect(kernel.space.read()).toEqual(before);
+});
+
+test("a moved fact refuses the held command permanently", async () => {
+  const key = await registerDevice();
+  kernel.intake(held);
+  const proof = await approval(key);
+  kernel.intake(command);
+  expect(await kernel.intake(proof)).toMatchObject({ status: "refused", code: "stale" });
+  expect(kernel.space.read({ stream: "gate:pending" }).at(-1)).toMatchObject({ type: "gate.refused", data: { code: "stale" } });
+  expect(await kernel.intake(proof)).toMatchObject({ status: "refused", code: "gate_closed" });
+  expect(kernel.space.streamVersion("fact:a")).toBe(1);
+});
+
+test("approval checks the original delegation again", async () => {
+  const key = await registerDevice();
+  kernel.intake(held);
+  setup({ type: "delegation.revoke", input: { agent: actor.id, principal: person.id } });
+  expect(await kernel.intake(await approval(key))).toMatchObject({ status: "refused", code: "not_delegated" });
+  expect(kernel.space.streamVersion("fact:a")).toBe(0);
+});
+
+test("decide sees the latest projection when approval succeeds", async () => {
+  const key = await registerDevice();
+  const target = { ...held, expects: {} };
+  kernel.intake(target);
+  kernel.intake(command);
+  expect(await kernel.intake(await approval(key, target))).toMatchObject({ status: "accepted" });
+  expect(kernel.space.read({ stream: "fact:b" }).at(-1)?.data).toBe(3);
+});
+
+test("a signed command expires at its deadline", async () => {
+  const key = await registerDevice();
+  const target = { ...held, expiresAt: new Date(60000).toISOString() };
+  kernel.intake(target);
+  tick = 60;
+  expect(await kernel.intake(await approval(key, target))).toMatchObject({ status: "refused", code: "gate_closed" });
+  expect(kernel.space.read({ stream: "gate:pending" }).at(-1)?.type).toBe("gate.expired");
+  expect(kernel.space.streamVersion("fact:a")).toBe(0);
 });
