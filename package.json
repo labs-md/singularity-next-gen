@@ -15,7 +15,7 @@
     "sng": "bun packages/interface/cli.ts",
     "typecheck": "bun --bun tsc --noEmit",
     "test": "bun test ./packages ./examples",
-    "verify": "bun run typecheck && bun run test && bash scripts/check-public.sh"
+    "verify": "bun run typecheck && bun run test && bun run sim regress --world event-services && bash scripts/check-public.sh"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

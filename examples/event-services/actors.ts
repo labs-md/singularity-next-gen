@@ -70,7 +70,8 @@ export const owner = actor("owner", { async start(ctx) {
   "gate.held"(ctx, event) {
     const { command } = event.data as { command: Command<{ id: string }> };
     if (command.input.id.startsWith("walk-in-")) {
-      ctx.after((1 + Math.floor(ctx.random.draw() * 10)) * 60_000, ctx => approve(ctx, command.input.id, undefined, command.type === "booking.confirm"));
+      const delay = ctx.fault("lateApproval") ? 3 * day : (1 + Math.floor(ctx.random.draw() * 10)) * 60_000;
+      ctx.after(delay, ctx => approve(ctx, command.input.id, undefined, command.type === "booking.confirm"));
     }
   },
 } });
@@ -92,6 +93,7 @@ export const steward = actor("steward", { kind: "agent", principal: "owner", on:
   "inquiry.received"(ctx, event) {
     const { id } = event.data as { id: string };
     if (!id.startsWith("walk-in-")) return;
+    if (ctx.fault("workerSilent")) return;
     ctx.after((5 + Math.floor(ctx.random.draw() * 40)) * 60_000, async ctx => {
       await submit(ctx, "quote.prepare", { id }, "reply");
       await submit(ctx, "quote.send", { id }, "reply", { expects: { ["inquiry:" + id]: 1 }, status: "held" });
@@ -103,23 +105,31 @@ export const steward = actor("steward", { kind: "agent", principal: "owner", on:
 export const customers = population("walk-in", { count: 8, interval: 14 * hour,
   kind: "connector", principal: "owner", on: {
     "quote.sent"(ctx, event) {
-      const { id, amount } = event.data as { id: string; amount: number };
-      if (ctx.caller.actor.id !== id || ctx.random.draw() >= 0.4) return;
+      const { id, customer, amount } = event.data as { id: string; customer: string; amount: number };
+      if (ctx.caller.actor.id !== customer || ctx.random.draw() >= 0.4) return;
       ctx.after((1 + Math.floor(ctx.random.draw() * 48)) * hour, ctx => submit(ctx, "conversation.record",
         { id, text: "We accept and have sent the deposit.", values: { quoteTotal: amount, deposit: amount / 2 } }, "reply"));
     },
   },
-  async start(ctx) {
-    const month = ctx.now().getUTCMonth();
-    if (ctx.random.draw() >= weeklyDemand[month] / 8) return;
-    const customer = ctx.caller.actor.id;
-    ctx.after((1 + Math.floor(ctx.random.draw() * 4)) * hour, async ctx => {
-      const date = new Date(ctx.now().getTime() + (7 + Math.floor(ctx.random.draw() * 21)) * day).toISOString().slice(0, 10);
-      const unit = ctx.random.draw() < 0.6 ? "light-kit" : "sound-kit";
-      await submit(ctx, "inquiry.receive", { id: customer, unit, date, customer, text: "Is this kit available for our event?" }, "reply");
-    });
-  },
+  async start(ctx) { await weeklyArrival(ctx); },
 });
+
+async function weeklyArrival(ctx: Context) {
+  if (ctx.populationRun) ctx.after(7 * day, weeklyArrival);
+  const month = ctx.now().getUTCMonth();
+  if (ctx.random.draw() >= weeklyDemand[month] / 8) return;
+  const customer = ctx.caller.actor.id;
+  ctx.after((1 + Math.floor(ctx.random.draw() * 4)) * hour, async ctx => {
+    const date = new Date(ctx.now().getTime() + (7 + Math.floor(ctx.random.draw() * 21)) * day).toISOString().slice(0, 10);
+    const unit = ctx.random.draw() < 0.6 ? "light-kit" : "sound-kit";
+    const id = ctx.populationRun ? customer + "-" + ctx.now().toISOString().slice(0, 10) : customer;
+    const inquiry = { id, unit, date, customer, text: "Is this kit available for our event?" };
+    await submit(ctx, "inquiry.receive", inquiry, "reply");
+    if (ctx.fault("duplicateMessage")) {
+      await submit(ctx, "inquiry.receive", inquiry, "reply", { status: "refused", code: "refused_by_module" });
+    }
+  });
+}
 
 async function registerCustomers(ctx: Context) {
   for (const { name: id } of customers) {

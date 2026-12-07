@@ -5,4 +5,7 @@ export * from "./runner";
 export * from "./invariants";
 export * from "./trace";
 export * from "./report";
+export * from "./regress";
+export * from "./coverage";
+export * from "./measure";
 export * from "./approval";

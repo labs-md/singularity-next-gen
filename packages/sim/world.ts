@@ -2,7 +2,11 @@ import type { KernelModule } from "@singularity/kernel";
 import type { SimActor } from "./actor";
 import type { Check } from "./invariants";
 
+import type { CoverPoints } from "./coverage";
+
 export interface World {
+  coverage?: CoverPoints;
+  faults?: Readonly<Record<string, number>>;
   name: string;
   userspace: readonly KernelModule[];
   calendar: { start: string };

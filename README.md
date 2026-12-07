@@ -85,6 +85,25 @@ bun run verify
 
 Verification type-checks the workspaces, runs their tests and checks tracked files for private content. Run `bun run typecheck` or `bun run test` to run either check on its own.
 
+The fast regression in verification runs every event-services scenario with seeds 1 through 10.
+Run the full regression and a month of population activity with:
+
+```sh
+bun packages/sim/cli.ts regress --world event-services --seeds 100
+bun packages/sim/cli.ts population --world event-services --days 30 --seed 3
+```
+
+Each mode writes JSON and text reports under `sim-output/<mode>/`. Use `--out DIR` to choose another directory.
+Population runs also save the trace. Households draw weekly from monthly inquiry demand. Duplicate
+messages, delayed approvals and silent workers occur at the rates in the world definition.
+At the end of the requested period the simulator stops processing arrivals and checks the final state.
+
+Regression pools observed counts across completed runs. Response time averages the minutes to the
+first sent quote among answered inquiries. Conversion is the fraction of inquiries booked.
+Owner attention estimates one minute per approval attempt and two per other personal command,
+including setup. Money is in minor units. Open rental invoices are overdue after the service day (UTC).
+Waiting holds count unresolved gate streams at the end of each run.
+
 ## Contributing
 
 Pull requests are limited to collaborators for now. Issues and discussions are welcome: bug reports, questions and ideas. See [CONTRIBUTING.md](CONTRIBUTING.md).

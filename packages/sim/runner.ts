@@ -15,9 +15,23 @@ import { port } from "./port";
 import type { World } from "./world";
 import type { Scenario } from "./scenario";
 import type { Report } from "./report";
+import { measure } from "./measure";
+import { coverage } from "./coverage";
 
 export async function run(world: World, scenario: Scenario, seed = scenario.seed) {
+  return execute(world, scenario, seed);
+}
+
+export async function runPopulation(world: World, days: number, seed: number) {
+  if (!Number.isSafeInteger(days) || days < 1) throw new Error("Expected a positive number of days");
+  return execute(world, { name: "population", world: world.name, seed, steps: [] }, seed, days);
+}
+
+async function execute(world: World, scenario: Scenario, seed: number, days?: number) {
   if (scenario.world !== world.name) throw new Error("Scenario belongs to another world");
+  for (const rate of Object.values(world.faults ?? {})) {
+    if (!Number.isFinite(rate) || rate < 0 || rate > 1) throw new Error("Invalid fault rate");
+  }
   const time = clock(world.calendar.start);
   const schedule = scheduler(time);
   const ids = random(seed, "event");
@@ -46,7 +60,10 @@ export async function run(world: World, scenario: Scenario, seed = scenario.seed
         if (contexts.has(a.name)) throw new Error("Duplicate actor " + a.name);
         const caller = { actor: { id: a.name, kind: a.kind ?? "person" }, principal: a.principal ?? null };
         let serial = 0;
+        const faults = random(seed, "faults", a.name);
         const ctx: Context = {
+          populationRun: days !== undefined,
+          fault: name => days !== undefined && faults.draw() < (world.faults?.[name] ?? 0),
           caller, now: time.now, random: random(seed, "actor", a.name),
           key: caller.actor.kind === "person" ? personKey(seed, a.name) : undefined,
           after: (ms, task) => schedule.after(ms, a.name, () => task(ctx)),
@@ -79,7 +96,7 @@ export async function run(world: World, scenario: Scenario, seed = scenario.seed
       }
       const stepFailures: string[] = [];
       enqueueStep(0);
-      await schedule.run(() => client.settled());
+      await schedule.run(() => client.settled(), days === undefined ? undefined : time.now().getTime() + days * 86_400_000);
       for (const read of world.observations ?? []) {
         if (kernel.commands.has(read.operation)) throw new Error("Expected a final-state query");
         await client.call(observer, read.operation, read.input);
@@ -94,6 +111,7 @@ export async function run(world: World, scenario: Scenario, seed = scenario.seed
       }
       const jsonl = log.jsonl();
       const report: Report = { world: world.name, scenario: scenario.name, seed, checks,
+        coverage: coverage(world.coverage ?? {}, log.lines), measurements: measure(log.lines, owner),
         passed: checks.every(c => !c.findings.length),
         traceHash: new Bun.CryptoHasher("sha256").update(jsonl).digest("hex") };
       return { lines: log.lines, jsonl, report };

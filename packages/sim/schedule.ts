@@ -12,14 +12,16 @@ export function scheduler(time: ReturnType<typeof clock>) {
     },
     // `settle` runs after every task, so work a task started but did not await finishes, and its
     // consequences are scheduled, before anything else happens.
-    async run(settle: () => Promise<void> = async () => {}) {
+    async run(settle: () => Promise<void> = async () => {}, until?: number) {
       while (queue.length) {
         queue.sort((a, b) => a.at - b.at || (a.name < b.name ? -1 : a.name > b.name ? 1 : a.seq - b.seq));
         const next = queue.shift()!;
+        if (until !== undefined && next.at > until) break;
         time.advance(next.at);
         await next.task();
         await settle();
       }
+      if (until !== undefined) time.advance(until);
     },
   };
 }

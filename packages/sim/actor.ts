@@ -7,6 +7,8 @@ export interface Context {
   caller: Caller;
   now(): Date;
   random: ReturnType<typeof random>;
+  populationRun: boolean;
+  fault(name: string): boolean;
   key?: ReturnType<typeof personKey>;
   after(milliseconds: number, run: Behavior): void;
   call(operation: string, input: unknown): Promise<unknown>;
