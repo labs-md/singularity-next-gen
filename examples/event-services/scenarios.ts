@@ -71,12 +71,12 @@ function path(name: string, steps: Step[], ...expect: Check[]) {
 }
 const quoteTask = "quote.prepare";
 const salesSeat = "sales-desk";
-function startShadow(budget = 3) {
+function startShadow(budget = 3, type = quoteTask, alternatives: string[] = []) {
   return [
   action("owner", "identity.register", { id: "quote-worker", kind: "agent" }, "reply"),
-  action("owner", "delegation.grant", { agent: "quote-worker", principal: "owner", cap: [quoteTask, "context.boot"] }, "reply"),
+  action("owner", "delegation.grant", { agent: "quote-worker", principal: "owner", cap: [type, ...alternatives, "context.boot"] }, "reply"),
   action("owner", "seat.create", { id: salesSeat, holder: "quote-worker", area: "sales", budget, intents: ["reply"],
-    tasks: [{ type: quoteTask, mode: "shadow" }], minCases: 2 }, "reply"),
+    tasks: [{ type, alternatives, mode: "shadow" }], minCases: 2 }, "reply"),
   ];
 }
 function quoteCase(id: string, shadow: boolean, compare = shadow) {
@@ -93,7 +93,24 @@ function quoteCase(id: string, shadow: boolean, compare = shadow) {
         !result.events.some(e => e.type === "shadow.compared" && e.data.matched)) throw new Error("Missing matching shadow case.");
   })] : [])];
 }
-const posting = { id: "replacement", debit: "supplies", credit: "due", amount: 1 };
+function richProposal(type: string, expiresAt?: string) {
+  const task = { seat: salesSeat, type, caseId: first };
+  return [receive(), step("quote-worker", async ctx => {
+    const [result] = await runWorker(ctx, { ...task, intent: "reply", input: { id: first } }, request => [{
+      caseId: request.caseId, input: request.input, expects: {}, type: quoteTask, expiresAt,
+    }]);
+    const event = isObject(result) && Array.isArray(result.events) && result.events[0];
+    if (event?.type !== "shadow.proposed" || event.data.proposal.type !== quoteTask ||
+        event.data.proposal.expiresAt !== (expiresAt ?? null) || event.data.border !== (type === "quote.send")) {
+      throw new Error("Unexpected quote proposal.");
+    }
+  }), step("owner", async ctx => {
+    const result = await ctx.command(quoteTask, { id: first }, { intent: "reply", task });
+    if (!isObject(result) || !Array.isArray(result.events) ||
+        !result.events.some(e => e.type === "shadow.compared" && e.data.matched)) throw new Error("Expected a matching quote.");
+  })];
+}
+const posting = { id: "purchase:replacement", debit: "supplies", credit: "due", amount: 1 };
 const activate = { id: salesSeat, task: quoteTask };
 export const scenarios = [
   path("happy-path", [
@@ -113,10 +130,14 @@ export const scenarios = [
   } }),
   path("shadow-to-live", [...startShadow(), ...quoteCase(first, true), ...quoteCase(second, true),
     action("owner", "seat.activate", activate, "reply"), ...quoteCase("request-live", false)], count("quote.prepared", 1, "request-live")),
+  path("shadow-alternative", [...startShadow(1, "quote.send", [quoteTask]), ...richProposal("quote.send")],
+    count("quote.prepared"), count("quote.sent", 0)),
+  path("shadow-deadline", [...startShadow(), ...richProposal(quoteTask, "2027-02-01T00:00:00.000Z")],
+    count("quote.prepared")),
   path("shadow-owned-stream", [
     action("owner", "account.open", { id: "due", name: "Due", kind: "payable" }, "accounts"),
     action("owner", "seat.create", { id: "purchasing", holder: "owner", area: "accounts", budget: 1, intents: ["accounts"],
-      tasks: [{ type: "purchase.record", mode: "shadow", streams: ["movement:" + posting.id] }] }, "accounts"),
+      tasks: [{ type: "purchase.record", mode: "shadow", streamPrefixes: ["movement:purchase:"] }] }, "accounts"),
     action("owner", "delegation.grant", { agent: "steward", principal: "owner", cap: [quoteTask, "quote.send", "movement.post"] }, "accounts"),
     action("steward", "movement.post", posting, "accounts", { status: "refused", code: "task_restricted" }),
     action("owner", "purchase.record", { ...posting, proof: { pointer: "records/replacement",

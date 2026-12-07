@@ -15,15 +15,16 @@ export const scoreboard: Check = {
     const proposals = new Map<string, { id: string; operation: string; version: number }>();
     const transfers = new Map<string, { reference: string; amount: number }>();
     const reserved = new Set<string>();
-    const quoteSeats = new Map<string, { holder: string; live: boolean }>();
+    const quoteSeats = new Map<string, { holder: string; task: string; live: boolean }>();
     for (const l of lines) {
       if (l.kind === "event" && isObject(l.event.data)) {
         const { stream, type, data } = l.event;
-        if (type === "seat.created" && Array.isArray(data.tasks) && data.tasks.some(t => t.type === "quote.prepare")) {
-          quoteSeats.set(stream, { holder: String(data.holder), live: false });
+        if (type === "seat.created" && Array.isArray(data.tasks)) {
+          const task = data.tasks.find(t => t.type === "quote.prepare" || t.alternatives?.includes("quote.prepare"));
+          if (task) quoteSeats.set(stream, { holder: String(data.holder), task: task.type, live: false });
         }
         const seat = quoteSeats.get(stream);
-        if (seat && data.task === "quote.prepare" && (type === "seat.activated" || type === "seat.shadowed")) {
+        if (seat && data.task === seat.task && (type === "seat.activated" || type === "seat.shadowed")) {
           seat.live = type === "seat.activated";
         }
       }

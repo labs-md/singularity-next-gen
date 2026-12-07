@@ -1,12 +1,13 @@
 import { isObject } from "@singularity/kernel";
 import { expect, test } from "bun:test";
 import { eventIntent, logVerifies, run, signedRelease, type Context, type Line } from "@singularity/sim";
+import { bank } from "./actors";
 import { bookingRules, borders, money, scoreboard } from "./reference";
 import world, { scenarios } from "./world";
 
 test("the example covers the happy path and every named fault", () => {
   expect(scenarios.map(s => s.name).sort()).toEqual([
-    "shadow-owned-stream", "seat-budget", "happy-path", "shadow-to-live", "shadow-ignored", "shadow-premature-switch", "duplicateMessage", "lateMessage", "wrongReference", "wrongAmount", "factChanges",
+    "shadow-alternative", "shadow-deadline", "shadow-owned-stream", "seat-budget", "happy-path", "shadow-to-live", "shadow-ignored", "shadow-premature-switch", "duplicateMessage", "lateMessage", "wrongReference", "wrongAmount", "factChanges",
     "lateApproval", "agentOverreach", "workerSilent", "workerWrong", "staffDeclines", "doubleBooking",
   ].sort());
 });
@@ -61,4 +62,17 @@ test("a quote cannot consume an ERP receipt for another open invoice", async () 
   } };
   const result = await run(world, { ...double, steps: [...double.steps, attempt] });
   expect(result.report.passed).toBe(true);
+});
+
+test("a connector reacting to a purchase cannot post another movement in its family", async () => {
+  const attempts: unknown[] = [];
+  const reactingBank = { ...bank, on: { ...bank.on, async "purchase.recorded"(ctx: Context) {
+    attempts.push(await ctx.command("movement.post", { id: "purchase:follow-up", debit: "supplies",
+      credit: "due", amount: 1 }, { intent: "accounts" }));
+  } } };
+  const actors = world.actors.map(actor => actor === bank ? reactingBank : actor);
+  const scenario = scenarios.find(s => s.name === "shadow-owned-stream")!;
+  const { report } = await run({ ...world, actors }, scenario, 1);
+  expect(attempts).toMatchObject([{ status: "refused", code: "task_restricted" }]);
+  expect(report.passed).toBe(true);
 });
