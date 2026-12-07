@@ -65,7 +65,13 @@ export const owner = actor("owner", { async start(ctx) {
   },
   async "deposit.matched"(ctx, event) {
     const { id } = event.data as { id: string };
-    if (id.startsWith("walk-in-")) await submit(ctx, "booking.confirm", { id }, "capacity", { status: "held" });
+    if (!id.startsWith("walk-in-")) return;
+    // When the equipment is already taken that day, the kernel refuses the booking at once rather
+    // than asking the owner to approve something that cannot succeed. That is an expected outcome.
+    const result = await ctx.command("booking.confirm", { id }, { intent: "capacity" });
+    const taken = isObject(result) && result.status === "refused" && result.code === "refused_by_module" &&
+      String(result.message).includes("already booked");
+    if (!taken && !(isObject(result) && result.status === "held")) throw new Error("booking.confirm: " + JSON.stringify(result));
   },
   "gate.held"(ctx, event) {
     const { command } = event.data as { command: Command<{ id: string }> };
