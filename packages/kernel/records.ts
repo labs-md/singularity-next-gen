@@ -1,0 +1,100 @@
+import type { EventCatalog } from "./catalog";
+import type { Schema } from "./json";
+import type { Actor, Space } from "./space";
+
+export type IdentityKind = Exclude<Actor["kind"], "kernel">;
+export interface ApprovalKey {
+  device: string;
+  /** Raw 32-byte Ed25519 public key in standard base64. */
+  publicKey: string;
+}
+export interface Identity {
+  kind: IdentityKind;
+  active: boolean;
+  roles: string[];
+  approvalKeys: ApprovalKey[];
+  version: number;
+}
+export interface IntentFields {
+  goal: string;
+  why: string;
+  check: string;
+  owner: string;
+  whatWouldChange: string;
+}
+
+const string: Schema = { type: "string" };
+const strings: Schema = { type: "array", items: string };
+const intentFields = { goal: string, why: string, check: string, owner: string, whatWouldChange: string };
+const fields = {
+  "identity.registered": { kind: { type: "enum", values: ["person", "agent", "code", "connector"] } },
+  "identity.deactivated": {},
+  "identity.assigned": { roles: strings },
+  "identity.keyregistered": { device: string, publicKey: string },
+  "role.set": { permits: strings },
+  "delegation.granted": { agent: string, principal: string, cap: strings },
+  "delegation.revoked": {},
+  "intent.set": intentFields,
+  "intent.changed": intentFields,
+  "intent.retired": {},
+} satisfies Record<string, Record<string, Schema>>;
+
+export function registerKernelRecords(catalog: EventCatalog) {
+  for (const [type, properties] of Object.entries(fields)) {
+    catalog.register({ type, v: 1, schema: { type: "object", properties },
+      producer: "kernel", consumers: ["kernel"], owner: "kernel" });
+  }
+}
+
+export function identityStream(id: string) { return "identity:" + id; }
+export function roleStream(id: string) { return "role:" + id; }
+export function intentStream(id: string) { return "intent:" + id; }
+export function delegationStream(agent: string, principal: string) {
+  return "delegation:" + JSON.stringify([agent, principal]);
+}
+
+type Range = { throughSeq?: number; throughTime?: Date };
+
+// Read a fresh view each time so decisions also see writes from other handles.
+export function kernelRecords(space: Space, range: Range = {}) {
+  function history(stream: string) { return space.readLatest({ ...range, stream }); }
+
+  function identity(id: string): Identity | undefined {
+    let result: Identity | undefined;
+    for (const event of history(identityStream(id))) {
+      if (event.type === "identity.registered") {
+        const { kind } = event.data as { kind: IdentityKind };
+        result = { kind, active: true, roles: [], approvalKeys: [], version: event.streamVersion };
+      } else if (result) {
+        if (event.type === "identity.deactivated") result.active = false;
+        if (event.type === "identity.assigned") result.roles = (event.data as { roles: string[] }).roles;
+        if (event.type === "identity.keyregistered") result.approvalKeys.push(event.data as ApprovalKey);
+        result.version = event.streamVersion;
+      }
+    }
+    return result;
+  }
+  function role(id: string) {
+    const last = history(roleStream(id)).at(-1);
+    if (last?.type !== "role.set") return undefined;
+    return { permits: (last.data as { permits: string[] }).permits, version: last.streamVersion };
+  }
+  function delegation(agent: string, principal: string) {
+    const last = history(delegationStream(agent, principal)).at(-1);
+    if (last?.type !== "delegation.granted") return undefined;
+    return { ...last.data as { agent: string; principal: string; cap: string[] }, version: last.streamVersion };
+  }
+  function intent(id: string) {
+    const events = history(intentStream(id));
+    const definition = events.findLast(e => e.type === "intent.set" || e.type === "intent.changed");
+    if (!definition) return undefined;
+    const last = events.at(-1)!;
+    return { ...definition.data as IntentFields, active: last.type !== "intent.retired", version: last.streamVersion };
+  }
+  function personPermits(person: string, type: string) {
+    const holder = identity(person);
+    return holder?.kind === "person" && holder.active &&
+      holder.roles.some(id => role(id)?.permits.includes(type));
+  }
+  return { identity, role, delegation, intent, personPermits };
+}

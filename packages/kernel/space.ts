@@ -121,12 +121,14 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
     });
 
     type Row = { seq: number; envelope: string };
-    function read(range: { afterSeq?: number; throughSeq?: number; throughTime?: Date } = {}): Event[] {
-      const rows = db.query<Row, [number, number, string | null, string | null]>(
-        "SELECT seq, envelope FROM events WHERE seq > ? AND seq <= ? AND (? IS NULL OR at <= ?) ORDER BY seq",
+    function read(range: { afterSeq?: number; throughSeq?: number; throughTime?: Date; stream?: string } = {}): Event[] {
+      const filter = range.stream === undefined ? "" : " AND stream = ?";
+      const rows = db.query<Row, (number | string | null)[]>(
+        "SELECT seq, envelope FROM events WHERE seq > ? AND seq <= ? AND (? IS NULL OR at <= ?)" + filter + " ORDER BY seq",
       );
       const at = range.throughTime?.toISOString() ?? null;
-      return rows.all(range.afterSeq ?? 0, range.throughSeq ?? Number.MAX_SAFE_INTEGER, at, at)
+      return rows.all(range.afterSeq ?? 0, range.throughSeq ?? Number.MAX_SAFE_INTEGER, at, at,
+        ...(range.stream === undefined ? [] : [range.stream]))
         .map(row => JSON.parse(row.envelope));
     }
 
