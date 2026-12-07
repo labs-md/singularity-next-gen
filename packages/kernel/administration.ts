@@ -21,12 +21,14 @@ export type AdministrationCommand = {
   | { type: "intent.retire"; input: { id: string } }
 );
 
+export class AdministrationRefusal extends Error {}
+
 function required(value: string) {
-  if (typeof value !== "string" || !value.trim()) throw new Error("Expected nonempty text");
+  if (typeof value !== "string" || !value.trim()) throw new AdministrationRefusal("Expected nonempty text");
 }
 
 function names(values: string[]) {
-  if (!Array.isArray(values)) throw new Error("Expected a list of names");
+  if (!Array.isArray(values)) throw new AdministrationRefusal("Expected a list of names");
   for (const value of values) required(value);
   return [...new Set(values)];
 }
@@ -41,7 +43,7 @@ export function administer(space: Space, command: AdministrationCommand) {
   function active(id: string, kind?: IdentityKind) {
     required(id);
     const identity = view.identity(id);
-    if (!identity?.active || (kind && identity.kind !== kind)) throw new Error("Expected active " + (kind ?? "identity"));
+    if (!identity?.active || (kind && identity.kind !== kind)) throw new AdministrationRefusal("Expected active " + (kind ?? "identity"));
     observed[identityStream(id)] = identity.version;
     return identity;
   }
@@ -75,7 +77,7 @@ export function administer(space: Space, command: AdministrationCommand) {
       const assigned = names(roles);
       for (const name of assigned) {
         const role = view.role(name);
-        if (!role) throw new Error("Unknown role");
+        if (!role) throw new AdministrationRefusal("Unknown role");
         observed[roleStream(name)] = role.version;
       }
       return record(identityStream(id), "identity.assigned", { roles: assigned });
@@ -84,9 +86,9 @@ export function administer(space: Space, command: AdministrationCommand) {
       const { id, device, publicKey } = command.input;
       const person = active(id, "person");
       required(device);
-      if (person.approvalKeys.some(key => key.device === device)) throw new Error("Device already registered");
+      if (person.approvalKeys.some(key => key.device === device)) throw new AdministrationRefusal("Device already registered");
       const bytes = Buffer.from(publicKey, "base64");
-      if (bytes.length !== 32 || bytes.toString("base64") !== publicKey) throw new Error("Expected raw Ed25519 public key");
+      if (bytes.length !== 32 || bytes.toString("base64") !== publicKey) throw new AdministrationRefusal("Expected raw Ed25519 public key");
       return record(identityStream(id), "identity.keyregistered", { device, publicKey });
     }
     case "role.set": {
@@ -99,7 +101,7 @@ export function administer(space: Space, command: AdministrationCommand) {
       const stream = delegationStream(agent, principal);
       if (command.type === "delegation.revoke") {
         const grant = view.delegation(agent, principal);
-        if (!grant) throw new Error("No current delegation");
+        if (!grant) throw new AdministrationRefusal("No current delegation");
         observed[stream] = grant.version;
         return record(stream, "delegation.revoked", {});
       }
@@ -124,7 +126,7 @@ export function administer(space: Space, command: AdministrationCommand) {
       if (command.type === "intent.set") observed[stream] = 0;
       else {
         const current = view.intent(id);
-        if (!current?.active) throw new Error("Expected active intent");
+        if (!current?.active) throw new AdministrationRefusal("Expected active intent");
         observed[stream] = current.version;
       }
       if (command.type === "intent.retire") return record(stream, "intent.retired", {});

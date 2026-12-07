@@ -1,0 +1,102 @@
+import { administer, AdministrationRefusal, type AdministrationCommand } from "./administration";
+import { EventCatalog } from "./catalog";
+import { isObject, validate, type Schema } from "./json";
+import type { Command, KernelModule, ModuleRoute } from "./modules";
+import { kernelRecords, registerKernelRecords } from "./records";
+import { openSpace, StreamConflict, type Event, type SpaceOptions } from "./space";
+
+export type RefusalCode = "actor_unknown" | "not_delegated" | "outside_role" | "outside_cap" |
+  "intent_inactive" | "stale" | "module_unknown" | "invalid_input" | "refused_by_module";
+export type CommandResult = { status: "accepted"; events: Event[] } | { status: "held" } |
+  { status: "refused"; code: RefusalCode; message: string };
+
+function refuse(code: RefusalCode, message: string): CommandResult { return { status: "refused", code, message }; }
+
+const id: Schema = { type: "string" };
+const names: Schema = { type: "array", items: id };
+const intent = { id, goal: id, why: id, check: id, owner: id, whatWouldChange: id };
+const administration = {
+  "identity.register": { id, kind: { type: "enum", values: ["agent", "person", "code", "connector"] } },
+  "identity.deactivate": { id }, "identity.assign": { id, roles: names },
+  "identity.registerkey": { id, device: id, publicKey: id }, "role.set": { id, permits: names },
+  "delegation.grant": { agent: id, principal: id, cap: names }, "delegation.revoke": { agent: id, principal: id },
+  "intent.set": intent, "intent.change": intent, "intent.retire": { id },
+} satisfies Record<AdministrationCommand["type"], Record<string, Schema>>;
+function isAdministration(type: string): type is AdministrationCommand["type"] {
+  return Object.hasOwn(administration, type);
+}
+
+export function openKernel(path: string, modules: readonly KernelModule[], options: Omit<SpaceOptions, "catalog"> = {}) {
+  const catalog = new EventCatalog();
+  registerKernelRecords(catalog);
+  const routes = new Map<string, { module: KernelModule; route: ModuleRoute }>();
+  const eventTypes = new Set(catalog.entries().map(entry => entry.type));
+  for (const module of modules) {
+    for (const [type, schemas] of Object.entries(module.events)) {
+      if (eventTypes.has(type)) throw new Error("Duplicate event type " + type);
+      eventTypes.add(type);
+      for (const schema of "v" in schemas ? [schemas] : schemas) {
+        catalog.register({ owner: module.name, consumers: [], ...schema, producer: module.name, type });
+      }
+    }
+    for (const [type, route] of module.routes) {
+      if (routes.has(type) || isAdministration(type)) throw new Error("Duplicate command type " + type);
+      routes.set(type, { module, route });
+    }
+  }
+  const space = openSpace(path, { ...options, catalog });
+  const records = kernelRecords(space);
+
+  function handle(command: Command): CommandResult {
+    const { actor, principal, type, expects } = command;
+    const identity = actor && typeof actor.id === "string" && records.identity(actor.id);
+    if (!identity || !identity.active || identity.kind !== actor.kind) return refuse("actor_unknown", "Expected an active actor of this kind.");
+    if (actor.kind === "agent") {
+      const delegation = principal && records.delegation(actor.id, principal);
+      if (!delegation) return refuse("not_delegated", "The agent has no delegation from this person.");
+      if (!records.personPermits(principal!, type)) return refuse("outside_role", "The principal's roles do not permit this command.");
+      if (!delegation.cap.includes(type)) return refuse("outside_cap", "The command exceeds the agent's delegation.");
+    }
+    if (actor.kind === "person") {
+      if (principal !== null && principal !== actor.id) return refuse("not_delegated", "A person must act as themselves.");
+      if (!records.personPermits(actor.id, type)) return refuse("outside_role", "The person's roles do not permit this command.");
+    }
+    const admin = isAdministration(type);
+    const intent = command.intent && records.intent(command.intent.id);
+    if (!admin && !intent?.active) return refuse("intent_inactive", "The command needs an active intent.");
+    if (!isObject(expects)) return refuse("invalid_input", "Expected a map of stream versions.");
+    for (const [stream, expected] of Object.entries(expects)) {
+      if (!Number.isSafeInteger(expected) || expected < 0) return refuse("invalid_input", "Expected a nonnegative stream version.");
+      const actual = space.streamVersion(stream);
+      if (actual !== expected) return refuse("stale", new StreamConflict(stream, expected, actual).message);
+    }
+    const owned = routes.get(type);
+    if (!owned && !admin) return refuse("module_unknown", "No module owns this command.");
+    const schema: Schema = admin ? { type: "object", properties: administration[type] } : owned!.route.schema;
+    if (typeof command.id !== "string" || !command.id.trim()) return refuse("invalid_input", "Expected a command id.");
+    try { validate(schema, command.input, "input"); }
+    catch (error) {
+      if (error instanceof TypeError) return refuse("invalid_input", error.message);
+      throw error;
+    }
+    if (admin) {
+      try { return { status: "accepted", events: [administer(space, command as AdministrationCommand)] }; }
+      catch (error) {
+        if (error instanceof AdministrationRefusal) return refuse("refused_by_module", error.message);
+        if (error instanceof StreamConflict) return refuse("stale", error.message);
+        throw error;
+      }
+    }
+    const outcome = owned!.route.run(space, command);
+    if ("held" in outcome) return { status: "held" };
+    if ("refusal" in outcome) return refuse("refused_by_module", outcome.refusal);
+    const events = outcome.events.map(event => {
+      if (!Object.hasOwn(owned!.module.events, event.type)) throw new Error("Module does not own event " + event.type);
+      if (/^(identity|role|delegation|intent):/.test(event.stream)) throw new Error("Reserved kernel stream");
+      return { ...event, actor, principal, intent: { id: command.intent!.id, v: intent!.version }, command: command.id };
+    });
+    return { status: "accepted", events: space.appendBatch(events, expects) };
+  }
+
+  return { space, intake(command: Command) { return space.transaction(() => handle(command)); } };
+}
