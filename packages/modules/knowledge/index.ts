@@ -81,26 +81,30 @@ export const knowledge = defineModule({
   },
 });
 
-// Resolve permissions from current records for every read, including linked pages.
+// Check both the permission to read pages and the roles on the page.
+export function pageVisibility(space: Space, actor: Actor, principal: string | null) {
+  const records = kernelRecords(space);
+  const identity = records.identity(actor.id);
+  if (!identity?.active || identity.kind !== actor.kind) return;
+  let roles = identity.roles;
+  if (actor.kind === "person") {
+    if (principal !== null && principal !== actor.id) return;
+    if (!records.personPermits(actor.id, "page.read")) return;
+  } else {
+    if (!principal || !records.delegationPermits(actor.id, principal, "page.read")) return;
+    roles = records.identity(principal)!.roles;
+  }
+  // Owners read every page; everyone else reads pages shared with one of their roles.
+  const owner = records.isOwner(actor.kind === "person" ? actor.id : principal!);
+  return (readRoles: readonly string[]) => owner || readRoles.some(role => roles.includes(role));
+}
+
 export function readPage(space: Space, id: string, actor: Actor, principal: string | null = null) {
   return space.transaction(() => {
-    const records = kernelRecords(space);
-    const identity = records.identity(actor.id);
-    if (!identity?.active || identity.kind !== actor.kind) return;
-    let roles = identity.roles;
-    if (actor.kind === "person") {
-      if (principal !== null && principal !== actor.id) return;
-      if (!records.personPermits(actor.id, "page.read")) return;
-    } else {
-      if (!principal || !records.delegationPermits(actor.id, principal, "page.read")) return;
-      roles = records.identity(principal)!.roles;
-    }
-    // Owners read every page; everyone else reads pages shared with one of their roles.
-    const owner = records.isOwner(actor.kind === "person" ? actor.id : principal!);
+    const permits = pageVisibility(space, actor, principal);
+    if (!permits) return;
     const index = rebuild(space, pages);
-    function visible(page: Page | undefined) {
-      return !!page && (owner || page.readRoles.some(role => roles.includes(role)));
-    }
+    const visible = (page: Page | undefined) => !!page && permits(page.readRoles);
     const page = index.get(id);
     if (!page || !visible(page)) return;
     return { ...page, links: page.links.filter(target => visible(index.get(target))) };

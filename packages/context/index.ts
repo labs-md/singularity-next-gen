@@ -1,6 +1,7 @@
 import { type Actor, type Claim, type ContextSource, type Resolver, type SourceEvent, type SourceItem } from "@labs-md/unvrs";
 import { kernelRecords, type openKernel } from "@singularity/kernel";
-import { readPage } from "@singularity/modules";
+import { pageVisibility } from "@singularity/modules";
+import { ContextItems } from "./items";
 
 export { createDriver, type ContextDriver } from "@labs-md/unvrs";
 type Kernel = ReturnType<typeof openKernel>;
@@ -11,6 +12,7 @@ export class SpaceContext implements ContextSource {
   readonly resolvers: ReadonlyMap<string, Resolver>;
   private readonly deliveries = new Set<() => Promise<void>>();
   private readonly stops = new Set<() => void>();
+  private readonly index = new ContextItems();
 
   constructor(readonly kernel: Kernel, private readonly options: Options = {}) {
     this.space = kernel.space.name;
@@ -35,58 +37,15 @@ export class SpaceContext implements ContextSource {
     if (!identity) return false;
     const actor = { id: who.id, kind: identity.kind };
     const principal = who.principal ?? null;
-    if (item.id.startsWith("page:")) return !!readPage(this.kernel.space, item.id.slice(5), actor, principal);
+    if (item.id.startsWith("page:")) {
+      const roles = this.index.pageRoles(this.kernel.space, item.id);
+      return !!roles && !!pageVisibility(this.kernel.space, actor, principal)?.(roles);
+    }
     return !this.kernel.checkPermission(actor, principal, item.role);
   }
 
   *items(): Iterable<SourceItem> {
-    const items = new Map<string, SourceItem>();
-    for (const event of this.kernel.space.readLatest()) {
-      const { stream, type } = event;
-      const base = { id: stream, source: stream, version: String(event.streamVersion), author: event.actor.id,
-        status: "accepted" as const };
-      switch (type) {
-        case "intent.set":
-        case "intent.changed": {
-          const { goal, why } = event.data as { goal: string; why: string };
-          items.set(stream, { ...base, title: goal, body: why, role: "intent.read", boot: { type: "intent", priority: 0 } });
-          break;
-        }
-        case "intent.retired": items.delete(stream); break;
-        case "page.created":
-        case "page.revised": {
-          const { title, body } = event.data as Claim;
-          items.set(stream, { ...base, title, body, role: "page.read", scheme: "page" });
-          break;
-        }
-        case "page.permissionsset":
-        case "page.linked": {
-          const item = items.get(stream);
-          if (item) item.version = base.version;
-          break;
-        }
-        case "task.created": {
-          const { id, definitionOfDone } = event.data as { id: string; definitionOfDone: string };
-          items.set(stream, { ...base, title: id, body: definitionOfDone, role: "work.tasks" });
-          break;
-        }
-        case "task.proved": {
-          const task = items.get(stream);
-          if (task) {
-            task.version = base.version;
-            task.body += "\n" + (event.data as { proof: string }).proof;
-          }
-          break;
-        }
-        case "claim.recorded": {
-          const id = "claim:" + event.id;
-          const { title, body } = event.data as Claim;
-          items.set(id, { ...base, id, source: id, title, body, status: "claim", role: "claim.read" });
-          break;
-        }
-      }
-    }
-    yield* items.values();
+    for (const item of this.index.refresh(this.kernel.space)) yield structuredClone(item);
   }
 
   claim(who: Actor, claim: Claim) {
