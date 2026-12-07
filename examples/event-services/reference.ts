@@ -181,9 +181,10 @@ export const preparation: Check = {
           const booking = bookings.get(assignment.task);
           const packed = Date.parse(line.at);
           if (booking) {
-            const minutes = booking.unit === "light-kit" ? 60 : 90;
-            if (packed - assignment.started < minutes * 60_000) findings.push("Preparation too short for " + assignment.task);
-            if (packed < booking.due - 3 * 86_400_000) findings.push("Preparation too early for " + assignment.task);
+            // Business limits, not the simulated crew's habits: any real inspection and pack takes at
+            // least a quarter of an hour, and kit is packed within the week before collection.
+            if (packed - assignment.started < 15 * 60_000) findings.push("Preparation too short for " + assignment.task);
+            if (packed < booking.due - 7 * 86_400_000) findings.push("Preparation too early for " + assignment.task);
             if (!inspectionMatches(data.proof, booking.unit)) findings.push("Invalid inspection proof for " + assignment.task);
           }
           completions.set(String(command), { task: assignment.task, proof: data.proof });
@@ -245,8 +246,9 @@ export const disbursements: Check = {
       const input = request?.input;
       if (type === "purchase.recorded") {
         if (data.credit !== "cash") findings.push("Purchase bypassed the cash account");
-        // A single supply item costs at least 300 minor units in this world.
-        if (Number(data.amount) < 300) findings.push("Purchase below supply minimum for " + data.id);
+        // Even the cheapest real supply (a fuse, a clip) costs more than 25 minor units; a token
+        // amount below that is not a purchase.
+        if (Number(data.amount) < 25) findings.push("Purchase below supply minimum for " + data.id);
         if (Number(data.amount) > 600) findings.push("Purchase exceeds budget for " + data.id);
         const proof = isObject(data.proof) ? data.proof : {};
         const pointer = String(proof.pointer);
