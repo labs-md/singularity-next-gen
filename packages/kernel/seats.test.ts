@@ -231,6 +231,34 @@ test("daily usage survives mode changes and retries and resets at midnight UTC",
   expect(seatUsage(kernel.space)).toEqual([{ id: "desk", budget: 1, used: 1, period: "1970-01-02" }]);
 });
 
+test("tasks share a daily budget and zero admits no proposals", async () => {
+  const tasks = [selection.task, "fact.other"].map(type => ({ type, mode: "shadow" }));
+  await shadow({ budget: 1, tasks });
+  await change(1, worker, "first");
+  const request = { id: "second", type: "fact.other", input: "fact:b", actor: worker, principal: person.id,
+    expects: {}, intent: { id: "i" }, task: { seat: "desk", type: "fact.other", caseId: "second" } };
+  expect(await kernel.intake(request)).toHaveProperty("code", "budget_exhausted");
+  const other = { id: "other", kind: "agent" } as const;
+  await send("identity.register", other);
+  await send("delegation.grant", { agent: other.id, principal: person.id, cap: ["fact.other"] });
+  await send("seat.create", { ...definition, id: "other", holder: other.id, budget: 0, tasks });
+  expect(await kernel.intake({ ...request, id: "zero", actor: other, task: { ...request.task, seat: "other" } }))
+    .toHaveProperty("code", "budget_exhausted");
+  expect(seatUsage(kernel.space).map(s => s.used)).toEqual([1, 0]);
+});
+
+test("a deadline difference counts against agreement on an alternative command", async () => {
+  await shadow({ tasks: [{ type: selection.task, alternatives: ["fact.other"], mode: "shadow" }], minCases: 1 });
+  const proposed = { id: "offer", actor: worker, principal: person.id, type: "fact.other", input: "fact:b",
+    task: { seat: "desk", type: selection.task, caseId: "offer" }, expects: {}, intent: { id: "i" },
+    expiresAt: "1970-01-02T00:00:00.000Z" };
+  expect(await kernel.intake(proposed)).toHaveProperty("status", "accepted");
+  const actual = { ...proposed, id: "perform", actor: person, principal: null, expiresAt: "1970-01-03T00:00:00.000Z" };
+  expect(await kernel.intake(actual)).toMatchObject({ events: [expect.anything(), { data: { matched: false,
+    differences: { expiresAt: { proposed: proposed.expiresAt, actual: actual.expiresAt } } } }] });
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+});
+
 test("stream ownership also checks other routes and retries before a hold", async () => {
   const other = { id: "other", kind: "code" } as const;
   await send("identity.register", other);
