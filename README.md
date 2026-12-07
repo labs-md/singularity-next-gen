@@ -2,11 +2,11 @@
 
 **An Intent OS.** *Singularity is a working name.*
 
- You state what you want and why. Singularity is designed to turn that intent into work done by people, agents and code, checks it, and keeps the proof.
+ You state what you want and why. Singularity turns that intent into work done by people, agents and code, checks it, and keeps the proof.
 
 The kernel knows nothing about any particular business or life. You shape it into a Business OS, a Personal OS or anything else by writing its userspace: your intents, your rules and the modules you need.
 
-> **Status: design phase.** This repository describes a design. There is no running software yet. We are building in the open, and the plan lives in the issue tracker, starting from the [roadmap](https://github.com/labs-md/singularity-next-gen/issues?q=label%3Awayfinder%3Amap).
+> **Status: in active development.** What runs today: the kernel (intents, command intake, the gate, the event log), the standard modules, the simulator with two example businesses, the self-hosted service, and `bun run acceptance`, which checks all of it from a clean clone. What does not exist yet: the app, and connectors to outside services such as messaging, payments and banks. Nothing here is ready to run a real business. We are building in the open, and the plan lives in the issue tracker, starting from the [roadmap](https://github.com/labs-md/singularity-next-gen/issues?q=label%3Awayfinder%3Amap).
 
 ## An example
 
@@ -15,7 +15,7 @@ The kernel knows nothing about any particular business or life. You shape it int
 - **Gate:** sending a price to a customer crosses a border, so it waits until you approve it on your phone.
 - **Event:** `quote.sent` is recorded with the intent, the agent and the person it acted for. The next steps, and your numbers, are rebuilt from there.
 
-## How it is designed to work
+## How it works
 
 ```
   you, your team, your agents

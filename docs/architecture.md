@@ -1,6 +1,6 @@
 # Architecture
 
-This page describes the planned architecture. It is a design, not a description of running code. Decisions behind it are recorded in [docs/adr](adr/). Terms are defined in the [glossary](../GLOSSARY.md).
+This page describes the architecture. The kernel, the standard modules, the context driver, the simulator and the self-hosted service are implemented; the app and the connectors to outside services are planned. Decisions behind it are recorded in [docs/adr](adr/). Terms are defined in the [glossary](../GLOSSARY.md).
 
 An interactive diagram is in [architecture/system-map.html](architecture/system-map.html). GitHub shows it as source: download the file and open it in a browser.
 
