@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { parseArgs } from "node:util";
 import { resolve, join } from "node:path";
+import { existsSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { run } from "./runner";
@@ -19,7 +20,9 @@ async function main() {
   if (values.seed !== undefined && (!/^-?\d+$/.test(values.seed) || !Number.isSafeInteger(seed))) {
     throw new Error("Expected an integer seed");
   }
-  const { default: world, scenarios } = await import(pathToFileURL(resolve(values.world)).href) as
+  const source = /^[a-z][a-z0-9-]*$/.test(values.world) && !existsSync(values.world)
+    ? join(import.meta.dir, "../../examples", values.world, "world.ts") : values.world;
+  const { default: world, scenarios } = await import(pathToFileURL(resolve(source)).href) as
     { default: World; scenarios: Scenario[] };
   const selected = scenarios.filter(s => values.all || s.name === values.scenario);
   if (!selected.length) throw new Error("No matching scenario");

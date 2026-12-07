@@ -1,0 +1,99 @@
+import { refused, scenario, type Check, type Context, type Step } from "@singularity/sim";
+import { isObject } from "@singularity/kernel";
+import { approve, day, hour, submit } from "./actors";
+
+const date = "2027-02-14";
+const unit = "light-kit";
+const first = "request-a";
+const second = "request-b";
+function step(actor: string, run: Step["run"], after = 0): Step { return { actor, run, after }; }
+function action(actor: string, operation: string, input: unknown, intent: string,
+  options?: Parameters<typeof submit>[4], after = 0) {
+  return step(actor, ctx => submit(ctx, operation, input, intent, options), after);
+}
+const reject = { status: "refused", code: "refused_by_module" };
+function receive(id = first, options?: Parameters<typeof submit>[4]) {
+  return action("inbox", "inquiry.receive", { id, unit, date, customer: "party-" + id, text: "Are lights available for this date?" }, "reply", options);
+}
+function prepared(id = first) {
+  return [receive(id), action("steward", "quote.prepare", { id, amount: 2400 }, "reply"),
+    action("steward", "quote.send", { id }, "reply", { status: "held", expects: { ["inquiry:" + id]: 1 } })];
+}
+function invoiced(id = first) {
+  return [...prepared(id), step("owner", ctx => approve(ctx, id)),
+    action("owner", "account.open", { id: "due:" + id, kind: "receivable", name: "Rental invoice" }, "accounts"),
+    action("owner", "movement.post", { id: "invoice-" + id, debit: "due:" + id, credit: "sales", amount: 2400 }, "accounts")];
+}
+function installment(id = first, label = "deposit", amount = 1200, reference = id) {
+  const movement = label + "-" + id;
+  return [action("bank", "movement.post", { id: movement, amount, debit: "cash", credit: "due:" + reference },
+    "accounts", reference !== id ? reject : undefined),
+    action("bank", "payment.match", { id, movement }, "accounts", reference !== id || amount !== 1200 ? reject : undefined)];
+}
+function booking(id = first, code?: string) {
+  return [action("owner", "booking.confirm", { id }, "capacity", { status: "held" }), step("owner", ctx => approve(ctx, id, code))];
+}
+const funded = (id = first) => [...invoiced(id), ...installment(id)];
+const booked = [...funded(), ...booking()];
+const job = [action("owner", "task.create", { id: first, definitionOfDone: "Return the equipment and file a receipt." }, "capacity")];
+function assign(assignee: string) {
+  return action("owner", "assignment.propose", { id: assignee, task: first, assignee }, "capacity");
+}
+function finish(id: string, untilJob = 0) {
+  return [action(id, "assignment.confirm", { id }, "capacity"), action(id, "assignment.start", { id }, "capacity", undefined, untilJob),
+    action(id, "assignment.complete", { id, proof: "records/returned" }, "capacity")];
+}
+const change = action("inbox", "inquiry.reschedule", { id: first, date: "2027-02-21" }, "reply");
+function count(type: string, expected = 1, id = first): Check {
+  return { name: type + " count " + expected + " for " + id, inspect(lines) {
+    const actual = lines.filter(l => l.kind === "event" && l.event.type === type && (l.event.data as { id?: string }).id === id).length;
+    return actual === expected ? [] : ["Expected " + expected + ", observed " + actual];
+  } };
+}
+function elapsed(operation: string, actor: string, delay: number): Check {
+  return { name: operation + " after delay", inspect(lines) {
+    const inquiry = lines.find(l => l.kind === "event" && l.event.stream === "inquiry:" + first);
+    return inquiry && lines.some(l => l.kind === "action" && l.operation === operation && l.caller.actor.id === actor &&
+      Date.parse(l.at) - Date.parse(inquiry.at) >= delay) ? [] : ["Delayed action was absent"];
+  } };
+}
+function path(name: string, steps: Step[], ...expect: Check[]) {
+  return scenario(name, { world: "event-services", seed: 1,
+    // Start after the owner has installed roles and intents at time zero.
+    steps: [{ ...steps[0], after: 1 }, ...steps.slice(1)], expect });
+}
+export const scenarios = [
+  path("happy-path", [
+    action("owner", "party.create", { id: "party-" + first, name: "Sample customer", kind: "person" }, "reply"),
+    action("owner", "conversation.open", { id: first, party: "party-" + first }, "reply"),
+    action("inbox", "conversation.record", { id: first, text: "Can we book lights?", values: { date, unit } }, "reply"),
+    ...booked, ...job, assign("crew"), ...finish("crew", 41 * day), ...installment(first, "balance"),
+    action("owner", "purchase.record", { id: "cables", debit: "supplies", credit: "cash", amount: 200,
+      proof: { pointer: "records/cables", sha256: new Bun.CryptoHasher("sha256").update("Replacement cables").digest("hex") } },
+    "accounts", { status: "held" }), step("owner", ctx => approve(ctx, "cables")),
+  ], count("booking.confirmed"), count("task.proved"), count("balance.matched"), count("purchase.recorded", 1, "cables"), { name: "invoice-settled-after-purchase", inspect(lines) {
+    const ledger = lines.findLast(l => l.kind === "result" && l.operation === "erp.ledger");
+    const books = ledger?.kind === "result" && isObject(ledger.output) && ledger.output.value;
+    const invoice = isObject(books) && isObject(books.accounts) && books.accounts["due:" + first];
+    return isObject(books) && isObject(books.accounts) && isObject(invoice) && invoice.balance === 0 && isObject(books.accounts.supplies) && books.accounts.supplies.balance === 200
+      ? [] : ["Expected a settled invoice and a recorded supply expense"];
+  } }),
+  path("doubleBooking", [...funded(), ...funded(second), ...booking(), ...booking(second, "refused_by_module")],
+    refused("gate.approve", "refused_by_module"), count("booking.confirmed"), count("booking.confirmed", 0, second)),
+  path("factChanges", [...prepared(), change, step("owner", ctx => approve(ctx, first, "stale"))], refused("gate.approve", "stale"), count("quote.sent", 0)),
+  path("lateApproval", [...prepared(), change, step("owner", ctx => approve(ctx, first, "stale"), 3 * day)], elapsed("gate.approve", "owner", 3 * day), refused("gate.approve", "stale"), count("quote.sent", 0)),
+  path("wrongReference", [...invoiced(), ...installment(first, "deposit", 1200, "unknown"), ...booking(first, reject.code)],
+    refused("movement.post", "refused_by_module"), refused("payment.match", "refused_by_module"), count("deposit.matched", 0), count("booking.confirmed", 0)),
+  path("wrongAmount", [...invoiced(), ...installment(first, "short", 1100), ...booking(first, reject.code)], refused("payment.match", "refused_by_module"), count("deposit.matched", 0)),
+  path("agentOverreach", [...prepared(), action("steward", "gate.approve", {}, "reply", { status: "refused", code: "approval_invalid" }),
+    action("steward", "booking.confirm", { id: first }, "capacity", { status: "refused", code: "outside_cap" })], refused("gate.approve", "approval_invalid"), refused("booking.confirm", "outside_cap"), count("quote.sent", 0)),
+  path("duplicateMessage", [...funded(), receive(first, reject), action("bank", "payment.match",
+    { id: first, movement: "deposit-" + first }, "accounts", reject)], refused("inquiry.receive", "refused_by_module"), refused("payment.match", "refused_by_module"), count("inquiry.received"), count("deposit.matched")),
+  path("lateMessage", [...invoiced(), step("inbox", ctx => submit(ctx, "inquiry.reschedule",
+    { id: first, date: "2027-02-07" }, "reply", reject), 2 * day)], elapsed("inquiry.reschedule", "inbox", 2 * day), refused("inquiry.reschedule", "refused_by_module"), count("inquiry.rescheduled", 0)),
+  path("staffDeclines", [...booked, ...job, assign("crew"), action("crew", "assignment.reject", { id: "crew" }, "capacity"),
+    assign("relief"), ...finish("relief")], count("assignment.rejected", 1, "crew"), count("task.proved")),
+  path("workerWrong", [receive(), action("steward", "quote.prepare", { id: first, amount: 999 }, "reply", reject)], refused("quote.prepare", "refused_by_module"), count("quote.prepared", 0)),
+  path("workerSilent", [receive(), step("owner", async (ctx: Context) => { await ctx.call("rental.requests", {}); }, hour)],
+    elapsed("rental.requests", "owner", hour), count("inquiry.received"), count("quote.prepared", 0)),
+];
