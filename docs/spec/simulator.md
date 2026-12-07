@@ -69,7 +69,7 @@ Every world declares its reference list of border commands. Use an empty list fo
 
 A command name matches every submission. An entry of the form `{ operation, when }` matches when its predicate returns true for the submitted command's input. Write a pure predicate using the world's reference rules. A predicate that throws or returns anything other than a boolean fails the run with a finding in its report, and the command is treated as a border so nothing escapes the check.
 
-A world declares monthly `milestones` as a map from business names to event types. Acceptance checks each declared event in each simulated month. A world can leave occasional business outside its monthly milestones and test it in directed scenarios.
+A world declares its `milestones` as a map from business names to event types. Acceptance checks every milestone over 90 days for each seed. It also checks invariants in separate 30-day runs from an empty business. The first month must reach `firstMonthMilestones` if declared, or every milestone otherwise. Both periods report operating owner minutes per week, approval attempts per 30 days and bookings per 30 days.
 
 An **actor** is a state machine with probabilities and delays. It reacts to time and to what the system does, and acts through the port:
 

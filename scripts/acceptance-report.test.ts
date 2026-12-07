@@ -1,7 +1,7 @@
 import { actor, run, runPopulation, type Context } from "../packages/sim";
 import world from "../packages/sim/test/world";
 import { expect, test } from "bun:test";
-import { faultEvidence, monthFailures, measurePart, summarize } from "./acceptance-report";
+import { faultEvidence, periodFailures, measurePart, summarize } from "./acceptance-report";
 
 test("a failed part fails acceptance", async () => {
   const part = await measurePart("Verify", async () => { throw new Error("check failed"); });
@@ -14,6 +14,12 @@ test("a skipped deploy proof keeps its reason", async () => {
   expect(part.status).toBe("SKIP");
   expect(summarize([part]).passed).toBe(true);
   expect(summarize([part]).text).toContain("bash is missing");
+});
+
+test("quarter acceptance fails when a declared milestone never occurs", async () => {
+  const { populationPeriod } = await import("./population-acceptance");
+  const silent = { ...world, milestones: { job: "task.proved" }, actors: [] };
+  await expect(populationPeriod(silent, 90, 1)).rejects.toThrow("test seed 1 missing job");
 });
 
 const name = "workerSilent";
@@ -48,5 +54,5 @@ test("a failed invariant disqualifies an observed population fault", async () =>
 test("a missing monthly milestone identifies the world and seed", async () => {
   const result = await runPopulation(world, 30, 7);
   expect(result.report.passed).toBe(true);
-  expect(monthFailures({ job: "task.proved" }, result)).toEqual(["test seed 7 missing job"]);
+  expect(periodFailures({ job: "task.proved" }, result)).toEqual(["test seed 7 missing job"]);
 });

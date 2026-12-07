@@ -7,8 +7,10 @@ import { validateMeasurements, type WorldMeasurements } from "./measure";
 export type Border = string | { operation: string; when: (input: unknown) => boolean };
 
 export interface World {
-  /** Business milestone names and the events that prove them during a month. */
+  /** Business milestone names and the events that prove them over a quarter. */
   milestones?: Readonly<Record<string, string>>;
+  /** Milestones also required in the first 30 days. Defaults to all milestones. */
+  firstMonthMilestones?: readonly string[];
   measurements?: WorldMeasurements;
   coverage?: CoverPoints;
   faults?: Readonly<Record<string, number>>;

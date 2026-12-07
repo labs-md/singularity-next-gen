@@ -4,10 +4,11 @@ import { join } from "node:path";
 import type { FaultName } from "../packages/sim/world";
 import type { compare } from "../packages/sim/compare";
 import type { whatif } from "../packages/sim/fork";
+import { populationPeriod } from "./population-acceptance";
 import type { Part } from "./acceptance-report";
 
 await Promise.all(["json", "txt"].map(ext => rm("acceptance/report." + ext, { force: true })));
-const [rental, studio, { run, runPopulation }, { faultNames }, { faultEvidence, monthFailures, measurePart, summarize }] = await Promise.all([
+const [rental, studio, { run }, { faultNames }, { faultEvidence, measurePart, summarize }] = await Promise.all([
   import("../examples/event-services/world"), import("../examples/personal-training/world"),
   import("../packages/sim/runner"), import("../packages/sim/world"), import("./acceptance-report"),
 ]);
@@ -26,24 +27,6 @@ async function sim(args: string[]) {
   const label = args.includes("--scenario") ? "scenario " + args[args.indexOf("--scenario") + 1] : "sim " + args[0];
   await command(["bun", "packages/sim/cli.ts", ...args, "--out", scratch], label);
   return Bun.file(join(scratch, "report.json")).json();
-}
-
-async function months() {
-  const failures: string[] = [];
-  for (const world of worlds) {
-    const milestones = world.default.milestones;
-    if (!milestones || !Object.keys(milestones).length) throw new Error(world.default.name + " declares no milestones");
-    for (let seed = 1; seed <= 100; seed++) {
-      try {
-        const result = await runPopulation(world.default, 30, seed);
-        failures.push(...monthFailures(milestones, result));
-      } catch (error) {
-        failures.push(world.default.name + " seed " + seed + " " + String(error));
-      }
-    }
-  }
-  if (failures.length) throw new Error(failures.join("; "));
-  return "Both worlds reached every milestone and passed all checks over 30 days for each seed from 1 to 100.";
 }
 
 async function faults() {
@@ -90,7 +73,11 @@ try {
     await command(["bun", "run", "verify"]);
     return "Type checks, tests, fast regressions and public check passed.";
   }));
-  parts.push(await measurePart("Simulated months", months));
+  for (const days of [30, 90] as const) {
+    for (const { default: world } of worlds) {
+      parts.push(await measurePart(world.name + " over " + days + " days", () => populationPeriod(world, days, 100)));
+    }
+  }
   parts.push(await measurePart("Scenario fault coverage", faults));
   parts.push(await measurePart("Replay, what-if and compare", copies));
   parts.push(await measurePart("Shadow to live", async () => {

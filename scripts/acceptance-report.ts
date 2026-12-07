@@ -6,7 +6,7 @@ export function faultEvidence({ report, lines }: Result) {
   return report.passed ? lines.filter(line => line.kind === "fault") : [];
 }
 
-export function monthFailures(milestones: Readonly<Record<string, string>>, { report, lines }: Result) {
+export function periodFailures(milestones: Readonly<Record<string, string>>, { report, lines }: Result) {
   const prefix = report.world + " seed " + report.seed + " ";
   const events = new Set(lines.flatMap(l => l.kind === "event" && !l.historical ? [l.event.type] : []));
   return [...report.checks.flatMap(c => c.findings.map(f => prefix + c.name + ": " + f)),

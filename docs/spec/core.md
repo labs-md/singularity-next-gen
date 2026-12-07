@@ -258,7 +258,7 @@ The core is done when, in a clean clone, `bun install && bun run verify` passes,
 
 1. Every kernel rule in sections 2 to 4 has tests, including a tampered log that `verifyLog()` catches.
 2. The interface parity test passes for every operation.
-3. The example userspace runs end to end through the simulator: inquiry, quote, approval, booking, job, payment and purchase, over a simulated month, with every invariant holding across at least 100 seeds.
+3. Release acceptance runs both example worlds for 30 and 90 days on each of at least 100 seeds. Every run must satisfy its invariants. Each quarter must reach every declared milestone. For rentals this includes inquiry, quote, approval, deposit, booking, completed preparation and purchase. The first month must reach inquiry, quote and approval. The studio requires its full flow in both periods.
 4. Every fault in the fault list is injected by at least one scenario and handled without breaking an invariant.
 5. Replay, what-if and compare each run on the example and produce a report.
 6. A task moves from shadow to live in a scenario, and a premature switch is refused.

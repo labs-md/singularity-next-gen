@@ -122,7 +122,7 @@ whose approval deadlines have yet to pass.
 ### Release acceptance
 
 From a clean recursive clone, run `bun install && bun run acceptance`. The command runs verification,
-30 simulated days in both worlds for seeds 1 through 100, directed fault scenarios, replay, what-if,
+30 and 90 simulated days in both worlds for seeds 1 through 100, directed fault scenarios, replay, what-if,
 paired comparison, shadow activation, the context contract and the deployment proof.
 Each listed fault needs a matching scenario and an observed cover point for that fault.
 The deployment proof records a skip reason if a required executable is missing.

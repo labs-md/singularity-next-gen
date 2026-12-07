@@ -13,7 +13,9 @@ export default world({
   observations: ["rental.requests", "erp.ledger"].map(operation => ({ operation, input: {} })),
   faults: { duplicateMessage: 0.1, lateApproval: 0.1, workerSilent: 0.05, wrongAmount: 0.05,
     staffDeclines: 0.08, agentOverreach: 0.05, workerWrong: 0.05 },
-  milestones: { inquiry: "inquiry.received", quote: "quote.sent", approval: "gate.approved" },
+  milestones: { inquiry: "inquiry.received", quote: "quote.sent", approval: "gate.approved",
+    deposit: "deposit.matched", booking: "booking.confirmed", job: "task.proved", purchase: "purchase.recorded" },
+  firstMonthMilestones: ["inquiry", "quote", "approval"],
   measurements: rentalMeasurements,
   coverage: {
     ...faultCoverage,
