@@ -14,10 +14,12 @@ export const credentialCommands = new Map<string, Schema>([
 
 
 interface Credential { id: string; identity: string; principal?: string; expiresAt?: string }
+// A delegate's credential is tied to the exact delegation it was issued under.
+interface Stored extends Credential { digest: string; delegation?: number }
 function hash(text: string) { return createHash("sha256").update(text).digest(); }
 function current(space: Space, stream: string) {
   const last = space.readLatest({ stream }).at(-1);
-  if (last?.type === "credential.issued") return last.data as Credential & { digest: string };
+  if (last?.type === "credential.issued") return last.data as Stored;
 }
 
 export function authenticateCredential(space: Space, token: string, now: Date) {
@@ -27,8 +29,13 @@ export function authenticateCredential(space: Space, token: string, now: Date) {
   if (credential.expiresAt && Date.parse(credential.expiresAt) <= now.getTime()) return null;
   const records = kernelRecords(space);
   const actor = records.identity(credential.identity);
-  if (!actor?.active || (actor.kind !== "person" && (!credential.principal ||
-      !records.delegation(credential.identity, credential.principal)))) return null;
+  if (!actor?.active) return null;
+  if (actor.kind !== "person") {
+    // A revoked delegation ends its credentials for good: granting it again issues a new delegation,
+    // and old tokens do not come back.
+    const delegation = credential.principal ? records.delegation(credential.identity, credential.principal) : undefined;
+    if (!delegation || delegation.version !== credential.delegation) return null;
+  }
   return { actor: { id: credential.identity, kind: actor.kind }, principal: credential.principal ?? null };
 }
 
@@ -49,8 +56,11 @@ export function manageCredential(space: Space, command: Command, now: Date): Com
   if (type === "credential.revoke") {
     const credential = current(space, stream);
     if (!credential) return invalid("Expected an issued credential.");
-    if (!view.isOwner(actor.id) && !(credential.identity === actor.id || (credential.principal === actor.id &&
-        view.delegation(credential.identity, actor.id)))) return deny("Expected the credential holder or their delegator.");
+    // The holder, the person who issued it for their delegate, or an owner can revoke it, whatever
+    // state the delegation is in.
+    if (!view.isOwner(actor.id) && credential.identity !== actor.id && credential.principal !== actor.id) {
+      return deny("Expected the credential holder or their delegator.");
+    }
     return { status: "accepted", events: [record("credential.revoked", {}, 1)] } as const;
   }
   const target = view.identity(input.identity);
@@ -64,6 +74,8 @@ export function manageCredential(space: Space, command: Command, now: Date): Com
   }
   if (space.streamVersion(stream)) return invalid("Credential id already used.");
   const token = selector + "." + randomBytes(32).toString("base64url");
-  const event = record("credential.issued", { ...input, digest: hash(token).toString("hex") }, 0);
+  const delegation = target.kind === "person" ? undefined : view.delegation(input.identity, actor.id)!.version;
+  const event = record("credential.issued", { ...input, digest: hash(token).toString("hex"),
+    ...(delegation === undefined ? {} : { delegation }) }, 0);
   return { status: "accepted", events: [event], token } as const;
 }

@@ -30,7 +30,19 @@ test("credentials follow the holder, delegation, expiry and revocation", async (
     expect(kernel.authenticate(result.token)).toEqual({ actor: helper, principal: member.id });
     await run("delegation.revoke", delegated, member);
     expect(kernel.authenticate(result.token)).toBeNull();
-    expect((await run("credential.revoke", { id: issue.id })).status).toBe("accepted");
+    // Granting the delegation again does not bring the old token back.
+    await run("delegation.grant", { ...delegated, cap: permits }, member);
+    expect(kernel.authenticate(result.token)).toBeNull();
+    // Someone else cannot revoke it; the person who issued it can, even after the delegation changed.
+    await run("identity.register", { id: "other", kind: "person" });
+    await run("identity.assign", { id: "other", roles: ["member"] });
+    expect((await run("credential.revoke", { id: issue.id }, { kind: "person", id: "other" })).status).toBe("refused");
+    expect((await run("credential.revoke", { id: issue.id }, member)).status).toBe("accepted");
+    // A fresh token under the new delegation stops working when its principal is deactivated.
+    const again = await run("credential.issue", { ...issue, id: "delegated-again" }, member);
+    if (again.status !== "accepted" || !again.token) throw new Error("Expected a new delegate token");
+    expect(kernel.authenticate(again.token)).toEqual({ actor: helper, principal: member.id });
+
     const self = { id: "self", identity: member.id, expiresAt: new Date(1000).toISOString() };
     expect((await run("credential.issue", self)).status).toBe("refused");
     const person = await run("credential.issue", self, member);
@@ -42,6 +54,8 @@ test("credentials follow the holder, delegation, expiry and revocation", async (
     const { token: unused, ...rest } = person;
     expect(JSON.stringify(rest)).not.toContain(unused);
     expect((await run("credential.revoke", { id: self.id }, member)).status).toBe("accepted");
+    await run("identity.deactivate", { id: member.id });
+    expect(kernel.authenticate(again.token)).toBeNull();
   } finally {
     kernel.space.close();
     rmSync(dir, { recursive: true });

@@ -26,8 +26,8 @@ export interface IntentFields {
 
 const string: Schema = { type: "string" };
 const credentialIssued: Schema = { type: "object", properties: {
-  id: string, identity: string, principal: string, expiresAt: string, digest: string,
-}, optional: ["principal", "expiresAt"] };
+  id: string, identity: string, principal: string, expiresAt: string, digest: string, delegation: { type: "number" },
+}, optional: ["principal", "expiresAt", "delegation"] };
 const strings: Schema = { type: "array", items: string };
 const intentFields = { goal: string, why: string, check: string, owner: string, whatWouldChange: string };
 const fields = {
