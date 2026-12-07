@@ -47,15 +47,16 @@ The full picture, with each part and how it connects, is in [docs/architecture.m
 
 ## Principles
 
-1. **Intent is the root.** Anything that cannot name the intent it serves does not belong.
-2. **Events are the truth.** State is derived from the log and can be rebuilt for any point in time.
-3. **Facts carry versions.** Work built on a fact goes stale when the fact changes.
-4. **Only a person's own act clears the gate.** The log records who acted and on whose behalf.
-5. **No business words in the kernel.** Modules and drivers plug in.
-6. **One interface.** Anything the app can do, an agent can do, with the same permissions.
-7. **Simulator first.** Every change runs against simulated and replayed events before it touches real work.
-8. **Manual first.** A person runs the loop by hand before any of it is automated.
-9. **Minimal dependencies.** Each dependency has to earn its place.
+1. **The experience comes first.** Every screen, message and command should feel fast, calm and obvious. Our bar is the best software we use every day.
+2. **Intent is the root.** Anything that cannot name the intent it serves does not belong.
+3. **Events are the truth.** State is derived from the log and can be rebuilt for any point in time.
+4. **Facts carry versions.** Work built on a fact goes stale when the fact changes.
+5. **Only a person's own act clears the gate.** The log records who acted and on whose behalf.
+6. **No business words in the kernel.** Modules and drivers plug in.
+7. **One interface.** Anything the app can do, an agent can do, with the same permissions.
+8. **Simulator first.** Every change runs against simulated and replayed events before it touches real work.
+9. **Manual first.** A person runs the loop by hand before any of it is automated.
+10. **Minimal dependencies.** Each dependency has to earn its place.
 10. **Self-hosted.** Your records, history and context stay on machines you control.
 
 ## Repository layout

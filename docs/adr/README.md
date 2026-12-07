@@ -15,3 +15,4 @@ Each record states one decision, its context and its consequences.
 | [0009](0009-context-fabric-is-a-driver.md) | The context fabric is a driver, developed as its own project |
 | [0010](0010-self-hostable-platform.md) | A self-hostable platform |
 | [0011](0011-open-source-closed-contributions.md) | MIT licensed, contributions closed for now |
+| [0012](0012-the-experience-comes-first.md) | The experience comes first |
