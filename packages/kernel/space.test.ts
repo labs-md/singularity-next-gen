@@ -174,3 +174,8 @@ test("concurrent creators each append to one new space", async () => {
     expect(space.verifyLog()).toEqual({ ok: true });
   } finally { space.close(); }
 });
+
+test("an in-memory space uses a private memory journal", () => {
+  const space = openSpace(":memory:");
+  try { expect(space.storage().journalMode).toBe("memory"); } finally { space.close(); }
+});

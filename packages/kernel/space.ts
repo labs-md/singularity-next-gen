@@ -65,7 +65,7 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
     while (true) {
       try {
         const mode = db.query<{ journal_mode: string }, []>("PRAGMA journal_mode=WAL").get();
-        if (mode?.journal_mode !== "wal") throw new Error("Space requires WAL storage");
+        if (mode?.journal_mode !== (path === ":memory:" ? "memory" : "wal")) throw new Error("Space requires WAL storage");
         break;
       } catch (error) {
         if (!(error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") ||
