@@ -1,5 +1,6 @@
 import { isObject, validate, type Actor, type Command, type openKernel, type Schema } from "@singularity/kernel";
 import { commandInput, commandResult, credentialResult, jsonSchema, object, refusal, type JsonSchema } from "./schema";
+import { createDriver, SpaceContext } from "@singularity/context";
 
 export interface Caller { actor: Actor; principal: string | null }
 type Kernel = ReturnType<typeof openKernel>;
@@ -22,7 +23,11 @@ function projectionValue(value: unknown): unknown {
   return value;
 }
 
+// Provision a local space before serving authenticated operations.
+export function bootstrapSpace(kernel: Kernel, owner: string) { return kernel.bootstrap(owner); }
+
 export function operations(kernel: Kernel) {
+  const context = createDriver(new SpaceContext(kernel));
   type Handler = (input: Record<string, unknown>, caller: Caller) => unknown;
   const table = new Map<string, { operation: Operation; run: Handler }>();
   function add(operation: Operation, run: Handler) {
@@ -44,17 +49,21 @@ export function operations(kernel: Kernel) {
 
   function read(name: string, permission: string, description: string, schema: Schema, value: JsonSchema, run: Handler) {
     add({ name, permission, description, inputSchema: jsonSchema(schema), outputSchema: { oneOf: [object({ value }), refusal] } },
-      (args, caller) => kernel.space.transaction(() => {
-        const denied = kernel.checkPermission(caller.actor, caller.principal, permission);
-        if (denied) return denied;
-        try {
-          validate(schema, args);
-          return { value: projectionValue(run(args, caller)) };
-        } catch (error) {
-          if (error instanceof TypeError) return invalid(error.message);
-          throw error;
-        }
-      }));
+      async (args, caller) => {
+        const result = kernel.space.transaction(() => {
+          const denied = kernel.checkPermission(caller.actor, caller.principal, permission);
+          if (denied) return denied;
+          try {
+            validate(schema, args);
+            return { value: run(args, caller) };
+          } catch (error) {
+            if (error instanceof TypeError) return invalid(error.message);
+            throw error;
+          }
+        });
+        if (!("value" in result)) return result;
+        return { value: projectionValue(await result.value) };
+      });
   }
 
   for (const module of kernel.modules) {
@@ -63,6 +72,16 @@ export function operations(kernel: Kernel) {
         (args, caller) => query.run(kernel.space, args, caller.actor, caller.principal));
     }
   }
+  read("context.boot", "context.boot", "Read the caller's boot card.",
+    { type: "object", properties: { task: { type: "string" } }, optional: ["task"] }, { type: "object" },
+    (args, { actor, principal }) => context.boot({ id: actor.id, principal }, principal, args.task as string | undefined));
+  read("context.recall", "context.recall", "Find context the caller can read.",
+    { type: "object", properties: { query: { type: "string" }, limit: { type: "number" } }, optional: ["limit"] },
+    { type: "array", items: { type: "object" } }, (args, { actor, principal }) => {
+      const limit = args.limit as number | undefined;
+      if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 0)) throw new TypeError("Invalid limit.");
+      return context.recall({ id: actor.id, principal }, args.query as string, limit);
+    });
   const empty: Schema = { type: "object", properties: {} };
   const list = { type: "array", items: { type: "object" } };
   read("kernel.events", "kernel.events", "Read the full event log after a sequence number.",

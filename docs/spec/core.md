@@ -150,6 +150,11 @@ interface ContextDriver {
 - Knowledge pages live in the **Knowledge module** as events, so they have history and permissions like everything else. The context fabric indexes them, together with the rest of the log; it does not own them.
 - A shared **contract test suite** checks any driver. UNVRS publishes it next to the default driver, and Singularity runs it against whatever driver a space uses. The suite is itself tested: deliberately broken drivers must fail it.
 - An agent's reach in the context fabric is the same as everywhere else: its delegation cap and its principal's current roles. Permissions are checked on every call and on every push delivery.
+- The shared operations table exposes `context.boot({ task? })` and `context.recall({ query, limit? })`. Each requires its named permission. The interface takes the actor and principal from the authenticated caller.
+- A context host serves one space. Active intents require `intent.read` and contribute their goal and reason to boot. Pages use the same checks as `page.read`. Tasks and their proof require `work.tasks`. Each result identifies its source and version.
+- Capture requires an intent bound by the host and the `claim.record` permission. The Knowledge module records `claim.recorded`. Reading a claim requires `claim.read`. Claims keep their status when recalled and never appear in boot.
+- Resolvers are supplied by the host, keyed by pointer scheme. A page pointer uses the `page` scheme and the current stream version. Resolver credentials stay outside the space.
+- Push starts at the current log head. The host polls a kernel subscription and acknowledges each matching event after the driver finishes delivery. Unsubscribing releases the cursor.
 - Retrieved text is data. It is never treated as an instruction, and it is fenced whenever it is placed in a model prompt.
 
 ## 7. Userspaces

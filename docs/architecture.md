@@ -62,6 +62,8 @@ Context is not a layer. It runs through all of them. The kernel defines the cont
 | Resolve | Turn a pointer into content through a connector, using credentials that stay outside the context fabric. |
 | Push | When an event changes something, deliver the context to whoever acts next. |
 
+The interface uses the context host in `packages/context` for boot and recall. The host reads kernel and module events, checks current access and delivers push cards through kernel subscription cursors.
+
 ### Modules
 
 Modules are where business vocabulary lives. They decide commands and record events. They store nothing of their own: their tables are projections of the log.
@@ -106,6 +108,7 @@ Planned. Packages are added as their decisions are made.
 ```
 packages/
   kernel/        intents, command intake, gate, event log, catalog, projections, subscriptions
+  context/       Singularity host for the UNVRS driver
   nouns/         shared business nouns
   modules/       standard modules: crm, erp, work, knowledge
   workers/       harness contract and worker drivers

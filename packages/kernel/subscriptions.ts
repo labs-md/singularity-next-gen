@@ -5,10 +5,11 @@ export function subscriptions<T extends { seq: number }>(db: Database, present: 
   db.run(`CREATE TABLE IF NOT EXISTS subscriptions (
     name TEXT PRIMARY KEY, filter TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0
   )`);
-  return function subscribe(name: string, types: readonly string[]) {
+  return function subscribe(name: string, types: readonly string[], fromNow = false) {
     if (!name.trim() || !types.length) throw new Error("Expected a subscriber and event types");
     const filter = JSON.stringify([...new Set(types)].sort());
-    db.run("INSERT OR IGNORE INTO subscriptions(name, filter) VALUES (?, ?)", [name, filter]);
+    db.run(`INSERT OR IGNORE INTO subscriptions(name, filter, cursor)
+      SELECT ?, ?, CASE WHEN ? THEN head ELSE 0 END FROM space`, [name, filter, Number(fromNow)]);
     const stored = db.query<{ filter: string }, [string]>("SELECT filter FROM subscriptions WHERE name = ?").get(name)!;
     if (stored.filter !== filter) throw new Error("Subscriber already uses another filter");
 
@@ -24,6 +25,7 @@ export function subscriptions<T extends { seq: number }>(db: Database, present: 
       if (next()?.seq !== seq) throw new Error("Expected the next matching event");
       db.run("UPDATE subscriptions SET cursor = ? WHERE name = ?", [seq, name]);
     });
-    return { next, acknowledge: (seq: number) => acknowledge.immediate(seq) };
+    return { next, acknowledge: (seq: number) => acknowledge.immediate(seq),
+      remove: () => db.run("DELETE FROM subscriptions WHERE name = ?", [name]) };
   };
 }

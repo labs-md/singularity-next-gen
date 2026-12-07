@@ -50,10 +50,14 @@ export const knowledge = defineModule({
     run: (space, input, actor, principal) => readPage(space, input.id as string, actor, principal) ?? null,
   } },
   events: {
+    "claim.recorded": { v: 1, schema: object({ title: string, body: string }) },
     "page.created": { v: 1, schema: creation }, "page.revised": { v: 1, schema: revision },
     "page.linked": { v: 1, schema: link }, "page.permissionsset": { v: 1, schema: permissions },
   },
   commands: {
+    "claim.record": { schema: object({ title: string, body: string }), decide(_, { input, id }) {
+      return record("claim.recorded", "claim:" + id, input);
+    } },
     "page.create": { schema: creation, decide({ pages }, { input }) {
       if (!input.id.trim() || !input.title.trim()) return { refusal: "Expected a page id and title." };
       if (pages.has(input.id)) return { refusal: "Page already exists." };

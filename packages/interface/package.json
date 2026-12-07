@@ -5,6 +5,7 @@
   "exports": "./index.ts",
   "bin": { "sng": "./cli.ts" },
   "dependencies": {
+    "@singularity/context": "workspace:*",
     "@singularity/kernel": "workspace:*",
     "@singularity/modules": "workspace:*"
   }
