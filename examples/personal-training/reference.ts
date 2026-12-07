@@ -135,13 +135,15 @@ export const promises: Check = { name: "coach-slot-promised-once", inspect(lines
   return findings;
 } };
 
-// Each payment draws down the amount owed for a service or returned credits.
+// The built-in check proves an owner's signed approval for outgoing cash. This check binds what
+// actually left to the request that was approved, and to the service or credits that earned it.
 export const cash: Check = { name: "studio-disbursements", inspect(lines) {
-  const owed = new Map<string, number>();
+  const owed = new Map<string, number>(), holds = new Map<string, unknown>();
   const findings: string[] = [];
   for (const l of lines) {
     if (l.kind !== "event" || !isObject(l.event.data)) continue;
-    const { type, data, actor } = l.event;
+    const { type, data, actor, stream, command } = l.event;
+    if (type === "gate.held" && isObject(data.command) && data.command.type === "movement.post") holds.set(stream, data.command.input);
     if (type === "session.closed" && data.outcome === "attended") {
       const account = "fee-" + actor.id;
       owed.set(account, (owed.get(account) ?? 0) + 53);
@@ -152,6 +154,8 @@ export const cash: Check = { name: "studio-disbursements", inspect(lines) {
     }
     if (type === "movement.posted" && data.credit === "cash") {
       const account = String(data.debit), amount = Number(data.amount);
+      const request = holds.get("gate:" + command);
+      if (!request || canonicalJson(request) !== canonicalJson(data)) findings.push("Cash left that differs from the approved request");
       if (!(amount > 0 && amount <= (owed.get(account) ?? 0))) findings.push("Payment exceeds earned amount");
       owed.set(account, (owed.get(account) ?? 0) - amount);
     }

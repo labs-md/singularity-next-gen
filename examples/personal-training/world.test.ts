@@ -17,7 +17,14 @@ test("independent checks detect broken traces", () => {
   expect(promises.inspect([event("session.booked", { id: "a", ...slot }), event("session.booked", { id: "b", ...slot })]))
     .toEqual(["Two promises for coach-dawn at " + slot.slot]);
   const withdrawal = event("movement.posted", { debit: "fee-coach-dawn", credit: "cash", amount: 53 });
-  expect(cash.inspect([withdrawal])).toEqual(["Payment exceeds earned amount"]);
+  expect(cash.inspect([withdrawal])).toEqual(["Cash left that differs from the approved request", "Payment exceeds earned amount"]);
+  // An approved fee of 53 must not let a different amount leave.
+  const fee = { debit: "fee-coach-dawn", credit: "cash", amount: 53 };
+  const earned = event("session.closed", { id: "s", outcome: "attended" }, "coach-dawn");
+  const hold = event("gate.held", { command: { type: "movement.post", input: fee } });
+  const held: Line = hold.kind === "event" ? { ...hold, event: { ...hold.event, stream: "gate:example" } } : hold;
+  expect(cash.inspect([earned, held, event("movement.posted", fee)])).toEqual([]);
+  expect(cash.inspect([earned, held, event("movement.posted", { ...fee, amount: 40 })])).toEqual(["Cash left that differs from the approved request"]);
   const observations: Line[] = ["studio.sessions", "studio.credits"].map(operation => ({
     kind: "result", at, caller, operation, output: { value: operation.endsWith("credits") ? { invented: 2 } : {} },
   }));

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { defineModule, isObject } from "@singularity/kernel";
-import { run } from "../index";
+import { defineModule, isObject, type Command } from "@singularity/kernel";
+import { approvals, run, type Line } from "../index";
 import world, { scenarios } from "./world";
 
 // This ledger posts every movement immediately, including withdrawals.
@@ -40,7 +40,58 @@ test("only outgoing cash needs approval", async () => {
   }
 });
 
-test("invalid border conditions identify the command and the error", async () => {
-  await expect(post("cash", () => { throw new Error("invalid account"); })).rejects.toThrow(/movement\.post.*invalid account/);
-  await expect(post("cash", () => "yes" as unknown as boolean)).rejects.toThrow(/movement\.post.*boolean/);
+test("a broken border condition fails the run with a report, and the command is still checked", async () => {
+  for (const [when, message] of [[() => { throw new Error("invalid account"); }, /movement\.post threw: .*invalid account/],
+    [() => "yes" as unknown as boolean, /movement\.post must return a boolean/]] as const) {
+    const { report } = await post("fees", when as (input: unknown) => boolean);
+    expect(report.passed).toBe(false);
+    const check = report.checks.find(c => c.name === "border-commands-have-signed-approval");
+    expect(check?.findings).toContainEqual(expect.stringMatching(message));
+    // Treated as a border, the unheld movement is reported as well.
+    expect(check?.findings).toContain("Border command accepted without a hold: movement.post");
+  }
+});
+
+// A ledger that holds outgoing cash for approval, as a real one should.
+const gated = defineModule({
+  name: "ledger", projections: {},
+  events: { "movement.posted": { v: 1, schema: { type: "json" } } },
+  commands: { "movement.post": {
+    schema: { type: "json" }, border: (_, cmd) => isObject(cmd.input) && cmd.input.credit === "cash",
+    decide: (_, cmd) => ({ events: [{ type: "movement.posted", v: 1, stream: "ledger", data: cmd.input }] }),
+  } },
+});
+async function approvedPayout() {
+  const when = (input: unknown) => isObject(input) && input.credit === "cash";
+  return run({ ...world, userspace: [gated], actors: [], borders: [{ operation, when }] }, {
+    ...scenarios[0], expect: [], steps: [{ actor: "owner", async run(ctx) {
+      await ctx.command("intent.set", { id: "goal", owner: "owner", goal: "Pay fees",
+        why: "Pay what is owed", check: "Read the ledger", whatWouldChange: "Missing entry" });
+      await ctx.command("identity.registerkey", ctx.key!.registration);
+      await ctx.command(operation, { debit: "fees", credit: "cash", amount: 53 }, { intent: "goal" });
+      const held = await ctx.call("gate.held", {});
+      if (!isObject(held) || !Array.isArray(held.value)) throw new Error("Expected held commands");
+      const [request] = held.value as { command: Command; spaceId: string }[];
+      await ctx.command("gate.approve", ctx.key!.proof(request!.spaceId, request!.command), { intent: "goal" });
+    } }],
+  });
+}
+
+test("a conditional border held and then approved passes", async () => {
+  const { report, lines } = await approvedPayout();
+  expect(lines.filter(l => l.kind === "event" && l.event.type === "movement.posted")).toHaveLength(1);
+  expect(report.checks.flatMap(c => c.findings)).toEqual([]);
+  expect(report.passed).toBe(true);
+});
+
+test("a held command that differs from what was submitted is caught, even with a valid signature", async () => {
+  const { lines } = await approvedPayout();
+  const check = approvals([{ operation, when: input => isObject(input) && input.credit === "cash" }]);
+  const tampered: Line[] = lines.map(l => {
+    if (l.kind !== "event" || l.event.type !== "gate.held" || !isObject(l.event.data) || !isObject(l.event.data.command)) return l;
+    const command = l.event.data.command;
+    return { ...l, event: { ...l.event, data: { ...l.event.data, command: { ...command, input: { ...command.input as object, amount: 40 } } } } };
+  });
+  expect(check.inspect(lines)).toEqual([]);
+  expect(check.inspect(tampered)).toContainEqual(expect.stringMatching(/^Held command differs from what was submitted: movement\.post/));
 });

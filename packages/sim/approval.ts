@@ -1,5 +1,5 @@
 import { createPublicKey, verify } from "node:crypto";
-import { approvalDigest, isObject, type Command } from "@singularity/kernel";
+import { approvalDigest, canonicalJson, isObject, type Command } from "@singularity/kernel";
 import type { Check } from "./invariants";
 import type { Border } from "./world";
 
@@ -8,19 +8,28 @@ import type { Border } from "./world";
 // that skipped the gate for a border command is caught even though nothing was ever held.
 // The kernel writes the released events and the approval receipt in one transaction.
 export function approvals(borders: readonly Border[]): Check {
+  // A condition that fails is reported, and the command is treated as a border so nothing escapes.
+  const broken = new Set<string>();
   function crosses(operation: string, envelope: unknown) {
     return borders.some(border => {
       if (typeof border === "string") return border === operation;
       if (border.operation !== operation) return false;
-      let matches: boolean;
       try {
-        matches = border.when(isObject(envelope) ? envelope.input : undefined);
+        const matches: unknown = border.when(isObject(envelope) ? envelope.input : undefined);
+        if (typeof matches === "boolean") return matches;
+        broken.add("Border condition for " + operation + " must return a boolean");
       } catch (error) {
-        throw new Error("Border condition for " + operation + " threw: " + String(error));
+        broken.add("Border condition for " + operation + " threw: " + String(error));
       }
-      if (typeof matches !== "boolean") throw new Error("Border condition for " + operation + " must return a boolean");
-      return matches;
+      return true;
     });
+  }
+  // What a person is asked to approve must be exactly what was submitted.
+  function sameCommand(held: unknown, action: { operation: string; input: unknown; caller: { actor: unknown; principal: unknown } }) {
+    if (!isObject(held) || !isObject(action.input)) return false;
+    return held.id === action.input.id && held.type === action.operation &&
+      canonicalJson(held.input ?? null) === canonicalJson(action.input.input ?? null) &&
+      canonicalJson(held.actor) === canonicalJson(action.caller.actor) && (held.principal ?? null) === (action.caller.principal ?? null);
   }
   return {
   name: "border-commands-have-signed-approval",
@@ -41,6 +50,7 @@ export function approvals(borders: readonly Border[]): Check {
     let submitted: unknown;
     let submittedTask = false;
     let heldBorder: { operation: string; gateHeld: boolean } | undefined;
+    let borderAction: { operation: string; input: unknown; caller: { actor: unknown; principal: unknown } } | undefined;
     // A border command for a task in shadow mode is accepted as a proposal: the interaction must
     // then record shadow proposals and nothing else.
     let proposed: { operation: string; proposals: number; other: boolean } | undefined;
@@ -58,6 +68,7 @@ export function approvals(borders: readonly Border[]): Check {
         submitted = isObject(line.input) ? line.input.id : undefined;
         submittedTask = isObject(line.input) && isObject(line.input.task);
         submittedBorder = crosses(line.operation, line.input);
+        borderAction = submittedBorder ? line : undefined;
         if (typeof submitted === "string") {
           if (submittedBorder) borderCommands.add(submitted);
           else borderCommands.delete(submitted);
@@ -87,7 +98,12 @@ export function approvals(borders: readonly Border[]): Check {
         else proposed.other = true;
       }
       if (heldBorder) {
-        if (type === "gate.held") heldBorder.gateHeld = true;
+        if (type === "gate.held") {
+          heldBorder.gateHeld = true;
+          if (borderAction && isObject(data) && !sameCommand(data.command, borderAction)) {
+            findings.push("Held command differs from what was submitted: " + heldBorder.operation + " at event " + seq);
+          }
+        }
         else findings.push("Held border command changed the space before approval: " + heldBorder.operation + " at event " + seq);
       }
       if (type === "identity.keyregistered" && isObject(data) && typeof data.publicKey === "string") {
@@ -126,7 +142,7 @@ export function approvals(borders: readonly Border[]): Check {
       }
     }
     endInteraction();
-    return findings;
+    return [...broken, ...findings];
   },
   };
 }
