@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { run, runPopulation } from "./runner";
 import { regress, regressionText } from "./regress";
 import { reportText } from "./report";
+import { validateMeasurements } from "./measure";
 import type { Scenario } from "./scenario";
 import { validateFaults, type World } from "./world";
 import { replay, whatif } from "./fork";
@@ -45,6 +46,8 @@ async function main() {
       ? join(import.meta.dir, "../../examples", selectedWorld, "world.ts") : selectedWorld;
     const loaded = await import(pathToFileURL(resolve(source)).href) as { default: World; scenarios: Scenario[] };
     validateFaults(loaded.default);
+    // Check measurement names once, before any run, even for a world not built with world().
+    validateMeasurements(loaded.default.measurements);
     return loaded;
   }
   async function forkWorld(name: string) {

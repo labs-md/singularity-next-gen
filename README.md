@@ -99,21 +99,24 @@ messages, delayed approvals and silent workers occur at the rates in the world d
 At the end of the requested period the simulator stops processing arrivals and checks the final state.
 
 Simulated spaces run in memory. Use `--space FILE` with a single scenario or population
-to save a database and its projections for inspection. Use a new filename.
+to save a database and its projections for inspection. Use a new filename. Replay and what-if read a
+saved space through a single copy and never write to the source or its side files.
 
 Each world can supply a `measurements.count(lines)` function that returns named counts or totals.
-Use `defineMeasurements(count, ratios)` to check each numerator and denominator name against those totals. Regression adds
+Use `defineMeasurements(count, ratios)` to check each numerator and denominator name against those totals. A count that
+reuses a built-in name, or a rate that names a missing count, is refused when the world loads. Regression adds
 the observed totals before dividing. A zero denominator gives an undefined rate.
 
-Event-services measures minutes to the first sent quote. Replies timestamped before their inquiry
-count as invalid responses and are excluded from the average. Conversion counts distinct inquiries
+Event-services measures minutes to the first sent quote. Replies timestamped before their inquiry,
+or recorded with no earlier inquiry, count as invalid responses and are excluded from the average. Conversion counts distinct inquiries
 with confirmed bookings. The booking invariants require a matched deposit for each confirmation.
 Owed and overdue amounts sum outstanding debt per receivable. Credit balances appear separately
 as overpayments. An invoice becomes overdue after its UTC service day. Money is in minor units.
 
 Owner attention estimates one minute per personal approval attempt and two per other personal
 command. Commands in an actor's one-time `setup` count toward setup minutes. Weekly attention
-divides operating minutes by elapsed simulated weeks. Waiting holds count unresolved requests
+divides operating minutes by elapsed simulated weeks, using only runs of at least seven simulated days; a shorter
+run reports no weekly figure, and pooled reports leave short runs out of it while their raw totals still count. Waiting holds count unresolved requests
 whose approval deadlines have yet to pass.
 
 ### Replay and compare changes
