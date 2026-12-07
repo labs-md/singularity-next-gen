@@ -96,8 +96,8 @@ defineModule({
 
 - **Identities** (people, agents, code, connectors), **roles**, **delegations** and **intents** are kernel streams, written through kernel commands and recorded as events.
 - **Authority comes from people.** Only a person acts on their own authority. Agents, code and connectors always act for a person, through a delegation from that person, and only inside both the delegation's cap and the person's current roles. A delegation stops counting when either side is deactivated.
-- **Only the principal delegates.** A person can grant or revoke delegations of their own authority, never someone else's, and never beyond their own roles.
-- **Owners.** A new space is set up once, on an empty log, with its first person holding the `owner` role, which permits every command type (`*`).
+- **Only the principal delegates.** A person, acting in person, can grant or revoke delegations of their own authority, never someone else's, and never beyond their own roles. An agent can never manage delegations, including its own.
+- **Owners.** A new space is set up once, on an empty log, with its first person holding the `owner` role, which permits every command type (`*`). Only a person can hold a role that permits everything.
 - **Ownership is protected.** Only an owner, acting in person, can change anything that creates, removes or reshapes an owner: a role that permits everything, assigning roles to an owner or assigning such a role, and deactivating an owner. A space always keeps at least one active owner: any change that would leave none is refused.
 - **Approval keys are personal.** Only a person, acting in person, can register an approval key, and only for themselves, because a key lets its holder approve as that person.
 - **Intents** have goal, why, how it is checked, owner and what would change it. `intent.set`, `intent.changed` and `intent.retired` give direction a history.
