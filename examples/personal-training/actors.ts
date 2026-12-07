@@ -40,6 +40,14 @@ async function arrival(ctx: Context) {
 }
 export const clients = population("client", { count: 2, interval: 2 * day,
   start(ctx) { ctx.after(1, arrival); }, on: {
+    async "session.confirmed"(ctx, event) {
+      if (!ctx.populationRun || event.streamVersion !== 2) return;
+      const { id } = event.data as { id: string };
+      const row = event.data as { client: string; slot: string };
+      if (row.client !== ctx.caller.actor.id || !ctx.fault("factChanges")) return;
+      const slot = new Date(Date.parse(row.slot) + day).toISOString();
+      ctx.after(120_000, ctx => send(ctx, "session.move", { id, slot }));
+    },
     "session.booked"(ctx, event) {
       const row = event.data as { id: string; client: string; slot: string };
       if (!ctx.populationRun || row.client !== ctx.caller.actor.id || ctx.random.draw() >= 0.12) return;
@@ -100,11 +108,20 @@ export const coaches = Object.keys(hours).map(coach => actor(coach, { on: {
     if (!ctx.populationRun || row.coach !== coach) return;
     if (ctx.fault("staffDeclines")) return send(ctx, "session.decline", { id: row.id });
     await send(ctx, "session.confirm", { id: row.id });
+  },
+  async "session.moved"(ctx, event) {
+    if (!ctx.populationRun) return;
+    const { id } = event.data as { id: string };
+    if ((event.data as { coach: string }).coach === coach) await send(ctx, "session.confirm", { id });
+  },
+  async "session.confirmed"(ctx, event) {
+    if (!ctx.populationRun || event.actor.id !== coach) return;
+    const row = event.data as { id: string; slot: string };
     const draw = ctx.random.draw();
     const outcome = draw < 0.2 ? "absent" : "attended";
     ctx.after(Date.parse(row.slot) - ctx.now().getTime(), async ctx => {
       const result = await ctx.command("session.close", { id: row.id, outcome }, { intent });
-      if (isObject(result) && (result.status === "accepted" || result.message === "Only the assigned coach can close a confirmed session.")) return;
+      if (isObject(result) && (result.status === "accepted" || result.message === "Only the assigned coach can close a confirmed session." || result.message === "Session has not started.")) return;
       throw new Error("Unexpected attendance result.");
     });
   },
@@ -128,7 +145,7 @@ async function setup(ctx: Context) {
     await admin("identity.register", { id, kind });
     await admin("delegation.grant", { agent: id, principal: "owner", cap });
   }
-  await send(ctx, "seat.create", { id: "desk", holder: "desk-worker", area: "scheduling", intents: [intent], budget: 20,
+  await send(ctx, "seat.create", { id: "desk", holder: "desk-worker", area: "scheduling", intents: [intent], budget: 3,
     tasks: ["session.book", "reminder.draft"].map(type => ({ type, mode: "shadow" })) });
   for (const id of ["cash", "earned", ...clients.map(c => "advance-" + c.name), ...coaches.map(c => "fee-" + c.name)]) {
     await send(ctx, "account.open", { id, kind: id === "cash" ? "cash" : "general", name: id });
@@ -139,22 +156,28 @@ async function setup(ctx: Context) {
   }
 }
 export const owner = actor("owner", { setup, resume: ctx => send(ctx, "identity.registerkey", ctx.key!.registration), on: {
-  "package.matched"(ctx, event) {
+  async "conversation.recorded"(ctx, event) {
     if (!ctx.populationRun) return;
-    const { client, movement } = event.data as { movement: string; client: string };
-    const rows = bookings(ctx, movement, client);
+    const { values } = event.data as { values: { id: string; client: string } };
+    const credits = await ctx.call("studio.credits", {});
+    if (isObject(credits) && isObject(credits.value) && !credits.value[values.client]) {
+      const [row] = bookings(ctx, values.id, values.client);
+      await send(ctx, "session.book", row, "refused", undefined, "No available package credit.");
+    }
+  },
+  "shadow.proposed"(ctx, event) {
+    if (!ctx.populationRun) return;
+    const { task, caseId, proposal } = event.data as {
+      task: string; caseId: string; proposal: { input: { id: string; slot?: string } };
+    };
     ctx.after(60_000, async ctx => {
-      for (const row of rows) {
-        // The owner sometimes agrees a later day with the client during review.
-        if (ctx.random.draw() < 0.12) row.slot = new Date(Date.parse(row.slot) + day).toISOString();
-        await send(ctx, "session.book", row, "accepted", selection("session.book", row.id));
+      const row = { ...proposal.input };
+      if (row.slot && ctx.random.draw() < 0.12) row.slot = new Date(Date.parse(row.slot) + day).toISOString();
+      await send(ctx, task, row, "accepted", selection(task, caseId));
+      if (task === "session.book" && row.id.endsWith("-1") && ctx.fault("doubleBooking")) {
+        await send(ctx, task, { ...row, id: row.id + "-duplicate" }, "refused", undefined, "Coach slot taken.");
       }
     });
-  },
-  "session.confirmed"(ctx, event) {
-    if (!ctx.populationRun) return;
-    const { id } = event.data as { id: string };
-    ctx.after(60_000, ctx => send(ctx, "reminder.draft", { id }, "accepted", selection("reminder.draft", id + "-" + event.streamVersion)));
   },
   async "session.closed"(ctx, event) {
     if (!ctx.populationRun) return;

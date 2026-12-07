@@ -62,3 +62,23 @@ test("the same population repeats its shadow cases and trace", async () => {
   expect(first.report.traceHash).toBe(second.report.traceHash);
 });
 
+
+test("a quarter of studio activity hits every fault", async () => {
+  const { report } = await runPopulation(world, 90, 1);
+  expect(report.checks.filter(check => check.findings.length)).toEqual([]);
+  expect(report.coverage.filter(point => point.hit).map(point => point.name).sort()).toEqual([
+    "client.changed-time", "coach.declined", "desk.budget-exhausted", "payment.unfunded-booking", "payment.unmatched", "slot.conflict",
+  ]);
+});
+
+test("seeds change the requested appointment time", async () => {
+  const scenario = scenarios.find(s => s.name === "factChanges")!;
+  const slots = new Set<string>();
+  for (const seed of [1, 2, 3, 4]) {
+    const { lines } = await run(world, scenario, seed);
+    const moved = lines.find(line => line.kind === "event" && line.event.type === "session.moved");
+    if (moved?.kind === "event") slots.add((moved.event.data as { slot: string }).slot);
+  }
+  expect(slots.size).toBeGreaterThan(1);
+});
+

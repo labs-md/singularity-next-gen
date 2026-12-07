@@ -60,8 +60,8 @@ export const studio = defineModule({
   name: "studio", projections: { sessions, credits, receipts, movements: erp.projections.movements },
   events: {
     "package.matched": { v: 1, schema: match }, "package.returned": { v: 1, schema: returned },
-    "session.booked": { v: 1, schema: booking }, "session.moved": { v: 1, schema: change },
-    "session.confirmed": { v: 1, schema: byId }, "session.declined": { v: 1, schema: byId },
+    "session.booked": { v: 1, schema: booking }, "session.moved": { v: 1, schema: { ...booking, optional: ["coach", "client"] } },
+    "session.confirmed": { v: 1, schema: { ...booking, optional: ["coach", "client", "slot"] } }, "session.declined": { v: 1, schema: byId },
     "session.closed": { v: 1, schema: outcome }, "session.charged": { v: 1, schema: clientOnly },
     "session.released": { v: 1, schema: byId },
     "reminder.drafted": { v: 1, schema: byId }, "session.cancelled": { v: 1, schema: byId },
@@ -88,7 +88,7 @@ export const studio = defineModule({
       const row = sessions.get(input.id);
       if (!row || !active(row) || ![row.client, row.coach].includes(actor.id)) return { refusal: "Expected the client or coach of an open session." };
       const refusal = slotError(sessions, row.coach, input.slot, now, row.id);
-      return refusal ? { refusal } : record("session.moved", "session:" + row.id, input);
+      return refusal ? { refusal } : record("session.moved", "session:" + row.id, { ...input, client: row.client, coach: row.coach });
     } },
     "session.cancel": { schema: byId, decide({ sessions }, { input, actor }, { now }) {
       const row = sessions.get(input.id);
@@ -118,7 +118,8 @@ function coachDecision(type: string) {
   return { schema: byId, decide({ sessions }: { sessions: Map<string, Session> }, { actor, input }: { actor: { id: string }; input: { id: string } }) {
     const row = sessions.get(input.id);
     if (row?.state !== "pending" || actor.id !== row.coach) return { refusal: "Expected the assigned coach of a pending session." };
-    return record(type, "session:" + row.id, input);
+    return record(type, "session:" + row.id, type === "session.confirmed"
+      ? { ...input, client: row.client, coach: row.coach, slot: row.slot } : input);
   } };
 }
 

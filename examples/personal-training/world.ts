@@ -11,13 +11,14 @@ export default world({
   userspace: space.modules, actors: [owner, coaches, clients, steward, bank, bookkeeper],
   // ERP movements cross a border only when they credit cash. The cash invariant checks those.
   borders: [], observations: ["studio.sessions", "studio.credits", "erp.ledger"].map(operation => ({ operation, input: {} })),
-  faults: { lateMessage: 0.15, wrongReference: 0.1, staffDeclines: 0.12 },
+  faults: { lateMessage: 0.15, wrongReference: 0.1, staffDeclines: 0.12, factChanges: 0.25, doubleBooking: 0.25 },
   invariants: [scoreboard, promises, cash], measurements: studioMeasurements,
   coverage: {
+    "desk.budget-exhausted": l => l.kind === "result" && l.caller.actor.id === "desk-worker" && isObject(l.output) && l.output.code === "budget_exhausted",
     "slot.conflict": l => l.kind === "result" && isObject(l.output) && l.output.message === "Coach slot taken.",
     "coach.declined": l => l.kind === "event" && l.event.type === "session.declined",
     "payment.unfunded-booking": l => l.kind === "result" && isObject(l.output) && l.output.message === "No available package credit.",
-    "payment.unmatched": l => l.kind === "result" && l.operation === "package.match" && isObject(l.output) && l.output.status === "refused",
+    "payment.unmatched": l => l.kind === "result" && l.operation === "package.match" && isObject(l.output) && l.output.message === "No unused receipt for this client and package.",
     "client.changed-time": l => l.kind === "event" && l.event.type === "session.moved" && l.event.actor.id.startsWith("client-"),
   },
 });

@@ -9,7 +9,12 @@ function act(actor: string, type: string, input: unknown, message?: string, afte
   return { actor, after, run: ctx => send(ctx, type, input, message ? "refused" : "accepted", undefined, message) };
 }
 const receipt = act("bank", "movement.post", payment("receipt", client));
-const match = act("books", "package.match", { client, movement: "receipt" });
+const match: Step = { actor: "books", async run(ctx) {
+  const input = { client, movement: "receipt" };
+  await send(ctx, "package.match", input);
+  // A repeated notice must never create another package.
+  if (ctx.random.draw() < 0.5) await send(ctx, "package.match", input, "refused");
+} };
 const book = act("owner", "session.book", row);
 const confirm = act(coach, "session.confirm", id);
 const funded = [receipt, match];
@@ -37,6 +42,11 @@ export const scenarios = [
   path("client-cannot-match", [receipt,
     { actor: client, run: ctx => send(ctx, "package.match", { movement: "receipt", client }, "refused") }]),
   path("desk-cannot-return", [...funded, { actor: "desk-worker", run: ctx => send(ctx, "package.return", { client }, "refused") }]),
+  path("desk-budget", [...booked, ...[1, 2, 3, 4].map(n => ({
+    actor: "desk-worker", run: (ctx: Parameters<typeof send>[0]) => send(ctx, "reminder.draft", id,
+      n === 4 ? "refused" : "accepted", { seat: "desk", type: "reminder.draft", caseId: "case-" + n },
+      n === 4 ? "The seat has spent its daily budget." : undefined),
+  }))]),
   path("doubleBooking", [...booked, act("owner", "session.book", { ...row, id: "second" }, "Coach slot taken.")]),
   path("staffDeclines", [...funded, book, act(coach, "session.decline", id),
     act("owner", "session.book", { ...row, id: "replacement" })]),
@@ -45,7 +55,9 @@ export const scenarios = [
   path("wrongReference", [act("bank", "movement.post", payment("receipt", "client-2")),
     act("books", "package.match", { client, movement: "receipt" }, "No unused receipt for this client and package."),
     act("owner", "session.book", row, "No available package credit.")]),
-  path("factChanges", [...booked, act(client, "session.move", later),
+  path("factChanges", [...booked, { actor: client, run: ctx => send(ctx, "session.move", {
+    ...id, slot: new Date(Date.parse(later.slot) + Math.floor(ctx.random.draw() * 7) * day).toISOString(),
+  }) },
     close("attended", coach, "Only the assigned coach can close a confirmed session."), confirm,
     act(coach, "session.move", { ...later, slot: "2027-01-07T09:00:00.000Z" }), confirm,
     close("absent", coach, undefined, 3 * day + 9 * 3_600_000)]),
