@@ -125,6 +125,14 @@ defineModule({
 - Exposed three ways from that table, with no hand-written per-client code: a **CLI** (`sng`), an **HTTP** API (JSON over `Bun.serve`) and an **MCP** server over stdio (JSON-RPC, implemented in-house).
 - A **parity test** runs the same scripted session through all three and compares results, including refusals.
 
+### Caller authentication
+
+HTTP accepts a bearer token for one active identity. A non-person's token also names the person they act for. That delegation must still be active. Each operation checks current permissions. The CLI and MCP over stdio trust the local process configuration on the person's own machine.
+
+A person with the corresponding command permission can issue or revoke a credential for themselves or a current delegate acting for them. An owner can revoke any credential. Each credential has a unique id and can have a UTC expiry. The kernel returns the random bearer secret once. Only its SHA-256 digest is recorded with the credential in the issue event. Authentication compares digests in constant time. A revocation event invalidates the credential.
+
+HTTP checks the socket address rate limit, authenticates, then checks the token rate limit before routing. Each server process allows 600 requests per address and 120 per token per minute. Requests over either limit receive JSON 429. An unauthenticated request within the address limit receives JSON 401 on every path and method. Authenticated operation requests have a 64 KiB body limit and receive JSON 413 if they exceed it. Run remote clients through a trusted TLS proxy on a private network. The address limit applies to the proxy's socket address.
+
 ## 6. Context contract
 
 *Settles: [What exactly is the context contract between the kernel and the context fabric?](https://github.com/labs-md/singularity-next-gen/issues/8)*

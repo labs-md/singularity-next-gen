@@ -1,5 +1,5 @@
 import { isObject, validate, type Actor, type Command, type openKernel, type Schema } from "@singularity/kernel";
-import { commandInput, commandResult, jsonSchema, object, refusal, type JsonSchema } from "./schema";
+import { commandInput, commandResult, credentialResult, jsonSchema, object, refusal, type JsonSchema } from "./schema";
 
 export interface Caller { actor: Actor; principal: string | null }
 type Kernel = ReturnType<typeof openKernel>;
@@ -32,7 +32,7 @@ export function operations(kernel: Kernel) {
 
   for (const [name, schema] of kernel.commands) {
     add({ name, permission: name, description: "Submit the " + name + " command to the kernel.",
-      inputSchema: commandInput(schema), outputSchema: commandResult }, (args, caller) => {
+      inputSchema: commandInput(schema), outputSchema: name === "credential.issue" ? credentialResult : commandResult }, (args, caller) => {
       const { id, intent, expects, expiresAt, input, ...extra } = args;
       if (Object.keys(extra).length || typeof id !== "string" || !isObject(expects) ||
           (intent !== null && (!isObject(intent) || typeof intent.id !== "string" || Object.keys(intent).length !== 1)) ||

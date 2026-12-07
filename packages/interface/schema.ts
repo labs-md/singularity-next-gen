@@ -22,6 +22,10 @@ export const commandResult = { oneOf: [
   object({ status: { const: "held" } }), refusal,
 ] };
 
+export const credentialResult = { oneOf: [
+  object({ status: { const: "accepted" }, events: { type: "array", items: { type: "object" } }, token: string }), refusal,
+] };
+
 export function commandInput(schema: Schema) {
   return object({
     id: string, intent: { anyOf: [object({ id: string }), { type: "null" }] },

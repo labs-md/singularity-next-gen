@@ -1,4 +1,5 @@
 import type { EventCatalog } from "./catalog";
+
 import type { Schema } from "./json";
 import type { Actor, Space } from "./space";
 
@@ -24,6 +25,9 @@ export interface IntentFields {
 }
 
 const string: Schema = { type: "string" };
+const credentialIssued: Schema = { type: "object", properties: {
+  id: string, identity: string, principal: string, expiresAt: string, digest: string,
+}, optional: ["principal", "expiresAt"] };
 const strings: Schema = { type: "array", items: string };
 const intentFields = { goal: string, why: string, check: string, owner: string, whatWouldChange: string };
 const fields = {
@@ -31,6 +35,7 @@ const fields = {
   "gate.approved": { device: string, signature: string },
   "gate.refused": { code: string },
   "gate.expired": {},
+  "credential.revoked": {},
   "identity.registered": { kind: { type: "enum", values: ["person", "agent", "code", "connector"] } },
   "identity.deactivated": {},
   "identity.assigned": { roles: strings },
@@ -45,6 +50,7 @@ const fields = {
 } satisfies Record<string, Record<string, Schema>>;
 
 export function registerKernelRecords(catalog: EventCatalog) {
+  catalog.register({ type: "credential.issued", v: 1, schema: credentialIssued, producer: "kernel", consumers: ["kernel"], owner: "kernel" });
   for (const [type, properties] of Object.entries(fields)) {
     catalog.register({ type, v: 1, schema: { type: "object", properties },
       producer: "kernel", consumers: ["kernel"], owner: "kernel" });

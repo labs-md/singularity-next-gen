@@ -1,5 +1,6 @@
 import { administer, AdministrationRefusal, type AdministrationCommand } from "./administration";
 import { EventCatalog } from "./catalog";
+import { authenticateCredential, credentialCommands, manageCredential } from "./credentials";
 import { approvalSchema, gateStream, pending, verifyApproval, type ApprovalProof } from "./gate";
 import { canonicalJson, isObject, validate, type Schema } from "./json";
 import type { Command, KernelModule, ModuleRoute } from "./modules";
@@ -8,7 +9,7 @@ import { openSpace, StreamConflict, type Event, type SpaceOptions } from "./spac
 
 export type RefusalCode = "actor_unknown" | "not_delegated" | "outside_role" | "outside_cap" |
   "approval_invalid" | "gate_closed" | "intent_inactive" | "stale" | "module_unknown" | "invalid_input" | "refused_by_module";
-export type CommandResult = { status: "accepted"; events: Event[] } | { status: "held" } |
+export type CommandResult = { status: "accepted"; events: Event[]; token?: string } | { status: "held" } |
   { status: "refused"; code: RefusalCode; message: string };
 
 function refuse(code: RefusalCode, message: string): CommandResult { return { status: "refused", code, message }; }
@@ -42,7 +43,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       }
     }
     for (const [type, route] of module.routes) {
-      if (routes.has(type) || isAdministration(type) || type === "gate.approve") throw new Error("Duplicate command type " + type);
+      if (routes.has(type) || isAdministration(type) || credentialCommands.has(type) || type === "gate.approve") throw new Error("Duplicate command type " + type);
       routes.set(type, { module, route });
     }
   }
@@ -85,7 +86,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     const { actor, principal, type, expects } = command;
     const denied = checkPermission(actor, principal, type);
     if (denied) return denied;
-    const admin = isAdministration(type);
+    const admin = isAdministration(type) || credentialCommands.has(type);
     // Whoever holds the authority behind this command: the person, or the person an actor works for.
     const authority = actor.kind === "person" ? actor.id : principal!;
     // Delegations are a person's own decision: an agent can never widen or move its own authority.
@@ -121,6 +122,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       if (error instanceof TypeError) return refuse("invalid_input", error.message);
       throw error;
     }
+    if (credentialCommands.has(type)) return manageCredential(space, command, now());
     if (type === "gate.approve") {
       const proof = command.input as ApprovalProof;
       const held = pending(space, proof.held);
@@ -177,7 +179,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     if ("refusal" in outcome) return refuse("refused_by_module", outcome.refusal);
     const events = outcome.events.map(event => {
       if (!Object.hasOwn(owned!.module.events, event.type)) throw new Error("Module does not own event " + event.type);
-      if (/^(identity|role|delegation|intent|gate):/.test(event.stream)) throw new Error("Reserved kernel stream");
+      if (/^(identity|role|delegation|intent|gate|credential):/.test(event.stream)) throw new Error("Reserved kernel stream");
       return { ...event, actor, principal, intent: { id: command.intent!.id, v: intent!.version }, command: command.id };
     });
     return { status: "accepted", events: space.appendBatch(events, expects) };
@@ -261,11 +263,13 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     return decideOnce(command, verified);
   }
 
-  const commands = new Map<string, Schema>();
+  const commands = new Map(credentialCommands);
   for (const [name, properties] of Object.entries(administration)) commands.set(name, { type: "object", properties });
   commands.set("gate.approve", approvalSchema);
   for (const [name, { route }] of routes) commands.set(name, route.schema);
-  return { space, modules, commands, checkPermission, bootstrap, intake(command: Command) {
+  return { space, modules, commands, checkPermission, bootstrap,
+    authenticate: (token: string) => authenticateCredential(space, token, now()),
+    intake(command: Command) {
     return isObject(command) && command.type === "gate.approve" ? approve(command) : decideOnce(command);
   } };
 }

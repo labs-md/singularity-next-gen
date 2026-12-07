@@ -182,9 +182,11 @@ test("discovery lists the table and malformed transport requests fail", async ()
     expect([parse, invalid, method, unknown].map(reply => reply.error.code)).toEqual([-32700, -32600, -32601, -32602]);
     const help = subprocess(path, owner, "cli.ts", ["--help"]).stdout.toString();
     for (const op of api.list()) expect(help).toContain(op.name);
-    expect((await fetch(new URL("missing", http.url))).status).toBe(404);
+    expect((await fetch(new URL("missing", http.url))).status).toBe(401);
+    expect((await fetch(new URL("missing", http.url), { headers: { Authorization: "test" } })).status).toBe(404);
     const url = new URL("gate.held", http.url);
-    expect((await fetch(url)).status).toBe(405);
+    expect((await fetch(url)).status).toBe(401);
+    expect((await fetch(url, { headers: { Authorization: "test" } })).status).toBe(405);
     expect((await fetch(url, { method: "POST" })).status).toBe(401);
     expect((await fetch(url, { method: "POST", headers: { Authorization: "test" }, body: "{" })).status).toBe(400);
   } finally { await http.stop(true); kernel.space.close(); rmSync(dir, { recursive: true }); }
