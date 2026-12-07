@@ -304,7 +304,8 @@ test("a moved fact refuses the held command permanently", async () => {
   kernel.intake(command);
   expect(await kernel.intake(proof)).toMatchObject({ status: "refused", code: "stale" });
   expect(kernel.space.read({ stream: "gate:pending" }).at(-1)).toMatchObject({ type: "gate.refused", data: { code: "stale" } });
-  expect(await kernel.intake(proof)).toMatchObject({ status: "refused", code: "stale" });
+  // The held command is closed for good: approving again cannot revive it.
+  expect(await kernel.intake(proof)).toMatchObject({ status: "refused", code: "gate_closed" });
   expect(kernel.space.streamVersion("fact:a")).toBe(1);
 });
 
@@ -366,7 +367,35 @@ test("command receipts survive reopening and preserve the first decision", async
   expect(refusal).toMatchObject({ status: "refused" });
   expect(kernel.space.read()).toEqual(before);
   setup({ type: "intent.set", input: { id: "future", goal: "Add", why: "Measure", check: "Count", owner: "p", whatWouldChange: "Evidence" } });
-  expect(await kernel.intake(missing)).toEqual(refusal);
+  // A refusal is not final: the retry is decided again, against the facts now. Once accepted, it is final.
+  const accepted = await kernel.intake(missing);
+  expect(accepted).toMatchObject({ status: "accepted" });
+  expect(await kernel.intake(missing)).toEqual(accepted);
+});
+
+test("command ids belong to their caller, and a retried held command reports where it stands", async () => {
+  const key = await registerDevice();
+  // Another caller using the same id first does not use it up.
+  setup({ type: "identity.register", input: { id: "other", kind: "agent" } });
+  setup({ type: "delegation.grant", input: { agent: "other", principal: "p", cap: permits } });
+  expect(await kernel.intake({ ...held, actor: { kind: "agent", id: "other" }, input: 1, expects: {} }))
+    .toMatchObject({ status: "accepted" });
+  const mine = { ...held, expects: { "fact:a": kernel.space.streamVersion("fact:a") } };
+  expect(kernel.intake(mine)).toEqual({ status: "held" });
+  expect(kernel.intake(mine)).toEqual({ status: "held" });
+  kernel.intake(command);
+  expect(await kernel.intake(await approval(key, mine))).toMatchObject({ status: "refused", code: "stale" });
+  expect(kernel.intake(mine)).toMatchObject({ status: "refused", code: "gate_closed" });
+});
+
+test("a retried held command reports that it ran once approved", async () => {
+  const key = await registerDevice();
+  expect(kernel.intake(held)).toEqual({ status: "held" });
+  const approved = await kernel.intake(await approval(key));
+  expect(approved).toMatchObject({ status: "accepted" });
+  const retry = kernel.intake(held);
+  expect(retry).toMatchObject({ status: "accepted" });
+  expect((retry as { events: { stream: string }[] }).events.every(e => !e.stream.startsWith("gate:"))).toBe(true);
 });
 
 test("approval binds to the stored id of a space, even when names match", async () => {

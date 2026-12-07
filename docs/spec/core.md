@@ -61,7 +61,7 @@ type Command = {
 }
 ```
 
-Each command id is used once per space. A retry with identical content returns the original result, including a hold or refusal. It appends nothing. Different content with the same id is refused.
+Command ids belong to their caller: each caller uses an id once per space, and no caller can use up another caller's ids. A retry with identical content returns the original decision and appends nothing; a retried held command reports where it stands now (still held, run after approval, or closed). Only decisions that changed the space are final: a refusal is not stored, so a retry is decided again against the facts at that moment. Different content with the same id is refused.
 
 **Intake** checks, in order, and refuses with a typed reason on the first failure:
 
@@ -99,7 +99,7 @@ defineModule({
 ### Standard module rules
 
 - A deal opens as a lead, then moves to qualified, proposal and won. A proposal may return to qualified. Any open deal may be lost. Won and lost are final.
-- A payout credits cash and debits a non-cash account. A purchase requires a short printable reference to an external file and its SHA-256 digest. The log stores no file contents.
+- A payout credits cash and debits a non-cash account, and crosses a border. Moving money between two of the business's own cash accounts is a transfer, not a payout. A purchase requires a short printable reference to an external file and its SHA-256 digest. The log stores no file contents.
 - Only the assignee can confirm, reject, start or complete an assignment. Cancelling is a management action.
 - Owners can read every page. Other readers need read permission and a role the page is shared with.
 

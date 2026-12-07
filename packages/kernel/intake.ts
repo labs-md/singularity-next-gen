@@ -198,6 +198,17 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     });
   }
 
+  // A retried held command reports where it stands now: still held, approved, or closed.
+  function heldOutcome(id: string): CommandResult {
+    const gate = space.read({ stream: gateStream(id) });
+    const last = gate.at(-1);
+    if (last?.type === "gate.approved") {
+      return { status: "accepted", events: space.read().filter(e => e.command === id && !e.stream.startsWith("gate:")) };
+    }
+    if (last && last.type !== "gate.held") return refuse("gate_closed", "The held command was closed: " + last.type);
+    return { status: "held" };
+  }
+
   function decideOnce(command: Command, verified?: Verified): CommandResult {
     return space.transaction(() => {
       if (!isObject(command) || typeof command.id !== "string" || !command.id.trim()) return handle(command, verified);
@@ -207,18 +218,18 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
         if (error instanceof TypeError) return refuse("invalid_input", error.message);
         throw error;
       }
-      const saved = space.commandReceipt(command.id);
-      if (saved) return saved.content === content ? JSON.parse(saved.result) : refuse("invalid_input", "Command id already used.");
-      // Older logs retain held commands in full. Other old events lack the original request.
-      if (space.hasRecordedCommand(command.id)) {
-        const first = space.read({ stream: gateStream(command.id) })[0];
-        if (first?.type === "gate.held" && canonicalJson((first.data as { command: Command }).command) === canonicalJson(command)) {
-          return { status: "held" };
-        }
-        return refuse("invalid_input", "Command id already used.");
+      // Command ids belong to their caller: one caller can never use up another caller's ids.
+      const key = JSON.stringify([command.actor?.kind, command.actor?.id, command.id]);
+      const saved = space.commandReceipt(key);
+      if (saved) {
+        if (saved.content !== content) return refuse("invalid_input", "Command id already used.");
+        const result: CommandResult = JSON.parse(saved.result);
+        return result.status === "held" ? heldOutcome(command.id) : result;
       }
       const result = handle(command, verified);
-      space.saveCommandReceipt(command.id, content, JSON.stringify(result));
+      // Only a decision that changed the space is final. A refusal is not stored, so a retry is
+      // decided again against the facts at that moment, and unknown callers write nothing.
+      if (result.status !== "refused") space.saveCommandReceipt(key, content, JSON.stringify(result));
       return result;
     });
   }

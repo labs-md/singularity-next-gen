@@ -19,7 +19,7 @@ export async function approve(ctx: Context, id: string, code?: string, allowConf
   const held = pending.value.find((item: { command: Command }) => item.command.input &&
     (item.command.input as { id: string }).id === id);
   if (!held || !ctx.key) throw new Error("Missing held request or signing key for " + id);
-  const proof = ctx.key.proof(held.space, held.command);
+  const proof = ctx.key.proof(held.spaceId, held.command);
   const result = await ctx.command("gate.approve", proof, { intent: held.command.intent.id });
   if (allowConflict && isObject(result) && result.code === "refused_by_module" &&
       result.message === "Equipment is already booked for this day.") return;

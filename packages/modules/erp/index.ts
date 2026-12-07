@@ -65,8 +65,10 @@ interface Books {
   ledger: Ledger;
   movements: Map<string, Movement>;
 }
+// Money leaving the business crosses a border. A transfer between two of the business's own cash
+// accounts does not.
 function paysOut({ ledger }: Books, { input }: { input: Movement }) {
-  return ledger.accounts.get(input.credit)?.kind === "cash";
+  return ledger.accounts.get(input.credit)?.kind === "cash" && ledger.accounts.get(input.debit)?.kind !== "cash";
 }
 
 function checkPosting({ ledger, movements }: Books, input: Movement) {
@@ -76,7 +78,6 @@ function checkPosting({ ledger, movements }: Books, input: Movement) {
   const debit = ledger.accounts.get(input.debit);
   const credit = ledger.accounts.get(input.credit);
   if (!debit || !credit) return "Unknown posting account.";
-  if (debit.kind === "cash" && credit.kind === "cash") return "A payout must debit a non-cash account.";
   if (debit.kind === "payable" && -debit.balance < input.amount) return "Payment exceeds payable.";
   if (credit.kind === "receivable" && credit.balance < input.amount) return "Receipt exceeds receivable.";
   if (![debit.balance + input.amount, credit.balance - input.amount].every(Number.isSafeInteger)) {

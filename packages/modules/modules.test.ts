@@ -315,6 +315,14 @@ test("impossible payouts are refused before the gate writes a hold", async () =>
   await refuse("movement.post", { ...payout, amount: -1 });
   await refuse("movement.post", { ...payout, debit: "unknown" });
   await refuse("movement.post", { ...payout, debit: "cash" });
-  await refuse("movement.post", { ...payout, debit: "reserve" });
   await refuse("purchase.record", { ...payout, proof: { pointer: "receipt", sha256: "" } });
+});
+
+test("moving money between the business's own cash accounts is not a payout", async () => {
+  await account("cash", "cash");
+  await account("reserve", "cash");
+  await account("income", "general");
+  await accept("movement.post", { id: "in", debit: "cash", credit: "income", amount: 5 });
+  const transfer = await send("movement.post", { id: "move", debit: "reserve", credit: "cash", amount: 3 });
+  expect(transfer.status).toBe("accepted");
 });

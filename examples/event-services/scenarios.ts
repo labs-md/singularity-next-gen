@@ -30,8 +30,10 @@ function installment(id = first, label = "deposit", amount = 1200, reference = i
     "accounts", reference !== id ? reject : undefined),
     action("bank", "payment.match", { id, movement }, "accounts", reference !== id || amount !== 1200 ? reject : undefined)];
 }
+// A booking that cannot succeed is refused at once, so the owner is never asked to approve it.
 function booking(id = first, code?: string) {
-  return [action("owner", "booking.confirm", { id }, "capacity", { status: "held" }), step("owner", ctx => approve(ctx, id, code))];
+  if (code) return [action("owner", "booking.confirm", { id }, "capacity", { status: "refused", code })];
+  return [action("owner", "booking.confirm", { id }, "capacity", { status: "held" }), step("owner", ctx => approve(ctx, id))];
 }
 function misreferenced(id: string, reference: string) {
   const movement = "deposit-" + id;
@@ -84,7 +86,7 @@ export const scenarios = [
       ? [] : ["Expected a settled invoice and a recorded supply expense"];
   } }),
   path("doubleBooking", [...funded(), ...funded(second), ...booking(), ...booking(second, "refused_by_module")],
-    refused("gate.approve", "refused_by_module"), count("booking.confirmed"), count("booking.confirmed", 0, second)),
+    refused("booking.confirm", "refused_by_module"), count("booking.confirmed"), count("booking.confirmed", 0, second)),
   path("factChanges", [...prepared(), change, step("owner", ctx => approve(ctx, first, "stale"))], refused("gate.approve", "stale"), count("quote.sent", 0)),
   path("lateApproval", [...prepared(), change, step("owner", ctx => approve(ctx, first, "stale"), 3 * day)], elapsed("gate.approve", "owner", 3 * day), refused("gate.approve", "stale"), count("quote.sent", 0)),
   // The customer pays the first quote's deposit, but quotes the second quote's reference. The money
