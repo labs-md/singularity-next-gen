@@ -2,7 +2,7 @@ import { actor, world } from "@singularity/sim";
 import { isObject } from "@singularity/kernel";
 import space from "./space";
 import { bank, crew, customers, inbox, owner, steward } from "./actors";
-import { bookingRules, borders, money, scoreboard } from "./reference";
+import { bookingRules, disbursements, money, scoreboard } from "./reference";
 import { rentalMeasurements } from "./measurements";
 import { faultCoverage } from "./fault-coverage";
 export { scenarios } from "./scenarios";
@@ -25,8 +25,10 @@ export default world({
     "payment.wrong-reference": l => l.kind === "result" && l.operation === "payment.match" &&
       isObject(l.output) && l.output.message === "No receipt for this quote reference.",
   },
-  invariants: [bookingRules, borders, money, scoreboard],
-  // From the reference: these always cross a border. Cash payments depend on the account, so the
-  // `borders` invariant above checks those.
-  borders: ["quote.send", "booking.confirm"],
+  invariants: [bookingRules, disbursements, money, scoreboard],
+  borders: ["quote.send", "booking.confirm",
+    ...["movement.post", "purchase.record"].map(operation => ({
+      operation, when: (input: unknown) => isObject(input) && input.credit === "cash",
+    })),
+  ],
 });

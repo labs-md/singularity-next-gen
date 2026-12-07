@@ -1,4 +1,4 @@
-import { isObject } from "@singularity/kernel";
+import { canonicalJson, isObject } from "@singularity/kernel";
 import type { Check, Line } from "@singularity/sim";
 
 function observation(lines: readonly Line[], name: string) {
@@ -142,33 +142,60 @@ export const bookingRules: Check = {
   },
 };
 
-// The simulator separately checks the signature of each gate receipt.
-export const borders: Check = {
-  name: "customer-and-cash-borders",
+// The gate verifies the signature. Compare the cash and purchase proof with that request.
+export const disbursements: Check = {
+  name: "rental-disbursements",
   inspect(lines) {
-    const required = new Map<string, string>();
-    const held = new Map<string, string>();
+    const requests = new Map<string, Record<string, unknown>>();
+    const owed = new Map<string, number>();
+    const paid = new Set<string>();
+    const purchases = new Set<string>();
+    const receipts = new Set<string>();
     const findings: string[] = [];
-    for (const l of lines) {
-      if (l.kind !== "event") continue;
-      const { type, command, stream, data } = l.event;
-      if (type === "gate.held" && isObject(data) && isObject(data.command)) {
-        held.set(stream, String(data.command.type));
+    for (const line of lines) {
+      if (line.kind !== "event" || !isObject(line.event.data)) continue;
+      const { type, command, stream, data } = line.event;
+      if (type === "gate.held" && isObject(data.command) && !requests.has(stream)) {
+        requests.set(stream, data.command);
       }
-      const operation = type === "quote.sent" ? "quote.send" : type === "booking.confirmed" ? "booking.confirm" :
-        type === "purchase.recorded" && isObject(data) && data.credit === "cash" ? "purchase.record" : undefined;
-      if (type === "movement.posted" && isObject(data) && data.credit === "cash" &&
-          !["movement.post", "purchase.record"].includes(held.get("gate:" + command) ?? "")) {
-        findings.push("Missing hold for cash payment");
+      if (type === "account.opened" && data.kind === "payable") owed.set(String(data.id), 0);
+      if (type !== "movement.posted" && type !== "purchase.recorded") continue;
+      const id = String(command);
+      const request = requests.get("gate:" + id);
+      const input = request?.input;
+      if (type === "purchase.recorded") {
+        if (data.credit === "cash") {
+          if (request?.type !== "purchase.record" || !isObject(input) || canonicalJson(input) !== canonicalJson(data) ||
+              !isObject(data.proof) || typeof data.proof.pointer !== "string" || !data.proof.pointer ||
+              typeof data.proof.sha256 !== "string" || !/^[a-f0-9]{64}$/.test(data.proof.sha256)) {
+            findings.push("Cash purchase differs from the approved proof or payment");
+          }
+          receipts.add(id);
+        }
+        continue;
       }
-      if (operation) {
-        const key = "gate:" + command;
-        if (held.get(key) !== operation) findings.push("Missing hold for " + type);
-        required.set(key, type);
+      const debit = String(data.debit), credit = String(data.credit), amount = Number(data.amount);
+      if (credit === "cash") {
+        const purchase = request?.type === "purchase.record";
+        if (purchase) purchases.add(id);
+        let posting = input;
+        if (purchase && isObject(input)) {
+          const { proof, ...movement } = input;
+          posting = movement;
+        }
+        if ((!purchase && request?.type !== "movement.post") || !isObject(posting) ||
+            canonicalJson(posting) !== canonicalJson(data) || paid.has(id)) {
+          findings.push("Cash payment differs from the approved request");
+        }
+        paid.add(id);
+        if (owed.has(debit) && amount > owed.get(debit)!) findings.push("Cash payment exceeds amount owed");
       }
-      if (type === "gate.approved") required.delete(stream);
+      if (owed.has(credit)) owed.set(credit, owed.get(credit)! + amount);
+      if (owed.has(debit)) owed.set(debit, owed.get(debit)! - amount);
     }
-    return [...findings, ...Array.from(required.values(), type => "Missing approval for " + type)];
+    for (const id of purchases) if (!receipts.has(id)) findings.push("Cash purchase is missing its proof");
+    for (const id of receipts) if (!purchases.has(id)) findings.push("Cash purchase is missing its payment");
+    return findings;
   },
 };
 

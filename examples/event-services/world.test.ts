@@ -1,9 +1,10 @@
 import { isObject } from "@singularity/kernel";
 import { expect, test } from "bun:test";
 import { eventIntent, logVerifies, run, signedRelease, type Context, type Line } from "@singularity/sim";
+import { erp } from "@singularity/modules";
 import { bank } from "./actors";
 import { faultCoverage } from "./fault-coverage";
-import { bookingRules, borders, money, scoreboard } from "./reference";
+import { bookingRules, disbursements, money, scoreboard } from "./reference";
 import world, { scenarios } from "./world";
 
 for (const name of Object.keys(faultCoverage)) {
@@ -55,13 +56,7 @@ test("each checker detects a broken trace", async () => {
   expect(bookingRules.inspect([booking, booking])).toContain("Equipment promised twice for [\"2027-02-14\",\"light-kit\"]");
   expect(bookingRules.inspect([booking])).toContain("Missing deposit for request-a");
   expect(eventIntent.inspect([{ ...booking, event: { ...booking.event, intent: null } }])).toHaveLength(1);
-  expect(borders.inspect([booking])).toContain("Missing hold for booking.confirmed");
-  // Cash leaving the business without a hold must be caught, even when nothing else is wrong.
-  const cashOut: Line = { ...booking, event: { ...booking.event, type: "movement.posted", command: "pay-out",
-    data: { id: "pay-out", debit: "supplies", credit: "cash", amount: 100 } } };
-  expect(borders.inspect([cashOut])).toContain("Missing hold for cash payment");
   const missingApproval = lines.filter(l => l.kind !== "event" || l.event.type !== "gate.approved");
-  expect(borders.inspect(missingApproval).length).toBeGreaterThan(0);
   expect(signedRelease.inspect(missingApproval).length).toBeGreaterThan(0);
 
   function replaceObservation(operation: string, value: unknown): Line[] {
@@ -102,4 +97,45 @@ test("a connector reacting to a purchase cannot post another movement in its fam
   const { report } = await run({ ...world, actors }, scenario, 1);
   expect(attempts).toMatchObject([{ status: "refused", code: "task_restricted" }]);
   expect(report.passed).toBe(true);
+});
+
+test("the built-in border check catches cash payments that run without a hold", async () => {
+  const routes = new Map(erp.routes);
+  for (const operation of ["movement.post", "purchase.record"]) {
+    const route = routes.get(operation)!;
+    routes.set(operation, { ...route, run: (space, command) => route.run(space, command, true) });
+  }
+  const userspace = world.userspace.map(module => module === erp ? { ...erp, routes } : module);
+  const { report, lines } = await run({ ...world, userspace }, { ...scenarios[0]!, expect: [],
+    steps: [{ actor: "owner", async run(ctx) {
+      const payment = { debit: "supplies", credit: "cash", amount: 1 };
+      await ctx.command("movement.post", { ...payment, id: "payment" }, { intent: "accounts" });
+      await ctx.command("purchase.record", { ...payment, id: "purchase",
+        proof: { pointer: "records/supplies", sha256: "a".repeat(64) } }, { intent: "accounts" });
+    } }],
+  });
+  const findings = report.checks.find(c => c.name === "border-commands-have-signed-approval")?.findings;
+  expect(lines.filter(l => l.kind === "event" && l.event.type === "movement.posted" &&
+    isObject(l.event.data) && l.event.data.credit === "cash")).toHaveLength(2);
+  for (const operation of ["movement.post", "purchase.record"]) {
+    expect(findings).toContain("Border command accepted without a hold: " + operation);
+  }
+});
+
+test("a purchase cannot release a different amount from the approved request", async () => {
+  const { lines } = await run(world, scenarios.find(s => s.name === "happy-path")!);
+  const changed = lines.map(l => l.kind === "event" && l.event.type === "movement.posted" &&
+    isObject(l.event.data) && l.event.data.credit === "cash" ?
+    { ...l, event: { ...l.event, data: { ...l.event.data, amount: Number(l.event.data.amount) - 1 } } } : l);
+  expect(disbursements.inspect(changed)).toContain("Cash payment differs from the approved request");
+});
+
+test("a cash purchase needs the proof the owner approved", async () => {
+  const { lines } = await run(world, scenarios.find(s => s.name === "happy-path")!);
+  const missing = lines.filter(l => l.kind !== "event" || l.event.type !== "purchase.recorded");
+  expect(disbursements.inspect(missing)).toContain("Cash purchase is missing its proof");
+  const changed = lines.map(l => l.kind === "event" && l.event.type === "purchase.recorded" &&
+    isObject(l.event.data) && isObject(l.event.data.proof) ? { ...l, event: { ...l.event,
+      data: { ...l.event.data, proof: { ...l.event.data.proof, pointer: "records/other" } } } } : l);
+  expect(disbursements.inspect(changed)).toContain("Cash purchase differs from the approved proof or payment");
 });
