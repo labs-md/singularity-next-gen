@@ -139,6 +139,25 @@ test("changing any seat intent discards both open and matched evidence", async (
   expect(await change(2, person, "open")).toHaveProperty("code", "invalid_input");
 });
 
+test("an intent change never erases a wrong border proposal; only a person's seat.shadow does", async () => {
+  await send("delegation.grant", { agent: "worker", principal: "owner", cap: [selection.task, "seat.activate", "intent.change"] });
+  await shadow({ minCases: 1, minAgreement: 0 });
+  expect(await change(12, worker, "border")).toHaveProperty("status", "accepted");
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  // The worker edits the seat's intent itself, with the same content and with new content.
+  const intent = { id: "i", goal: "Measure", why: "Check", check: "Count", owner: "owner", whatWouldChange: "Evidence" };
+  for (const goal of ["Measure", "Measure again"]) {
+    expect(await send("intent.change", { ...intent, goal }, worker)).toHaveProperty("status", "accepted");
+  }
+  await change(1, worker, "after");
+  await change(1, person, "after");
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  expect(await send("seat.shadow", selection)).toHaveProperty("status", "accepted");
+  await change(1, worker, "fresh");
+  await change(1, person, "fresh");
+  expect(await activate()).toHaveProperty("status", "accepted");
+});
+
 test("a historical comparison cannot supply a match for a different window", async () => {
   await shadow({ minCases: 1 });
   await change(1, worker, "old");

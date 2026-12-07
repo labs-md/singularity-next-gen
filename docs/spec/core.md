@@ -74,7 +74,7 @@ For commands recorded before retry receipts existed, the kernel compares the ful
 5. Every stream in `expects` is still at that version.
 6. The module that owns the command type exists.
 
-Seat restrictions return `task_restricted` when a worker tries to perform a task reserved for a person or another holder. A premature switch to live returns `insufficient_evidence`.
+Seat restrictions return `task_restricted` when a worker tries to perform a task reserved for a person or another holder. Like other refusals that change nothing, it is not stored, so a retry of the same command id after the task goes live is decided again under the new mode. A premature switch to live returns `insufficient_evidence`.
 
 Then the module **decides**:
 
@@ -236,8 +236,8 @@ scenario("a quote goes stale when the date changes", {
 - A **worker** implements one contract: given a task and its boot card, propose commands. Scripted workers come first. Model-driven workers plug in through the same contract.
 - People can perform a task in any mode. In manual or shadow mode, only people may perform it. The shadow holder may submit proposals. An agent may perform a bound task directly only when it is the live holder for every seat binding that type. Live commands still go through the gate.
 - Each recorded `shadow.proposed` opens one case for that seat and task. It executes nothing. A case ID identifies one proposal and cannot be reused by the worker. A successful command by the proposal's human principal closes the case when it carries the same seat, task type, case ID and intent version. The kernel records `shadow.compared` with differences in command type, input, expected versions and expiry. A held command closes the case only on approved execution. An action without the reference leaves the case open. The principal can instead issue `seat.close` with a reason, recording `shadow.closed` without executing the task.
-- The evidence window begins at seat creation. A person can issue `seat.shadow` from any mode, including shadow itself. The resulting `seat.shadowed` starts a fresh window for that task. Changing or retiring any intent on the seat also starts fresh evidence for all its tasks. Earlier cases stay in the log and cannot supply new evidence.
-- Only a person can switch a shadow task to live. Count every proposal in the current window (default minimum 20). Divide exact matches by that count (default minimum 95 %). Open, explicitly closed and mismatched cases contribute zero matches. Every border proposal in the window must have a matching executed action, regardless of the agreement threshold.
+- The evidence window begins at seat creation. A person can issue `seat.shadow` from any mode, including shadow itself. The resulting `seat.shadowed` starts a fresh window for that task. Changing or retiring any intent on the seat restarts the agreement count for all its tasks: earlier cases stay in the log and cannot supply new matches. An intent change never clears a wrong border proposal; only a person's `seat.shadow` does.
+- Only a person can switch a shadow task to live. Count every proposal in the current window (default minimum 20). Divide exact matches by that count (default minimum 95 %). Open, explicitly closed and mismatched cases contribute zero matches. Every border proposal since the last `seat.shadow` (or the seat's creation) must have a matching executed action, regardless of the agreement threshold and of intent changes.
 
 ## 10. How we know the core works
 

@@ -65,12 +65,17 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     }
     if (command.type !== "seat.activate" || state.mode !== "shadow") return invalid("Unexpected task mode.");
     const proposals = state.window.filter(e => e.type === "shadow.proposed");
+    // A wrong border proposal counts until a person starts a new window with seat.shadow. An
+    // intent change restarts agreement, but it must never erase a wrong border proposal.
+    const borderMatches = new Set(state.evidence.filter(e => e.type === "shadow.compared" && (e.data as { matched: boolean }).matched)
+      .map(e => (e.data as Case).caseId));
     const matches = new Set(state.window.filter(e => e.type === "shadow.compared" && (e.data as { matched: boolean }).matched)
       .map(e => (e.data as Case).caseId));
     const { minCases, minAgreement } = state.definition;
     const matchedCases = proposals.filter(e => matches.has((e.data as Case).caseId)).length;
     if (proposals.length < minCases || matchedCases / proposals.length < minAgreement ||
-        proposals.some(e => (e.data as { border: boolean }).border && !matches.has((e.data as Case).caseId))) {
+        state.evidence.some(e => e.type === "shadow.proposed" && (e.data as { border: boolean }).border &&
+          !borderMatches.has((e.data as Case).caseId))) {
       return { status: "refused", code: "insufficient_evidence", message: "Shadow evidence does not meet this seat's thresholds." };
     }
     return { status: "accepted", events: [record(stream, "seat.activated", { id, task })] };
@@ -83,11 +88,12 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     const history = events.filter(e => (e.data as { task?: string }).task === type);
     const change = history.findLast(e => ["seat.activated", "seat.shadowed"].includes(e.type));
     const mode = change ? (change.type === "seat.activated" ? "live" : "shadow") : initial.mode;
-    // Any edit to a seat intent starts fresh evidence for all its tasks.
+    // Only a person's seat.shadow starts a new evidence window. Within it, any edit to a seat
+    // intent restarts the agreement count for all its tasks.
+    const shadowed = history.findLast(e => e.type === "seat.shadowed")?.seq ?? events[0].seq;
     const start = definition.intents.reduce((seq, intent) =>
-      Math.max(seq, space.read({ stream: intentStream(intent) }).at(-1)?.seq ?? 0),
-      history.findLast(e => e.type === "seat.shadowed")?.seq ?? events[0].seq);
-    return { definition, mode, history, window: history.filter(e => e.seq > start) };
+      Math.max(seq, space.read({ stream: intentStream(intent) }).at(-1)?.seq ?? 0), shadowed);
+    return { definition, mode, history, window: history.filter(e => e.seq > start), evidence: history.filter(e => e.seq > shadowed) };
   }
   function openForPerson(events: Event[]) {
     const [prior] = events;

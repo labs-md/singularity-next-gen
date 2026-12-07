@@ -102,6 +102,23 @@ test("an approval releases only the held command it names", async () => {
   expect(eventsBelongToCommands.inspect(broken)).toContainEqual(expect.stringMatching(/\(signal\.sent\) does not belong to gate\.approve$/));
 });
 
+test("a border command for a task in shadow mode may be accepted only as a proposal", async () => {
+  const { lines } = await run(world, scenarios[0]);
+  const at = lines.findIndex(l => l.kind === "action" && l.operation === "signal.send");
+  const end = lines.findIndex((l, i) => i > at && l.kind === "action");
+  const hold = lines.find((l, i) => i > at && i < end && l.kind === "event" && l.event.type === "gate.held");
+  if (hold?.kind !== "event") throw new Error("The scenario must hold signal.send");
+  const proposal: Line = { ...hold, event: { ...hold.event, type: "shadow.proposed", stream: "seat:desk" } };
+  const shadowed = (extra: Line[]) => lines.slice(0, end).flatMap((l, i): Line[] => {
+    if (i === at && l.kind === "action" && isObject(l.input)) return [{ ...l, input: { ...l.input, task: { seat: "desk", type: "signal.send", caseId: "a" } } }];
+    if (l.kind === "result" && l.operation === "signal.send") return [{ ...l, output: { status: "accepted" } }];
+    return l === hold ? [proposal, ...extra] : [l];
+  });
+  expect(approvals(world.borders).inspect(shadowed([]))).toEqual([]);
+  const ran: Line = { ...hold, event: { ...hold.event, type: "signal.sent", stream: "signal" } };
+  expect(approvals(world.borders).inspect(shadowed([ran]))).toContain("Border command accepted without a hold: signal.send");
+});
+
 test("a border command answered with anything but held or refused fails", async () => {
   const { lines } = await run(world, scenarios[0]);
   for (const output of [{ status: "done" }, { status: "executed" }, "ok", null]) {

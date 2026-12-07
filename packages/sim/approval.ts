@@ -24,8 +24,14 @@ export function approvals(borders: readonly string[]): Check {
     // What the simulator saw itself, independent of the ids the system writes: when a border
     // command is answered "held", that interaction must record a hold and nothing else.
     let submitted: unknown;
+    let submittedTask = false;
     let heldBorder: { operation: string; gateHeld: boolean } | undefined;
+    // A border command for a task in shadow mode is accepted as a proposal: the interaction must
+    // then record shadow proposals and nothing else.
+    let proposed: { operation: string; proposals: number; other: boolean } | undefined;
     function endInteraction() {
+      if (proposed && (proposed.other || !proposed.proposals)) findings.push("Border command accepted without a hold: " + proposed.operation);
+      proposed = undefined;
       for (const id of executed) findings.push("Held command executed without approval: " + id);
       executed.clear();
       if (heldBorder && !heldBorder.gateHeld) findings.push("Border command answered held without a hold event: " + heldBorder.operation);
@@ -35,6 +41,7 @@ export function approvals(borders: readonly string[]): Check {
       if (line.kind === "action") {
         endInteraction();
         submitted = isObject(line.input) ? line.input.id : undefined;
+        submittedTask = isObject(line.input) && isObject(line.input.task);
         if (isObject(line.input) && typeof line.input.id === "string") operationOf.set(line.input.id, line.operation);
       }
       if (line.kind === "result" && crosses.has(line.operation)) {
@@ -47,12 +54,17 @@ export function approvals(borders: readonly string[]): Check {
         const { status } = line.output;
         // A retry of a command that is already held answers held without recording a second hold.
         if (status === "held") heldBorder = { operation: line.operation, gateHeld: typeof submitted === "string" && held.has("gate:" + submitted) };
+        else if (status === "accepted" && submittedTask) proposed = { operation: line.operation, proposals: 0, other: false };
         else if (status !== "refused" && !(typeof submitted === "string" && approved.has(submitted))) {
           findings.push("Border command " + (typeof status === "string" ? status : "answered") + " without a hold: " + line.operation);
         }
       }
       if (line.kind !== "event") continue;
       const { type, stream, actor, data, command, spaceId, seq } = line.event;
+      if (proposed) {
+        if (type === "shadow.proposed") proposed.proposals++;
+        else proposed.other = true;
+      }
       if (heldBorder) {
         if (type === "gate.held") heldBorder.gateHeld = true;
         else findings.push("Held border command changed the space before approval: " + heldBorder.operation + " at event " + seq);
