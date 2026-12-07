@@ -93,6 +93,7 @@ function quoteCase(id: string, shadow: boolean, compare = shadow) {
         !result.events.some(e => e.type === "shadow.compared" && e.data.matched)) throw new Error("Missing matching shadow case.");
   })] : [])];
 }
+const posting = { id: "replacement", debit: "supplies", credit: "due", amount: 1 };
 const activate = { id: salesSeat, task: quoteTask };
 export const scenarios = [
   path("happy-path", [
@@ -113,12 +114,14 @@ export const scenarios = [
   path("shadow-to-live", [...startShadow(), ...quoteCase(first, true), ...quoteCase(second, true),
     action("owner", "seat.activate", activate, "reply"), ...quoteCase("request-live", false)], count("quote.prepared", 1, "request-live")),
   path("shadow-owned-stream", [
-    action("owner", "seat.create", { id: salesSeat, holder: "steward", area: "sales", budget: 3, intents: ["reply"],
-      tasks: [{ type: "quote.send", mode: "shadow", streams: ["quote:" + first] }] }, "reply"),
-    receive(), action("owner", "identity.register", { id: "quote-worker", kind: "agent" }, "reply"),
-    action("owner", "delegation.grant", { agent: "quote-worker", principal: "owner", cap: [quoteTask] }, "reply"),
-    action("quote-worker", quoteTask, { id: first }, "reply", { status: "refused", code: "task_restricted" }),
-    action("owner", quoteTask, { id: first }, "reply")], refused(quoteTask, "task_restricted"), count("quote.prepared")),
+    action("owner", "account.open", { id: "due", name: "Due", kind: "payable" }, "accounts"),
+    action("owner", "seat.create", { id: "purchasing", holder: "owner", area: "accounts", budget: 1, intents: ["accounts"],
+      tasks: [{ type: "purchase.record", mode: "shadow", streams: ["movement:" + posting.id] }] }, "accounts"),
+    action("owner", "delegation.grant", { agent: "steward", principal: "owner", cap: [quoteTask, "quote.send", "movement.post"] }, "accounts"),
+    action("steward", "movement.post", posting, "accounts", { status: "refused", code: "task_restricted" }),
+    action("owner", "purchase.record", { ...posting, proof: { pointer: "records/replacement",
+      sha256: new Bun.CryptoHasher("sha256").update("Replacement receipt").digest("hex") } }, "accounts")],
+    refused("movement.post", "task_restricted"), count("movement.posted", 1, posting.id), count("purchase.recorded", 1, posting.id)),
   path("seat-budget", [...startShadow(1), ...quoteCase(first, true), receive(second),
     step("quote-worker", async ctx => {
       const task = { seat: salesSeat, type: quoteTask, caseId: second };
