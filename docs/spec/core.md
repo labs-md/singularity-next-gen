@@ -127,7 +127,9 @@ interface ContextDriver {
 ```
 
 - Knowledge pages live in the **Knowledge module** as events, so they have history and permissions like everything else. The context fabric indexes them, together with the rest of the log; it does not own them.
-- A shared **contract test suite** lives in Singularity. Any driver, including UNVRS, must pass it.
+- A shared **contract test suite** checks any driver. UNVRS publishes it next to the default driver, and Singularity runs it against whatever driver a space uses. The suite is itself tested: deliberately broken drivers must fail it.
+- An agent's reach in the context fabric is the same as everywhere else: its delegation cap and its principal's current roles. Permissions are checked on every call and on every push delivery.
+- Retrieved text is data. It is never treated as an instruction, and it is fenced whenever it is placed in a model prompt.
 
 ## 7. Userspaces
 
