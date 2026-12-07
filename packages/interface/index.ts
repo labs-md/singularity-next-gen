@@ -26,7 +26,7 @@ function projectionValue(value: unknown): unknown {
 // Provision a local space before serving authenticated operations.
 export function bootstrapSpace(kernel: Kernel, owner: string) { return kernel.bootstrap(owner); }
 
-export function operations(kernel: Kernel) {
+export function operations(kernel: Kernel, currentIntent?: (caller: Caller) => string | undefined) {
   const context = createDriver(new SpaceContext(kernel));
   type Handler = (input: Record<string, unknown>, caller: Caller) => unknown;
   const table = new Map<string, { operation: Operation; run: Handler }>();
@@ -42,6 +42,9 @@ export function operations(kernel: Kernel) {
       if (Object.keys(extra).length || typeof id !== "string" || !isObject(expects) ||
           (intent !== null && (!isObject(intent) || typeof intent.id !== "string" || Object.keys(intent).length !== 1)) ||
           (expiresAt !== undefined && typeof expiresAt !== "string")) return invalid("Invalid command envelope.");
+      if (name === "claim.record" && (!intent || intent.id !== currentIntent?.(caller))) {
+        return invalid("The claim must name the caller’s current intent.");
+      }
       return kernel.intake({ id, intent: intent as Command["intent"], expects: expects as Command["expects"],
         ...(task === undefined ? {} : { task: task as Command["task"] }), ...(expiresAt === undefined ? {} : { expiresAt }), input, type: name, actor: caller.actor, principal: caller.principal });
     });
