@@ -57,7 +57,7 @@ The full picture, with each part and how it connects, is in [docs/architecture.m
 8. **Simulator first.** Every change runs against simulated and replayed events before it touches real work.
 9. **Manual first.** A person runs the loop by hand before any of it is automated.
 10. **Minimal dependencies.** Each dependency has to earn its place.
-10. **Self-hosted.** Your records, history and context stay on machines you control.
+11. **Self-hosted.** Your records, history and context stay on machines you control.
 
 ## Repository layout
 
