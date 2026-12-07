@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
+import { Database } from "bun:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { approvalDigest, administer, defineModule, openKernel, rebuild, type AdministrationCommand, type Command, type Projection } from "./index";
@@ -474,4 +475,24 @@ test("only a person can revoke their own device and approvals use current keys",
   expect(kernel.intake({ ...command, ...revoke, actor: person })).toMatchObject({ status: "accepted" });
   expect(await kernel.intake(proof)).toMatchObject({ status: "refused", code: "approval_invalid" });
   expect(kernel.space.streamVersion("fact:a")).toBe(0);
+});
+
+test("a hold without a command receipt keeps its original retry semantics", async () => {
+  const key = await registerDevice();
+  const late = { ...held, id: "deadline", expiresAt: new Date((tick + 10) * 1000).toISOString() };
+  expect(kernel.intake(held)).toEqual({ status: "held" });
+  expect(kernel.intake(late)).toEqual({ status: "held" });
+  const db = new Database(join(dir, "space.db"));
+  try { db.run("DELETE FROM command_receipts"); } finally { db.close(); }
+  const head = kernel.space.head();
+  expect(kernel.intake(held)).toEqual({ status: "held" });
+  expect(kernel.intake({ ...held, input: 1 })).toMatchObject({ code: "invalid_input" });
+  tick += 10;
+  expect(kernel.intake(late)).toMatchObject({ code: "gate_closed" });
+  expect(kernel.space.head()).toBe(head);
+  expect(await kernel.intake(await approval(key))).toMatchObject({ status: "accepted" });
+  const after = kernel.space.head();
+  expect(kernel.intake(held)).toEqual({ status: "accepted", events: kernel.space.eventsOfCommand(held.id)
+    .filter(event => !event.stream.startsWith("gate:")) });
+  expect(kernel.space.head()).toBe(after);
 });
