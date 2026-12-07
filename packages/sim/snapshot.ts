@@ -1,19 +1,51 @@
+import { constants, copyFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
 import { Database } from "bun:sqlite";
 import { openKernel, type KernelModule, type Space } from "@singularity/kernel";
 import { serialize, deserialize } from "node:v8";
 import { isDeepStrictEqual, inspect } from "node:util";
 
-// VACUUM INTO includes committed WAL pages in one consistent snapshot.
+// SQLite can create journal files even on a read-only connection. Open only a private
+// copy. Check both files across the copy so a concurrent checkpoint cannot mix versions.
+function version(file: string) {
+  const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat && [stat.dev, stat.ino, stat.size, stat.ctimeNs].join("/");
+}
+
+function readCopy<T>(source: string, read: (db: Database) => T): T {
+  const dir = mkdtempSync(join(tmpdir(), "space-copy-"));
+  const copy = join(dir, "space.db");
+  try {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const main = version(source), wal = version(source + "-wal");
+      copyFileSync(source, copy);
+      if (wal) {
+        try { copyFileSync(source + "-wal", copy + "-wal"); }
+        catch (error) {
+          if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+          throw error;
+        }
+      } else rmSync(copy + "-wal", { force: true });
+      if (wal !== version(source + "-wal") || main !== version(source)) continue;
+      const db = new Database(copy);
+      try { return read(db); } finally { db.close(); }
+    }
+    throw new Error("Space changed while copying");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
 export function copySpace(source: string, destination: string) {
-  const db = new Database(source, { readonly: true });
-  try { db.query("VACUUM INTO ?").run(destination); }
-  finally { db.close(); }
+  readCopy(source, db => {
+    // Consolidate committed WAL pages before publishing the standalone file.
+    const file = db.filename + ".snapshot";
+    db.query("VACUUM INTO ?").run(file);
+    copyFileSync(file, destination, constants.COPYFILE_EXCL);
+  });
 }
 
 export function spaceName(file: string) {
-  const db = new Database(file, { readonly: true });
-  try { return db.query<{ name: string }, []>("SELECT name FROM space").get()!.name; }
-  finally { db.close(); }
+  return readCopy(file, db => db.query<{ name: string }, []>("SELECT name FROM space").get()!.name);
 }
 
 export function verify(space: Space) {
