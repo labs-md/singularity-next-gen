@@ -333,6 +333,57 @@ test("replays revisions, links and permissions as of each event", async () => {
     readRoles: ["owner"], links: [] });
 });
 
+test("moves pages without cycles and replays each location", async () => {
+  const move = (id: string, parent?: string) => parent === undefined ? { id } : { id, parent };
+  await refuse("page.create", { ...page, parent: "missing" });
+  await accept("page.create", { ...page, id: "root" });
+  await accept("page.create", { ...page, id: "child", parent: "root" });
+  await accept("page.create", { ...page, id: "leaf", parent: "child" });
+  const before = kernel.space.head();
+  for (const input of [move("missing"), move("root", "missing"), move("root", "root"),
+    move("child", "root"), move("root", "leaf")]) await refuse("page.move", input);
+  await accept("page.move", move("child"));
+  expect(readPage(kernel.space, "child", owner)?.parent).toBeUndefined();
+  expect(rebuild(kernel.space, knowledge.projections.pages, { throughSeq: before }).get("child")?.parent).toBe("root");
+  await accept("page.move", move("child", "root"));
+  expect(readPage(kernel.space, "child", owner)?.parent).toBe("root");
+});
+
+test("copies one readable template revision and filters references to it", async () => {
+  const actor = { kind: "person", id: "reader" } as const;
+  await accept("identity.register", actor);
+  await accept("role.set", { id: "staff", permits: ["page.read", "page.fromtemplate", "delegation.grant"] });
+  await accept("identity.assign", { id: actor.id, roles: ["staff"] });
+  await accept("page.create", { ...page, readRoles: ["staff"] });
+  await accept("page.revise", revised);
+  const copy = { id: "copy", template: page.id, readRoles: ["staff"], parent: page.id };
+  await refuse("page.fromtemplate", { ...copy, template: "missing" }, { actor });
+  await refuse("page.fromtemplate", { ...copy, id: " " }, { actor });
+  await refuse("page.fromtemplate", { ...copy, parent: "missing" }, { actor });
+  await accept("delegation.grant", { agent: agent.id, principal: actor.id, cap: ["page.fromtemplate"] }, { actor });
+  await refuse("page.fromtemplate", copy, { actor: agent, principal: actor.id });
+  await accept("page.fromtemplate", copy, { actor });
+  await refuse("page.fromtemplate", copy, { actor });
+  await accept("page.revise", { ...revised, body: "Later" });
+  const read = () => readPage(kernel.space, copy.id, actor);
+  expect(read()).toMatchObject({ template: { id: page.id, version: 2 }, parent: page.id,
+    history: [{ title: revised.title, body: revised.body, version: 1 }] });
+  await accept("page.setpermissions", { id: page.id, readRoles: [] });
+  expect(read()).not.toHaveProperty("template");
+  expect(read()).not.toHaveProperty("parent");
+  await refuse("page.fromtemplate", { ...copy, id: "another" }, { actor });
+  const browse = (input: object) => knowledge.queries.get("page.browse")!.run(kernel.space, { ...input }, actor, null);
+  expect(browse({})).toEqual([{ id: copy.id, title: revised.title }]);
+  expect(browse({ parent: page.id })).toEqual([]);
+});
+
+test("search scores distinct terms and breaks ties by page id", async () => {
+  const body = "reset " + "x".repeat(200);
+  for (const id of ["z", "a"]) await accept("page.create", { ...page, id, title: "Reset Guide", body });
+  const hits = knowledge.queries.get("page.search")!.run(kernel.space, { query: "guide RESET reset" }, owner, null);
+  expect(hits).toEqual(["a", "z"].map(id => ({ id, title: "Reset Guide", score: 5, snippet: body.slice(0, 160) })));
+});
+
 test("reads use current roles, identity and delegation", async () => {
   const person = { kind: "person", id: "reader" } as const;
   await accept("role.set", { id: "reviewer", permits: ["page.read"] });

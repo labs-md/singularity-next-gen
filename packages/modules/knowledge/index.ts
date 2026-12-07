@@ -7,6 +7,8 @@ interface Revision {
   version: number;
 }
 interface Page {
+  parent?: string;
+  template?: { id: string; version: number };
   history: Revision[];
   links: string[];
   readRoles: string[];
@@ -14,6 +16,9 @@ interface Page {
 
 const content = { id: string, title: string, body: string };
 const creation = object({ ...content, readRoles: strings });
+const location = { ...object({ id: string, parent: string }), optional: ["parent"] } as const;
+const createInput = { ...object({ ...creation.properties, parent: string }), optional: ["parent"] } as const;
+const source = object({ id: string, template: string, version: { type: "number" } });
 const revision = object(content);
 const link = object({ id: string, target: string });
 const permissions = object({ id: string, readRoles: strings });
@@ -27,6 +32,14 @@ const pages: Projection<Map<string, Page>> = {
         const { id, title, body, readRoles } = event.data as { id: string; title: string; body: string; readRoles?: string[] };
         const page = state.get(id) ?? { history: [], links: [], readRoles: readRoles! };
         return new Map(state).set(id, { ...page, history: [...page.history, { title, body, version: event.streamVersion }] });
+      }
+      case "page.moved": {
+        const { id, parent } = event.data as { id: string; parent?: string };
+        return new Map(state).set(id, { ...state.get(id)!, parent });
+      }
+      case "page.templated": {
+        const { id, template, version } = event.data as { id: string; template: string; version: number };
+        return new Map(state).set(id, { ...state.get(id)!, template: { id: template, version } });
       }
       case "page.linked": {
         const { id, target } = event.data as { id: string; target: string };
@@ -42,6 +55,18 @@ const pages: Projection<Map<string, Page>> = {
   },
 };
 
+function createPage(index: Map<string, Page>, input: { id: string; title: string; body: string; readRoles: string[]; parent?: string }) {
+  if (!input.id.trim() || !input.title.trim()) return { refusal: "Expected a page id and title." };
+  if (index.has(input.id)) return { refusal: "Page already exists." };
+  const { parent, ...data } = input;
+  const result = record("page.created", "page:" + input.id, data);
+  if (parent !== undefined) {
+    if (!index.has(parent)) return { refusal: "Unknown parent." };
+    result.events.push(...record("page.moved", "page:" + input.id, { id: input.id, parent }).events);
+  }
+  return result;
+}
+
 export const knowledge = defineModule({
   name: "knowledge",
   projections: { pages },
@@ -51,6 +76,7 @@ export const knowledge = defineModule({
   } },
   events: {
     "claim.recorded": { v: 1, schema: object({ title: string, body: string }) },
+    "page.moved": { v: 1, schema: location }, "page.templated": { v: 1, schema: source },
     "page.created": { v: 1, schema: creation }, "page.revised": { v: 1, schema: revision },
     "page.linked": { v: 1, schema: link }, "page.permissionsset": { v: 1, schema: permissions },
   },
@@ -58,10 +84,18 @@ export const knowledge = defineModule({
     "claim.record": { schema: object({ title: string, body: string }), decide(_, { input, id }) {
       return record("claim.recorded", "claim:" + id, input);
     } },
-    "page.create": { schema: creation, decide({ pages }, { input }) {
-      if (!input.id.trim() || !input.title.trim()) return { refusal: "Expected a page id and title." };
-      if (pages.has(input.id)) return { refusal: "Page already exists." };
-      return record("page.created", "page:" + input.id, input);
+    "page.create": { schema: createInput, decide({ pages }, { input }) {
+      return createPage(pages, input);
+    } },
+    "page.move": { schema: location, decide({ pages }, { input }) {
+      const { id, parent } = input;
+      if (!pages.has(id)) return { refusal: "Unknown page." };
+      if (parent !== undefined && !pages.has(parent)) return { refusal: "Unknown parent." };
+      for (let ancestor = parent; ancestor !== undefined; ancestor = pages.get(ancestor)!.parent) {
+        if (ancestor === id) return { refusal: "A page cannot contain itself." };
+      }
+      if (pages.get(id)!.parent === parent) return { refusal: "Page already has that location." };
+      return record("page.moved", "page:" + id, input);
     } },
     "page.revise": { schema: revision, decide({ pages }, { input }) {
       if (!pages.has(input.id)) return { refusal: "Unknown page." };
@@ -107,6 +141,65 @@ export function readPage(space: Space, id: string, actor: Actor, principal: stri
     const visible = (page: Page | undefined) => !!page && permits(page.readRoles);
     const page = index.get(id);
     if (!page || !visible(page)) return;
-    return { ...page, links: page.links.filter(target => visible(index.get(target))) };
+    const { parent, template, ...rest } = page;
+    return { ...rest, links: page.links.filter(target => visible(index.get(target))),
+      ...(parent !== undefined && visible(index.get(parent)) ? { parent } : {}),
+      ...(template && visible(index.get(template.id)) ? { template } : {}) };
   });
 }
+
+// Intake holds the write lock while the route checks access and copies the revision.
+const copyInput = { ...object({ id: string, template: string, readRoles: strings, parent: string }), optional: ["parent"] } as const;
+knowledge.routes.set("page.fromtemplate", {
+  schema: copyInput,
+  run(space, command) {
+    const { template, ...destination } = command.input as { id: string; template: string; readRoles: string[]; parent?: string };
+    const index = rebuild(space, pages);
+    const page = index.get(template);
+    if (!page || !pageVisibility(space, command.actor, command.principal)?.(page.readRoles)) return { refusal: "Template unavailable." };
+    const { title, body, version } = page.history.at(-1)!;
+    const created = createPage(index, { ...destination, title, body });
+    if ("refusal" in created) return created;
+    const provenance = record("page.templated", "page:" + destination.id, { id: destination.id, template, version });
+    return { events: [...created.events, ...provenance.events] };
+  },
+});
+
+function visiblePages(space: Space, actor: Actor, principal: string | null) {
+  const permits = pageVisibility(space, actor, principal);
+  return new Map(permits ? [...rebuild(space, pages)].filter(([, page]) => permits(page.readRoles)) : []);
+}
+
+const summaries = { type: "array", items: { type: "object", required: ["id", "title"] } };
+knowledge.queries.set("page.browse", {
+  permission: "page.read", schema: { ...object({ parent: string }), optional: ["parent"] }, outputSchema: summaries,
+  run(space, input, actor, principal) {
+    return space.readTransaction(() => {
+      const visible = visiblePages(space, actor, principal);
+      return [...visible].filter(([, page]) => {
+        const parent = page.parent !== undefined && visible.has(page.parent) ? page.parent : undefined;
+        return input.parent === parent;
+      }).map(([id, page]) => ({ id, title: page.history.at(-1)!.title }));
+    });
+  },
+});
+
+knowledge.queries.set("page.search", {
+  permission: "page.read", schema: object({ query: string }), outputSchema: summaries,
+  run(space, input, actor, principal) {
+    return space.readTransaction(() => {
+      const terms = [...new Set((input.query as string).toLowerCase().match(/[\p{L}\p{N}]+/gu))];
+      if (!terms.length) return [];
+      const hits = [];
+      for (const [id, page] of visiblePages(space, actor, principal)) {
+        const { title, body } = page.history.at(-1)!;
+        const heading = title.toLowerCase();
+        const text = body.toLowerCase();
+        let score = 0;
+        for (const term of terms) score += Number(heading.includes(term)) * 2 + Number(text.includes(term));
+        if (score) hits.push({ id, title, score, snippet: body.slice(0, 160) });
+      }
+      return hits.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));
+    });
+  },
+});

@@ -43,6 +43,8 @@ export class ContextItems {
         break;
       }
       case "page.permissionsset":
+      case "page.moved":
+      case "page.templated":
       case "page.linked": {
         if (type === "page.permissionsset") this.setReadRoles(event);
         const item = this.items.get(stream);

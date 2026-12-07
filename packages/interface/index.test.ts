@@ -138,6 +138,27 @@ async function session(transport: "cli" | "http" | "mcp") {
     await command("role.set", { id: "reader", permits: ["page.read"] });
     await command("identity.assign", { id: "reader", roles: ["reader"] });
     expect((await call("page.read", { id: "notes" }, reader)).value).toBeNull();
+    expect((await call("page.search", { query: "private" }, reader)).value).toEqual([]);
+    await command("page.create", { id: "first", title: "Safety", body: "Drill", readRoles: ["reader"] });
+    await command("page.create", { id: "second", title: "Training", body: "Safety", parent: "first", readRoles: ["reader"] });
+    expect((await call("page.browse", { parent: "first" }, reader)).value).toEqual([{ id: "second", title: "Training" }]);
+    const search = (caller = reader) => call("page.search", { query: "SAFETY" }, caller);
+    expect((await search()).value).toEqual([
+      { id: "first", title: "Safety", score: 2, snippet: "Drill" },
+      { id: "second", title: "Training", score: 1, snippet: "Safety" },
+    ]);
+    expect((await call("page.search", { query: "  " }, reader)).value).toEqual([]);
+    await command("page.setpermissions", { id: "first", readRoles: [] });
+    expect((await search()).value).toEqual([{ id: "second", title: "Training", score: 1, snippet: "Safety" }]);
+    await command("page.revise", { id: "second", title: "Training", body: "Updated" });
+    expect((await search()).value).toEqual([]);
+    await command("delegation.grant", { agent: "helper", principal: "owner", cap: ["page.read"] });
+    expect((await search(agent)).value).toEqual([{ id: "first", title: "Safety", score: 2, snippet: "Drill" }]);
+    await command("delegation.grant", { agent: "helper", principal: "owner", cap: ["movement.post"] });
+    expect((await search(agent)).code).toBe("outside_cap");
+    await command("delegation.revoke", { agent: "helper", principal: "owner" });
+    expect((await search(agent)).code).toBe("not_delegated");
+    await command("delegation.grant", { agent: "helper", principal: "owner", cap: ["movement.post"] });
     expect((await call("erp.ledger", {}, reader)).code).toBe("outside_role");
     for (const name of ["work.mine", "work.project", "work.overdue", "work.duesoon"]) {
       const args = name === "work.project" ? { id: "dispatch" } : {};

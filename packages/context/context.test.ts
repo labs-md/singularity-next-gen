@@ -23,6 +23,10 @@ test("boot, recall and live push use the caller's current authority", async () =
     for (const role of ["shared", "private"]) await command("page.create", { id: role, readRoles: [role], title: "Notes", body: role });
     const recall = () => api.call("context.recall", { query: "Notes" }, caller);
     expect(await recall()).toMatchObject({ value: [{ id: "page:shared", version: "1" }] });
+    await command("page.move", { id: "shared", parent: "private" });
+    expect(await recall()).toMatchObject({ value: [{ id: "page:shared", version: "2" }] });
+    await command("page.fromtemplate", { id: "copy", template: "private", readRoles: ["private"] });
+    expect([...source.items()].find(item => item.id === "page:copy")?.version).toBe("2");
     const driver = createDriver(context);
     const cards: string[] = [];
     driver.push({ who, types: ["intent.changed", "page.revised"] }, card => { cards.push(card.item.title); });
