@@ -1,0 +1,6 @@
+{
+  "name": "@singularity/deploy",
+  "private": true,
+  "type": "module",
+  "devDependencies": { "alchemy": "0.94.0" }
+}
