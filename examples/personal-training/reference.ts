@@ -76,7 +76,7 @@ export const scoreboard: Check = { name: "studio-scoreboard", inspect(lines) {
         }
         break;
       case "session.cancel":
-        if (row?.client === actor && row.state === "pending" && l.at >= row.slot) {
+        if (row?.client === actor && row.state === "pending") {
           row.state = "cancelled";
           break;
         }

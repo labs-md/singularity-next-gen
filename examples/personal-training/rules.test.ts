@@ -37,6 +37,10 @@ test("a coach cannot confirm a session after its slot, and a never-confirmed ses
   expect(refused(decide(booked, "session.confirm", { id: "s" }, "coach-dawn", before(1)))).toBe(false);
   // The client can release a session the coach never confirmed once its slot has passed, without a charge.
   expect(decide(booked, "session.cancel", { id: "s" }, "ana", before(-hour))).toMatchObject({ events: [{ type: "session.released" }] });
+  // Waiting must not pay: inside the late window an unconfirmed session is released free as well.
+  expect(decide(booked, "session.cancel", { id: "s" }, "ana", before(hour))).toEqual({ events: [expect.objectContaining({ type: "session.released" })] });
+  // A confirmed session inside the late window is charged.
+  expect(decide(confirmed, "session.cancel", { id: "s" }, "ana", before(hour))).toMatchObject({ events: [{ type: "session.cancelled" }, { type: "session.charged" }] });
   expect(refused(decide(confirmed, "session.cancel", { id: "s" }, "ana", before(-hour)))).toBe(true);
 });
 

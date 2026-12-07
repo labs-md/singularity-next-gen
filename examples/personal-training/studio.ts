@@ -101,8 +101,9 @@ export const studio = defineModule({
       const row = sessions.get(input.id);
       if (!row || !active(row) || row.client !== actor.id) return { refusal: "Expected the client of an open session." };
       const remaining = Date.parse(row.slot) - now.getTime();
-      // A session the coach never confirmed did not take place, so the client can release it freely.
-      if (remaining <= 0 && row.state === "pending") return record("session.released", "session:" + row.id, input);
+      // The coach never confirmed this session, so nothing was promised: the client releases it freely
+      // at any time. (A coach's move also needs fresh confirmation, so it opens the same choice.)
+      if (row.state === "pending") return record("session.released", "session:" + row.id, input);
       if (remaining <= 0) return { refusal: "Session has started." };
       if (remaining > terms.lateCancelHours * 3_600_000) return record("session.released", "session:" + row.id, input);
       return { events: [...record("session.cancelled", "session:" + row.id, input).events,

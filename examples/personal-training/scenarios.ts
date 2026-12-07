@@ -62,5 +62,14 @@ export const scenarios = [
     act(coach, "session.move", { ...later, slot: "2027-01-07T09:00:00.000Z" }), confirm,
     close("absent", coach, undefined, 3 * day + 9 * 3_600_000)]),
   path("late-cancellation", [...booked, act(client, "session.cancel", id, undefined, day + 8 * 3_600_000)]),
+  // Every way found so far to dodge a charge or earn an unearned one, each refused or charged.
+  path("no-dodging", [...booked,
+    act(client, "session.move", later, "Too late to move this session. A cancellation now is charged.", day + 8 * 3_600_000),
+    act(coach, "session.move", later), confirm,
+    close("absent", coach, undefined, day + 2 * 3_600_000),
+    act("owner", "session.book", { ...row, id: "second", slot: "2027-01-08T09:00:00.000Z" }),
+    act(coach, "session.confirm", { id: "second" }, "Session has started.", 2 * day),
+    act(client, "session.move", { id: "second", slot: "2027-01-10T09:00:00.000Z" }, "Session has started."),
+    act(client, "session.cancel", { id: "second" })]),
 ];
 
