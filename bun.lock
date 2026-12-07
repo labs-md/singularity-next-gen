@@ -14,6 +14,13 @@
     },
     "packages/interface": {
       "name": "@singularity/interface",
+      "bin": {
+        "sng": "./cli.ts",
+      },
+      "dependencies": {
+        "@singularity/kernel": "workspace:*",
+        "@singularity/modules": "workspace:*",
+      },
     },
     "packages/kernel": {
       "name": "@singularity/kernel",
