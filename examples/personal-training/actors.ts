@@ -46,7 +46,14 @@ export const clients = population("client", { count: 2, interval: 2 * day,
       const row = event.data as { client: string; slot: string };
       if (row.client !== ctx.caller.actor.id || !ctx.fault("factChanges")) return;
       const slot = new Date(Date.parse(row.slot) + day).toISOString();
-      ctx.after(120_000, ctx => send(ctx, "session.move", { id, slot }));
+      ctx.after(120_000, async ctx => {
+        // A session close to its start can no longer be moved by the client; that refusal is the rule
+        // working, not a failure. Any other answer is unexpected.
+        const result = await ctx.command("session.move", { id, slot }, { intent });
+        if (isObject(result) && (result.status === "accepted" ||
+          result.message === "Too late to move this session. A cancellation now is charged.")) return;
+        throw new Error("session.move returned " + JSON.stringify(result));
+      });
     },
     "session.booked"(ctx, event) {
       const row = event.data as { id: string; client: string; slot: string };
