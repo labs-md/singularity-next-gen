@@ -1,8 +1,8 @@
-import { crm, erp, knowledge, work } from "@singularity/modules";
+import { crm, discussion, erp, knowledge, work } from "@singularity/modules";
 import { prices, rental } from "./rental";
 
 export default {
-  modules: [crm, erp, work, knowledge, rental],
+  modules: [crm, discussion, erp, work, knowledge, rental],
   settings: { prices },
   roles: {
     owner: ["*"],

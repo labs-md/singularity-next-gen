@@ -1,8 +1,8 @@
-import { crm, erp, knowledge, work } from "@singularity/modules";
+import { crm, discussion, erp, knowledge, work } from "@singularity/modules";
 import { hours, studio, terms } from "./studio";
 
 export default {
-  modules: [crm, erp, work, knowledge, studio],
+  modules: [crm, discussion, erp, work, knowledge, studio],
   settings: { hours, terms },
   roles: {
     coach: ["session.confirm", "session.decline", "session.close", "session.move"],

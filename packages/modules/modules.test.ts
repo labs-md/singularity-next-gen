@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openKernel, rebuild, type Command } from "@singularity/kernel";
-import { crm, erp, knowledge, readPage, work } from "./index";
+import { crm, discussion, erp, knowledge, matchesAttachment, readPage, work } from "./index";
 
 let dir: string;
 let kernel: ReturnType<typeof openKernel>;
@@ -28,7 +28,7 @@ async function refuse(type: string, input: unknown, changes?: Partial<Command>) 
 beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "modules-"));
   seq = 0;
-  kernel = openKernel(join(dir, "space.db"), [work, knowledge, crm, erp], {
+  kernel = openKernel(join(dir, "space.db"), [work, knowledge, crm, erp, discussion], {
     clock: () => new Date(0), idGenerator: () => "event-" + ++seq,
   });
   kernel.bootstrap(owner.id);
@@ -39,6 +39,94 @@ beforeEach(async () => {
 afterEach(() => {
   kernel.space.close();
   rmSync(dir, { recursive: true, force: true });
+});
+
+test("a thread checks the parent on every command and read", async () => {
+  const item = "page:guide";
+  const key = { item, id: "note" };
+  const note = { ...key, body: "First revision" };
+  const reader = { id: "reader", kind: "person" } as const;
+  const read = (actor: Command["actor"], item = key.item, principal: string | null = null) =>
+    discussion.queries.get("discussion.read")!.run(kernel.space, { item }, actor, principal);
+  await accept("identity.register", reader);
+  await accept("role.set", { id: "staff", permits: ["comment.add", "comment.edit", "comment.remove", "attachment.add", "page.read"] });
+  await accept("identity.assign", { id: reader.id, roles: ["staff"] });
+  await accept("page.create", { id: "guide", title: "Guide", body: "", readRoles: [] });
+  await accept("task.create", { id: "guide", definitionOfDone: "Check the guide" });
+  for (const item of ["page:missing", "unknown:guide", "guide"]) await refuse("comment.add", { ...note, item });
+  await refuse("comment.add", note, { actor: reader });
+  await refuse("comment.add", { ...note, item: "task:guide" }, { actor: reader });
+  await accept("comment.add", { ...note, item: "task:guide" });
+  expect(read(reader, "task:guide")).toBeNull();
+  expect(read(owner, "task:guide")).toMatchObject({ comments: [{ id: key.id }] });
+  await refuse("comment.add", { ...note, id: " " });
+  await refuse("comment.add", { ...note, body: "" });
+  await accept("comment.add", note);
+  await refuse("comment.add", note);
+  const bytes = new TextEncoder().encode("File contents");
+  const file = { ...key, address: "files/guide", sha256: new Bun.CryptoHasher("sha256").update(bytes).digest("hex") };
+  await refuse("attachment.add", file, { actor: reader });
+  await refuse("attachment.add", { ...file, address: "data:text/plain,inline" });
+  await refuse("attachment.add", { ...file, sha256: "invalid" });
+  await refuse("attachment.add", { ...file, id: "" });
+  await accept("attachment.add", file);
+  await refuse("attachment.add", file);
+  expect(read(reader)).toBeNull();
+  expect(matchesAttachment(file, bytes)).toBe(true);
+  expect(matchesAttachment({ ...file, sha256: "0".repeat(64) }, bytes)).toBe(false);
+  expect(matchesAttachment(file, new Uint8Array())).toBe(false);
+  await accept("page.setpermissions", { id: "guide", readRoles: ["staff"] });
+  await refuse("comment.edit", note, { actor: reader });
+  await refuse("comment.remove", key, { actor: reader });
+  await refuse("comment.edit", { ...note, body: " " });
+  await accept("comment.edit", { ...note, body: "Second revision" });
+  expect(read(reader)).toMatchObject({ comments: [{ history: [{ body: note.body }, { body: "Second revision" }] }],
+    attachments: [{ address: file.address, sha256: file.sha256 }] });
+  await accept("comment.remove", key);
+  expect(read(reader)).toMatchObject({ comments: [] });
+  await refuse("comment.edit", note);
+  await refuse("comment.remove", key);
+  await refuse("comment.add", note);
+  await accept("page.setpermissions", { id: "guide", readRoles: [] });
+  expect(read(reader)).toBeNull();
+});
+
+test("mention push checks the recipient and current parent access at delivery", async () => {
+  const { createDriver, SpaceContext } = await import("../context");
+  const context = new SpaceContext(kernel);
+  const driver = createDriver(context);
+  const seen: string[] = [];
+  const watch = (id: string, principal?: string) => driver.push({ who: { id, principal }, types: ["comment.mentioned"] },
+    card => { seen.push(id + "/" + card.item.body); });
+  await accept("identity.register", { id: "reader", kind: "person" });
+  await accept("role.set", { id: "staff", permits: ["page.read"] });
+  await accept("identity.assign", { id: "reader", roles: ["staff"] });
+  await accept("delegation.grant", { agent: agent.id, principal: owner.id, cap: ["page.read"] });
+  await accept("page.create", { id: "guide", title: "Guide", body: "", readRoles: [] });
+  watch("reader");
+  watch(agent.id, owner.id);
+  watch(owner.id);
+  const note = { id: "first", item: "page:guide", body: "Review", mentions: [agent.id, agent.id, "reader", "unknown"] };
+  await accept("comment.add", note);
+  expect(kernel.space.read().filter(e => e.type === "comment.mentioned").map(e => e.data)).toMatchObject([{ recipient: agent.id }]);
+  await accept("page.setpermissions", { id: "guide", readRoles: ["staff"] });
+  await context.flush();
+  expect(seen).toEqual(["worker/first"]);
+  expect(await driver.recall({ id: "reader" }, "mention")).toEqual([]);
+  await accept("comment.edit", { ...note, mentions: ["reader", agent.id] });
+  await accept("delegation.revoke", { agent: agent.id, principal: owner.id });
+  await context.flush();
+  expect(seen).toEqual(["worker/first", "reader/first"]);
+  await accept("comment.add", { ...note, id: "second", mentions: ["reader"] });
+  await accept("page.setpermissions", { id: "guide", readRoles: [] });
+  await context.flush();
+  expect(seen).toHaveLength(2);
+  await accept("page.setpermissions", { id: "guide", readRoles: ["staff"] });
+  await accept("comment.edit", { ...note, mentions: ["reader"] });
+  await accept("comment.remove", { id: note.id, item: note.item });
+  await context.flush();
+  expect(seen).toHaveLength(2);
+  context.close();
 });
 
 test("records parties, message values and deal stages at each version", async () => {

@@ -37,6 +37,15 @@ export class SpaceContext implements ContextSource {
     if (!identity) return false;
     const actor = { id: who.id, kind: identity.kind };
     const principal = who.principal ?? null;
+    if (item.id.startsWith("mention:")) {
+      const mention = this.index.mentions.get(item.id);
+      if (mention?.recipient !== who.id || !mention.principals.includes(principal ?? who.id)) return false;
+      const query = this.kernel.modules.find(module => module.name === "discussion")?.queries?.get("discussion.read");
+      return this.kernel.space.readTransaction(() => {
+        const thread = query?.run(this.kernel.space, { item: mention.item }, actor, principal) as { comments: { id: string }[] } | null;
+        return !!thread?.comments.some(comment => comment.id === mention.id);
+      });
+    }
     if (item.id.startsWith("page:")) {
       const roles = this.index.pageRoles(this.kernel.space, item.id);
       return !!roles && !!pageVisibility(this.kernel.space, actor, principal)?.(roles);

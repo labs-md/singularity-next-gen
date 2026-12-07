@@ -3,6 +3,7 @@ import type { ProjectionEvent, Space } from "@singularity/kernel";
 
 export class ContextItems {
   private seq = 0;
+  readonly mentions = new Map<string, { item: string; id: string; recipient: string; principals: string[] }>();
   private readonly items = new Map<string, SourceItem>();
   private readonly readRoles = new Map<string, readonly string[]>();
 
@@ -28,6 +29,12 @@ export class ContextItems {
     const base = { id: stream, source: stream, version: String(event.streamVersion), author: event.actor.id,
       status: "accepted" as const };
     switch (type) {
+      case "comment.mentioned": {
+        const mention = event.data as { item: string; id: string; recipient: string; principals: string[] };
+        this.mentions.set(stream, mention);
+        this.items.set(stream, { ...base, source: mention.item, title: "Comment mention", body: mention.id, role: "discussion.read" });
+        break;
+      }
       case "intent.set":
       case "intent.changed": {
         const { goal, why } = event.data as { goal: string; why: string };
