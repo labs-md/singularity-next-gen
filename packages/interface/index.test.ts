@@ -144,9 +144,15 @@ async function session(transport: "cli" | "http" | "mcp") {
     const key = createPrivateKey({ format: "der", type: "pkcs8", key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), seed]) });
     const publicKey = createPublicKey(key).export({ format: "der", type: "spki" }).subarray(-32).toString("base64");
     await command("identity.registerkey", { id: "owner", device: "test", publicKey });
-    const post = envelope({ id: "payment", amount: 7, credit: "cash", debit: "expense" });
+    const payment = { id: "payment", amount: 7, credit: "cash", debit: "expense" };
+    const expired = { ...envelope(payment), expiresAt: new Date(0).toISOString() };
+    expect(await call("movement.post", expired, agent)).toEqual({ status: "held" });
+    const post = { ...envelope(payment), expiresAt: new Date(1).toISOString() };
     expect(await call("movement.post", post, agent)).toEqual({ status: "held" });
-    const [held] = (await call("gate.held", {})).value;
+    const waiting = (await call("gate.held", {})).value;
+    expect(waiting).toHaveLength(1);
+    const [held] = waiting;
+    expect(held.command.id).toBe(post.id);
     expect(held.command.actor).toEqual(agent.actor);
     expect(held.command.principal).toBe(agent.principal);
     const signature = sign(null, approvalDigest(held.spaceId, held.command), key).toString("base64");

@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { approvalDigest, administer, defineModule, openKernel, rebuild, type AdministrationCommand, type Command, type Projection } from "./index";
 
+import { pending } from "./gate";
+
 const total: Projection<number> = {
   init: () => 0,
   apply: (sum, event) => event.type === "fact.added" ? sum + Number(event.data) : sum,
@@ -331,7 +333,12 @@ test("a signed command expires at its deadline", async () => {
   const key = await registerDevice();
   const target = { ...held, expiresAt: new Date(60000).toISOString() };
   kernel.intake(target);
+  tick = 59;
+  expect(pending(kernel.space, target.id)?.command).toEqual(target);
+  const head = kernel.space.head();
   tick = 60;
+  expect(pending(kernel.space, target.id)).toBeUndefined();
+  expect(kernel.space.head()).toBe(head);
   expect(await kernel.intake(await approval(key, target))).toMatchObject({ status: "refused", code: "gate_closed" });
   expect(kernel.space.read({ stream: "gate:pending" }).at(-1)?.type).toBe("gate.expired");
   expect(kernel.space.streamVersion("fact:a")).toBe(0);
@@ -401,7 +408,9 @@ test("a command recorded before receipts existed never runs twice", () => {
   kernel.space.append({ type: "fact.added", v: 2, stream: "fact:a", data: 1, actor, principal: "p",
     intent: { id: "i", v: 1 }, command: "legacy" });
   const before = kernel.space.read().length;
-  expect(kernel.intake({ ...command, id: "legacy", input: 1 })).toMatchObject({ status: "refused", code: "invalid_input" });
+  expect(kernel.intake({ ...command, id: "legacy", input: 1 })).toMatchObject({
+    status: "refused", code: "invalid_input", message: expect.stringContaining("original request cannot be confirmed"),
+  });
   expect(kernel.space.read()).toHaveLength(before);
 });
 

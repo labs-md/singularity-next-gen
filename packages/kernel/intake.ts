@@ -1,7 +1,7 @@
 import { administer, AdministrationRefusal, type AdministrationCommand } from "./administration";
 import { EventCatalog } from "./catalog";
 import { authenticateCredential, credentialCommands, manageCredential } from "./credentials";
-import { approvalSchema, gateStream, pending, verifyApproval, type ApprovalProof } from "./gate";
+import { approvalSchema, expired, gateStream, pending, recordedHold, verifyApproval, type ApprovalProof } from "./gate";
 import { canonicalJson, isObject, validate, type Schema } from "./json";
 import type { Command, KernelModule, ModuleRoute } from "./modules";
 import { kernelRecords, registerKernelRecords } from "./records";
@@ -77,7 +77,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     }
   }
 
-  const now = options.clock ?? (() => new Date());
+  const now = space.clock;
   type Verified = Awaited<ReturnType<typeof verifyApproval>>;
   function handle(command: Command, verified?: Verified, approved = false): CommandResult {
     if (!isObject(command) || !isObject(command.actor) || typeof command.type !== "string") {
@@ -125,7 +125,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     if (credentialCommands.has(type)) return manageCredential(space, command, now());
     if (type === "gate.approve") {
       const proof = command.input as ApprovalProof;
-      const held = pending(space, proof.held);
+      const held = recordedHold(space, proof.held);
       if (!held) return refuse("gate_closed", "Expected a pending command.");
       const key = records.identity(actor.id)!.approvalKeys.find(k => k.device === proof.device);
       const principalId = held.command.principal ?? (held.command.actor.kind === "person" ? held.command.actor.id : null);
@@ -136,7 +136,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       const transition = (type: string, data: unknown) => space.append({
         type, v: 1, stream: held.event.stream, actor, principal, intent: held.event.intent, command: command.id, data,
       }, { [held.event.stream]: 1 });
-      if (held.command.expiresAt && Date.parse(held.command.expiresAt) <= now().getTime()) {
+      if (expired(held.command, now())) {
         transition("gate.expired", {});
         return refuse("gate_closed", "The approval deadline has passed.");
       }
@@ -209,7 +209,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     }
     if (last && last.type !== "gate.held") return refuse("gate_closed", "The held command was closed: " + last.type);
     const held = last && (last.data as { command: Command }).command;
-    if (held?.expiresAt && Date.parse(held.expiresAt) <= now().getTime()) {
+    if (held && expired(held, now())) {
       return refuse("gate_closed", "The approval deadline has passed.");
     }
     return { status: "held" };
@@ -235,11 +235,13 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       // A command recorded before receipts existed: never run it twice.
       if (space.hasRecordedCommand(command.id)) {
         const gate = space.read({ stream: gateStream(command.id) });
-        if (gate[0]?.type === "gate.held" &&
-            canonicalJson((gate[0].data as { command: Command }).command) === canonicalJson(command)) {
-          return heldOutcome(command.id);
+        if (gate[0]?.type === "gate.held") {
+          if (canonicalJson((gate[0].data as { command: Command }).command) === canonicalJson(command)) {
+            return heldOutcome(command.id);
+          }
+          return refuse("invalid_input", "Command id already used.");
         }
-        return refuse("invalid_input", "Command id already used.");
+        return refuse("invalid_input", "This command id was used before retry records existed. The original request cannot be confirmed, so it is not run again.");
       }
       const before = space.head();
       const result = handle(command, verified);

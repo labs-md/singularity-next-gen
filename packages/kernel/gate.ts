@@ -21,14 +21,23 @@ export function approvalDigest(spaceId: string, command: Command) {
   return Uint8Array.from(new Bun.CryptoHasher("sha256").update(canonicalJson({ spaceId, command })).digest());
 }
 
-export function pending(space: Space, id: string) {
+export function expired(command: Command, now: Date) {
+  return command.expiresAt !== undefined && Date.parse(command.expiresAt) <= now.getTime();
+}
+
+export function recordedHold(space: Space, id: string) {
   const event = space.read({ stream: gateStream(id) }).at(-1);
   if (event?.type !== "gate.held") return undefined;
   return { event, command: (event.data as { command: Command }).command };
 }
 
+export function pending(space: Space, id: string) {
+  const hold = recordedHold(space, id);
+  if (hold && !expired(hold.command, space.clock())) return hold;
+}
+
 export async function verifyApproval(space: Space, actor: string, proof: ApprovalProof) {
-  const held = pending(space, proof.held);
+  const held = recordedHold(space, proof.held);
   const key = kernelRecords(space).identity(actor)?.approvalKeys.find(k => k.device === proof.device);
   if (!held || !key) return undefined;
   const signature = Buffer.from(proof.signature, "base64");

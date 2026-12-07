@@ -1,4 +1,4 @@
-import { isObject, validate, type Actor, type Command, type openKernel, type Schema } from "@singularity/kernel";
+import { expired, isObject, validate, type Actor, type Command, type openKernel, type Schema } from "@singularity/kernel";
 import { commandInput, commandResult, credentialResult, jsonSchema, object, refusal, type JsonSchema } from "./schema";
 import { createDriver, SpaceContext } from "@singularity/context";
 
@@ -96,12 +96,13 @@ export function operations(kernel: Kernel) {
   read("kernel.catalog", "kernel.catalog", "List the registered event schemas.", empty, list,
     () => kernel.space.catalog.entries().map(({ upcast, ...entry }) => entry));
   read("gate.held", "gate.held", "List commands still waiting for approval.", empty, list, () => {
-    const held = new Map<string, unknown>();
+    const held = new Map<string, { space: string; spaceId: string; command: Command }>();
     for (const event of kernel.space.read()) {
       if (event.type === "gate.held") held.set(event.stream, { space: event.space, spaceId: kernel.space.id, command: (event.data as { command: Command }).command });
       else if (event.type.startsWith("gate.")) held.delete(event.stream);
     }
-    return Array.from(held.values());
+    const now = kernel.space.clock();
+    return Array.from(held.values()).filter(entry => !expired(entry.command, now));
   });
 
   return {

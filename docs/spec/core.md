@@ -63,6 +63,8 @@ type Command = {
 
 Command ids are unique per space, and clients must use unpredictable ids (for example random UUIDs), so no caller can claim an id that another caller will use. A retry with identical content returns the original decision and appends nothing; a retried held command reports where it stands now (still held, run after approval, or closed, including past its deadline). A decision that changed the space is final, including a refusal that closed a held command. A refusal that changed nothing is not stored, so a retry is decided again against the facts at that moment, and an unknown caller writes nothing. Different content with the same id is refused.
 
+For commands recorded before retry receipts existed, the kernel compares the full request if the gate stored it. If the log lacks the full request, the kernel refuses the retry with `invalid_input` and appends nothing.
+
 **Intake** checks, in order, and refuses with a typed reason on the first failure:
 
 1. The actor exists and is active.
@@ -114,7 +116,7 @@ defineModule({
 - **Ownership is protected.** Only an owner, acting in person, can change anything that creates, removes or reshapes an owner: a role that permits everything, assigning roles to an owner or assigning such a role, and deactivating an owner. A space always keeps at least one active owner: any change that would leave none is refused.
 - **Approval keys are personal.** Only a person, acting in person, can register an approval key, and only for themselves, because a key lets its holder approve as that person. Registration refuses a public key already held by another identity. A person can revoke their own device in person with `identity.revokekey`. The gate checks the current keys even for commands held before revocation.
 - **Intents** have goal, why, how it is checked, owner and what would change it. `intent.set`, `intent.changed` and `intent.retired` give direction a history.
-- **Border-crossing commands** are held: the kernel records `gate.held` with the command and the stream versions it relied on, and returns `held`.
+- **Border-crossing commands** are held: the kernel records `gate.held` with the command and the stream versions it relied on, and returns `held`. A hold stops appearing in the waiting list at its approval deadline. Reading the list appends nothing.
 - **Approval** is a kernel command, `gate.approve`, that only a person can issue, carrying an **approval proof**: a signature over the SHA-256 digest of canonical JSON `{ spaceId, command }` made with a key registered to that person's device. The approval carries the held command's intent automatically. It needs no intent of its own. Agents have no approval keys. In the first version the key is an Ed25519 key pair held by the person's client. A passkey can replace it later behind the same check.
 - On approval the kernel re-runs intake and `decide` against the current facts. If a fact moved since the command was held, the approval fails and the command must be prepared again.
 - Every event records both the actor and the principal.

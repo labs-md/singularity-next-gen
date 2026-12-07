@@ -35,7 +35,7 @@ packages/sim/
 
 - **Clock.** The simulator owns virtual time and gives it to the kernel through the `clock` option. Time only moves when the scheduler advances it.
 - **Randomness.** One seed creates a root generator (a small, well-known algorithm such as SplitMix64 or xoshiro, implemented in-house). Each actor gets its own stream, derived from the root seed and the actor's name, so adding an actor does not change the others' draws.
-- **Identifiers.** The kernel's id generator is seeded from the same root.
+- **Identifiers.** The kernel's event id generator is seeded from the same root. The simulator uses predictable command ids so runs repeat exactly. The command helper encodes the actor name and a per-actor sequence number as a JSON pair. An explicit retry id takes the place of the number as a string. This keeps ids distinct across actors and lets one actor repeat a request.
 - **Keys.** Each simulated person's Ed25519 key is derived from the seed and their name (the 32-byte private seed comes from the generator and is imported as PKCS#8), so approvals are signed deterministically.
 - **Scheduling.** A discrete-event scheduler orders actions by `(time, actor name, sequence)`. Ties never depend on object order or the wall clock.
 - **Check.** Every run produces a trace hash. The same seed, world, scenario and build must give the same hash. A test runs each scenario twice and compares.

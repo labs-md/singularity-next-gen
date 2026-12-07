@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { actor, approvals, eventIntent, logVerifies, refused, run, signedRelease, type Line } from "../index";
+import { actor, approvals, eventIntent, logVerifies, refused, run, signedRelease, type Context, type Line } from "../index";
 import { clock } from "../clock";
 import { scheduler } from "../schedule";
 import { personKey } from "../keys";
@@ -85,6 +85,23 @@ test("steps retain script order and actors can react to a committed event", asyn
   await expect(run(world, { ...script, world: "other" })).rejects.toThrow("another world");
   await expect(run(world, { ...script, steps: [{ actor: "absent", run() {} }] })).rejects.toThrow("Unknown");
   await expect(run({ ...world, actors: [actor("owner"), actor("owner")] }, script)).rejects.toThrow("Duplicate");
+});
+
+test("simulated command ids keep actor retries distinct from generated ids", async () => {
+  const actors = [actor("owner"), actor('probe,"1"')];
+  const steps = actors.map(a => ({ actor: a.name, async run(ctx: Context) {
+    const input = { id: "reader", permits: [] };
+    await ctx.command("role.set", input);
+    await ctx.command("role.set", input, { id: "1" });
+    await ctx.command("role.set", input, { id: "1" });
+  } }));
+  const result = await run({ ...world, actors }, { ...script, steps, expect: [] });
+  const ids = result.lines.flatMap(line => line.kind === "action" && line.operation === "role.set"
+    ? [(line.input as { id: string }).id] : []);
+  expect(ids).toHaveLength(6);
+  expect(new Set(ids).size).toBe(4);
+  expect(ids[1]).toBe(ids[2]);
+  expect(ids[4]).toBe(ids[5]);
 });
 
 test("concurrent port calls capture each committed event once", async () => {

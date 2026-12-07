@@ -68,8 +68,9 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
           key: caller.actor.kind === "person" ? personKey(seed, a.name) : undefined,
           after: (ms, task) => schedule.after(ms, a.name, () => task(ctx)),
           call: (op, input) => client.call(caller, op, input),
-          command(op, input, { id = JSON.stringify([a.name, ++serial]), intent, expects = {}, expiresAt } = {}) {
-            return ctx.call(op, { id, intent: intent ? { id: intent } : null, expects, input,
+          command(op, input, { id, intent, expects = {}, expiresAt } = {}) {
+            const commandId = JSON.stringify([a.name, id ?? ++serial]);
+            return ctx.call(op, { id: commandId, intent: intent ? { id: intent } : null, expects, input,
               ...(expiresAt === undefined ? {} : { expiresAt }) });
           },
         };

@@ -192,7 +192,7 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
     }
 
     return {
-      name, id: spaceId, catalog, streamVersion, read, verifyLog, storage,
+      name, id: spaceId, clock, catalog, streamVersion, read, verifyLog, storage,
       commandReceipt(id: string) {
         return db.query<{ content: string; result: string }, [string]>(
           "SELECT content, result FROM command_receipts WHERE id = ?").get(id);
