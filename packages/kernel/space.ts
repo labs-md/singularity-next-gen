@@ -57,8 +57,18 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
   const catalog = options.catalog ?? new EventCatalog();
   try {
     db.run("PRAGMA busy_timeout = 5000");
-    const mode = db.query<{ journal_mode: string }, []>("PRAGMA journal_mode=WAL").get();
-    if (mode?.journal_mode !== "wal") throw new Error("Space requires WAL storage");
+    const deadline = performance.now() + 5000;
+    while (true) {
+      try {
+        const mode = db.query<{ journal_mode: string }, []>("PRAGMA journal_mode=WAL").get();
+        if (mode?.journal_mode !== "wal") throw new Error("Space requires WAL storage");
+        break;
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "SQLITE_BUSY") ||
+            performance.now() >= deadline) throw error;
+        Bun.sleepSync(10);
+      }
+    }
     db.run("PRAGMA synchronous=FULL");
     db.run(`CREATE TABLE IF NOT EXISTS space (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1), name TEXT NOT NULL, head INTEGER NOT NULL

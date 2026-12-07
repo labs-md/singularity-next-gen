@@ -151,3 +151,26 @@ test("reading through a time returns a prefix of the log", () => {
     expect(prefix.at(-1)?.seq).toBeGreaterThanOrEqual(event.seq);
   }
 });
+
+test("concurrent creators each append to one new space", async () => {
+  const { path } = fixture();
+  const program = `
+    import { EventCatalog, openSpace } from "@singularity/kernel";
+    const catalog = new EventCatalog();
+    catalog.register(${JSON.stringify(definition)});
+    console.log("ready");
+    await Bun.stdin.text();
+    const space = openSpace(process.argv[1], { catalog });
+    try { space.append(${JSON.stringify(input)}); } finally { space.close(); }
+  `;
+  const writers = Array.from({ length: 16 }, () => Bun.spawn([process.execPath, "-e", program, path],
+    { cwd: import.meta.dir, stdin: "pipe", stdout: "pipe" }));
+  await Promise.all(writers.map(writer => writer.stdout.getReader().read()));
+  for (const writer of writers) writer.stdin.end();
+  expect(await Promise.all(writers.map(writer => writer.exited))).toEqual(writers.map(() => 0));
+  const space = openSpace(path);
+  try {
+    expect(space.read()).toHaveLength(writers.length);
+    expect(space.verifyLog()).toEqual({ ok: true });
+  } finally { space.close(); }
+});
