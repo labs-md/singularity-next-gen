@@ -15,13 +15,13 @@ export interface Report extends Statistics {
   seed: number;
   traceHash: string;
   passed: boolean;
-  checks: { name: string; findings: readonly string[] }[];
+  checks: { name: string; findings: readonly string[]; vacuous?: boolean }[];
 }
 export function reportText(report: Report) {
   return [
     (report.passed ? "PASS " : "FAIL ") + report.world + " / " + report.scenario + " (seed " + report.seed + ")",
     "Trace SHA-256 " + report.traceHash,
-    ...report.checks.flatMap(check => [check.name + (check.findings.length ? " failed" : " passed"),
+    ...report.checks.flatMap(check => [check.name + (check.findings.length ? " failed" : check.vacuous ? " passed (not exercised)" : " passed"),
       ...check.findings.map(message => "  " + message)]),
     ...statisticsText(report),
   ].join("\n") + "\n";

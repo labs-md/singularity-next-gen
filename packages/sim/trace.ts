@@ -5,7 +5,7 @@ export type Item =
   | ({ kind: "action"; input: unknown } & Interaction)
   | ({ kind: "result"; output: unknown } & Interaction)
   | { kind: "event"; event: Event }
-  | { kind: "check"; name: string; findings: readonly string[] };
+  | { kind: "check"; name: string; findings: readonly string[]; vacuous?: boolean };
 interface Interaction { caller: Caller; operation: string }
 export type Line = Item & { at: string };
 

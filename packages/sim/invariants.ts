@@ -1,7 +1,11 @@
 import { isObject } from "@singularity/kernel";
 import type { Line } from "./trace";
 
-export interface Check { name: string; inspect(lines: readonly Line[]): string[] }
+export interface Check {
+  name: string;
+  inspect(lines: readonly Line[]): string[];
+  exercised?(lines: readonly Line[]): boolean;
+}
 export const logVerifies: Check = {
   name: "log-verifies",
   inspect(lines) {
@@ -17,6 +21,7 @@ const administrative = new Set(["identity.registered", "identity.deactivated", "
   "intent.set", "intent.changed", "intent.retired"]);
 export const eventIntent: Check = {
   name: "events-name-intent",
+  exercised: lines => lines.some(line => line.kind === "event" && !administrative.has(line.event.type)),
   inspect(lines) {
     const findings: string[] = [];
     for (const line of lines) {

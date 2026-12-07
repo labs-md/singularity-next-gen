@@ -10,6 +10,9 @@ export function approvals(borders: readonly string[]): Check {
   const crosses = new Set(borders);
   return {
   name: "border-commands-have-signed-approval",
+  exercised: lines => lines.some(line =>
+    (line.kind === "action" && crosses.has(line.operation)) ||
+    (line.kind === "event" && line.event.type.startsWith("gate."))),
   inspect(lines) {
     const operationOf = new Map<string, string>();
     const approved = new Set<string>();
@@ -26,6 +29,10 @@ export function approvals(borders: readonly string[]): Check {
       if (line.kind === "action") {
         endInteraction();
         if (isObject(line.input) && typeof line.input.id === "string") operationOf.set(line.input.id, line.operation);
+      }
+      if (line.kind === "result" && crosses.has(line.operation) &&
+          isObject(line.output) && line.output.status === "accepted") {
+        findings.push("Border command accepted without a hold: " + line.operation);
       }
       if (line.kind !== "event") continue;
       const { type, stream, actor, data, command, spaceId, seq } = line.event;
