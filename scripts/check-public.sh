@@ -15,7 +15,7 @@ fi
 
 # 2. Patterns that suggest private infrastructure or credentials.
 patterns=(
-  '\b(10|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]+\.[0-9]+\b'   # private IPv4 addresses
+  '\b(10\.[0-9]+|172\.(1[6-9]|2[0-9]|3[01])|192\.168)\.[0-9]+\.[0-9]+\b'   # private IPv4 addresses
   '\b100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]+\.[0-9]+\b' # carrier-grade NAT range
   '\.ts\.net\b'                                                    # private network hostnames
   '/home/[a-z0-9_-]+/'                                             # home directory paths
