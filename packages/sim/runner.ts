@@ -12,10 +12,10 @@ import { trace, type Item } from "./trace";
 import { eventIntent, eventsBelongToCommands, logVerifies, type Check } from "./invariants";
 import { approvals } from "./approval";
 import { port } from "./port";
-import type { World } from "./world";
+import { validateFaults, type World } from "./world";
 import type { Scenario } from "./scenario";
 import type { Report } from "./report";
-import { measure } from "./measure";
+import { measure, measurements } from "./measure";
 import { coverage } from "./coverage";
 import { copySpace, snapshotSpace } from "./snapshot";
 
@@ -36,10 +36,9 @@ export async function runPopulation(world: World, days: number, seed: number, op
 async function execute(world: World, scenario: Scenario, seed: number, days?: number, options: PopulationOptions = {}) {
   const { prefix } = options;
   if (scenario.world !== world.name) throw new Error("Scenario belongs to another world");
-  for (const rate of Object.values(world.faults ?? {})) {
-    if (!Number.isFinite(rate) || rate < 0 || rate > 1) throw new Error("Invalid fault rate");
-  }
+  validateFaults(world);
   const time = clock(prefix?.at ?? world.calendar.start);
+  const startTime = time.now().getTime();
   const schedule = scheduler(time, world.stepLimits);
   const ids = random(seed, "event");
   const log = trace(time.now);
@@ -73,13 +72,14 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
       if (!prefix?.head) kernel.bootstrap(owner);
       let readingHistory = Boolean(prefix?.head);
       const client = port(api, observer, record);
+      let inSetup = false;
       let actorsClosed = false;
       function record(item: Item) {
         if (readingHistory && item.kind === "event") {
           log.record({ ...item, historical: true });
           return;
         }
-        log.record(item);
+        log.record(inSetup && item.kind === "action" ? { ...item, setup: true } : item);
         if (actorsClosed || item.kind !== "event") return;
         for (const a of people) {
           const react = a.on?.[item.event.type];
@@ -102,12 +102,20 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
           },
           call: (op, input) => client.call(caller, op, input),
           command(op, input, { id, intent, expects = {}, expiresAt, task } = {}) {
-            const commandId = namespace + JSON.stringify([a.name, id ?? ++serial]);
+            const commandId = namespace + JSON.stringify([a.name, id === undefined ? ++serial : String(id)]);
             return ctx.call(op, { id: commandId, intent: intent ? { id: intent } : null, expects, input, ...(task ? { task } : {}),
               ...(expiresAt === undefined ? {} : { expiresAt }) });
           },
         };
         contexts.set(a.name, ctx);
+        if (!prefix?.head && a.setup) {
+          const setup = a.setup;
+          ctx.after(0, async ctx => {
+            inSetup = true;
+            try { await setup(ctx); await client.settled(); }
+            finally { inSetup = false; }
+          });
+        }
         const start = prefix?.head ? a.resume : a.start;
         if (start) ctx.after(0, start);
       }
@@ -165,12 +173,13 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
         log.record({ kind: "check", ...check });
       }
       const jsonl = log.jsonl();
+      const counts = measure(log.lines, owner, startTime, world.measurements);
       const report: Report = { world: world.name, scenario: scenario.name, seed, checks,
-        coverage: coverage(world.coverage ?? {}, log.lines), measurements: measure(log.lines, owner),
+        coverage: coverage(world.coverage ?? {}, log.lines), measurements: measurements([counts], world.measurements),
         passed: checks.every(c => !c.findings.length),
         traceHash: new Bun.CryptoHasher("sha256").update(jsonl).digest("hex") };
       if (options.saveTo) snapshotSpace(file, options.saveTo, world.userspace);
-      return { lines: log.lines, jsonl, report };
+      return { lines: log.lines, jsonl, report, counts };
     } finally { kernel.space.close(); }
   } finally { if (dir) rmSync(dir, { recursive: true, force: true }); }
 }

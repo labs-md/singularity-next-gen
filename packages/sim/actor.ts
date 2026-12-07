@@ -22,6 +22,7 @@ type Kind = Exclude<Caller["actor"]["kind"], "kernel">;
 interface BehaviorOptions {
   kind?: Kind;
   principal?: string;
+  setup?: Behavior;
   start?: Behavior;
   resume?: Behavior;
   on?: Readonly<Record<string, (ctx: Context, event: Event) => void | Promise<void>>>;

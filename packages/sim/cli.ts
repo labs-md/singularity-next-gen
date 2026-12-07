@@ -8,9 +8,9 @@ import { run, runPopulation } from "./runner";
 import { regress, regressionText } from "./regress";
 import { reportText } from "./report";
 import type { Scenario } from "./scenario";
-import type { World } from "./world";
+import { validateFaults, type World } from "./world";
 import { replay, whatif } from "./fork";
-import { compare, type Configure } from "./compare";
+import { compare, defaultComparisonDays, type Configure } from "./compare";
 import { spaceName } from "./snapshot";
 
 async function config(file: string | undefined): Promise<Configure> {
@@ -51,7 +51,10 @@ async function main() {
     ? join(import.meta.dir, "../../examples", selectedWorld, "world.ts") : selectedWorld;
   const { default: world, scenarios } = await import(pathToFileURL(resolve(source)).href) as
     { default: World; scenarios: Scenario[] };
+  validateFaults(world);
   const out = values.out ?? (mode === "run" ? "sim-output" : join("sim-output", mode));
+  if (values.space && ["report.json", "report.txt", "trace.jsonl"].some(name =>
+    resolve(out, name) === resolve(values.space!))) throw new Error("Space output conflicts with the report or trace");
   if (file) {
     const source = statSync(file);
     for (const name of ["report.json", "report.txt"]) {
@@ -72,14 +75,14 @@ async function main() {
   }
   if (mode === "whatif") {
     if (!values.at) throw new Error("Expected --at");
-    const report = await whatif(file, world, values.at, await config(values.change), Number(values.days ?? 7), seed ?? 1);
+    const report = await whatif(file, world, values.at, await config(values.change), Number(values.days ?? defaultComparisonDays), seed ?? 1);
     await writeReport(out, report, ["Verified prefix through event " + report.head, "Baseline", reportText(report.baseline),
       "Changed", reportText(report.changed), "Changed minus baseline",
       ...report.differences.map(d => d.name + "  " + (d.difference ?? "n/a"))].join("\n") + "\n");
     return report.passed ? 0 : 1;
   }
   if (mode === "compare") {
-    const report = await compare(world, await config(values.a), await config(values.b), Number(values.seeds), Number(values.days ?? 7));
+    const report = await compare(world, await config(values.a), await config(values.b), Number(values.seeds), Number(values.days ?? defaultComparisonDays));
     await writeReport(out, report, ["Paired mean difference (B minus A), 95% bootstrap interval",
       ...report.measurements.map(m => m.name + "  " + (m.mean ?? "n/a") + "  " + JSON.stringify(m.interval) + "  " + m.verdict),
       ...report.failures.map(f => JSON.stringify(f))].join("\n") + "\n");

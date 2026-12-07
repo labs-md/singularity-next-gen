@@ -1,71 +1,61 @@
 import { isObject } from "@singularity/kernel";
 import type { Line } from "./trace";
 
-function totals() {
-  return { shadowCases: 0, shadowMatches: 0, inquiries: 0, responses: 0, responseMinutes: 0, bookings: 0, approvals: 0,
-    otherOwnerActions: 0, owedMinorUnits: 0, overdueMinorUnits: 0, waitingHolds: 0 };
-}
-export type Totals = ReturnType<typeof totals>;
-
-// Pool numerators and denominators across independent runs before computing rates.
-export function measurements(rows: readonly Totals[]) {
-  const sum = totals();
-  for (const row of rows) {
-    for (const key of Object.keys(sum) as (keyof Totals)[]) sum[key] += row[key];
-  }
-  return { ...sum, workerAgreement: sum.shadowCases ? sum.shadowMatches / sum.shadowCases : null, meanFirstResponseMinutes: sum.responses ? sum.responseMinutes / sum.responses : null,
-    conversion: sum.inquiries ? sum.bookings / sum.inquiries : null,
-    estimatedOwnerMinutes: sum.approvals + 2 * sum.otherOwnerActions };
+export type Counts = Record<string, number>;
+type Ratios = Readonly<Record<string, readonly [string, string]>>;
+export interface WorldMeasurements {
+  count(lines: readonly Line[]): Counts;
+  ratios?: Ratios;
 }
 
-export function measure(lines: readonly Line[], owner: string) {
-  const sum = totals();
-  const inquiries = new Map<string, number>();
-  const answered = new Set<string>();
-  const booked = new Set<string>();
+export function defineMeasurements<K extends string>(
+  count: (lines: readonly Line[]) => Record<K, number>,
+  ratios: Readonly<Record<string, readonly [NoInfer<K>, NoInfer<K>]>> = {},
+): WorldMeasurements {
+  return { count, ratios };
+}
+
+export function measure(lines: readonly Line[], owner: string, start: number, world?: WorldMeasurements): Counts {
+  let approvals = 0, otherOwnerActions = 0, setupOwnerMinutes = 0, shadowCases = 0, shadowMatches = 0;
+  const end = Date.parse(lines.at(-1)?.at ?? new Date(start).toISOString());
   const holds = new Set<string>();
-  const balances = new Map<string, number>();
-  const dates = new Map<string, string>();
-  for (const l of lines) {
-    // Count each personal command attempt, including setup and refusals. Exclude reads.
-    // Budget one minute per approval attempt and two per other command.
-    if (l.kind === "action" && l.caller.actor.kind === "person" && l.caller.actor.id === owner &&
-        isObject(l.input) && "expects" in l.input && "intent" in l.input) {
-      if (l.operation === "gate.approve") sum.approvals++;
-      else sum.otherOwnerActions++;
+  for (const line of lines) {
+    if (line.kind === "action" && line.caller.actor.kind === "person" && line.caller.actor.id === owner &&
+        isObject(line.input) && "expects" in line.input && "intent" in line.input) {
+      const approval = line.operation === "gate.approve";
+      if (approval) approvals++;
+      else otherOwnerActions++;
+      if (line.setup) setupOwnerMinutes += approval ? 1 : 2;
     }
-    if (l.kind !== "event" || !isObject(l.event.data)) continue;
-    const { type, stream, data } = l.event;
-    if (type === "shadow.proposed") sum.shadowCases++;
-    if (type === "shadow.compared" && data.matched === true) sum.shadowMatches++;
-    const id = String(data.id);
-    // A hold waits until its own stream records a terminal decision.
-    if (type === "gate.held") holds.add(stream);
+    if (line.kind !== "event") continue;
+    const { type, data, stream } = line.event;
+    // Worker agreement in shadow mode: every proposal is a case, and a case agrees when a person's
+    // action matched it.
+    if (type === "shadow.proposed") shadowCases++;
+    if (type === "shadow.compared" && isObject(data) && data.matched === true) shadowMatches++;
+    if (type === "gate.held" && isObject(data)) {
+      const deadline = isObject(data.command) ? data.command.expiresAt : undefined;
+      if (typeof deadline !== "string" || Date.parse(deadline) > end) holds.add(stream);
+    }
     if (["gate.approved", "gate.refused", "gate.expired"].includes(type)) holds.delete(stream);
-    if (type === "inquiry.received" && !inquiries.has(id)) inquiries.set(id, Date.parse(l.at));
-    if (type === "inquiry.received" || type === "inquiry.rescheduled") dates.set("due:" + id, String(data.date));
-    // First external quote per received inquiry. Unanswered inquiries have no response time.
-    if (type === "quote.sent" && inquiries.has(id) && !answered.has(id)) {
-      sum.responseMinutes += (Date.parse(l.at) - inquiries.get(id)!) / 60_000;
-      answered.add(id);
-    }
-    // Conversion counts each received inquiry with a confirmed booking once.
-    if (type === "booking.confirmed" && inquiries.has(id)) booked.add(id);
-    if (type === "account.opened" && data.kind === "receivable") balances.set(id, 0);
-    if (type === "movement.posted" && typeof data.amount === "number") {
-      const debit = String(data.debit), credit = String(data.credit);
-      if (balances.has(debit)) balances.set(debit, balances.get(debit)! + data.amount);
-      if (balances.has(credit)) balances.set(credit, balances.get(credit)! - data.amount);
-    }
   }
-  // Outstanding receivable balances are in minor units. Rental balances fall overdue
-  // after the UTC service day. Accounts without a known due date contribute only to owed.
-  const lastDay = lines.at(-1)?.at.slice(0, 10);
-  for (const [account, balance] of balances) {
-    sum.owedMinorUnits += balance;
-    const due = dates.get(account);
-    if (lastDay && due && due < lastDay) sum.overdueMinorUnits += balance;
+  const estimatedOwnerMinutes = approvals + 2 * otherOwnerActions;
+  return { ...world?.count(lines), approvals, otherOwnerActions, estimatedOwnerMinutes, setupOwnerMinutes,
+    operatingOwnerMinutes: estimatedOwnerMinutes - setupOwnerMinutes, simulatedWeeks: (end - start) / 604_800_000,
+    waitingHolds: holds.size, shadowCases, shadowMatches };
+}
+
+// Pool counts before dividing, so a short run has only its observed weight.
+export function measurements(rows: readonly Counts[], world?: WorldMeasurements): Record<string, number | null> {
+  const sums: Counts = Object.create(null);
+  for (const row of rows) {
+    for (const [name, value] of Object.entries(row)) sums[name] = (sums[name] ?? 0) + value;
   }
-  return measurements([{ ...sum, inquiries: inquiries.size, responses: answered.size,
-    bookings: booked.size, waitingHolds: holds.size }]);
+  const result: Record<string, number | null> = { ...sums };
+  const ratios: Ratios = { ...world?.ratios, ownerMinutesPerWeek: ["operatingOwnerMinutes", "simulatedWeeks"],
+    workerAgreement: ["shadowMatches", "shadowCases"] };
+  for (const [name, [numerator, denominator]] of Object.entries(ratios)) {
+    result[name] = sums[denominator] ? sums[numerator] / sums[denominator] : null;
+  }
+  return result;
 }

@@ -28,7 +28,7 @@ export async function approve(ctx: Context, id: string, code?: string, allowConf
   }
 }
 
-export const owner = actor("owner", { async start(ctx) {
+export const owner = actor("owner", { async setup(ctx) {
   await registerCustomers(ctx);
   for (const intent of space.intents) await submit(ctx, "intent.set", intent);
   for (const [id, permits] of Object.entries(space.roles)) {

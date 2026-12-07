@@ -3,13 +3,15 @@ import { random } from "./random";
 import { runPopulation } from "./runner";
 import type { World } from "./world";
 
+export const defaultComparisonDays = 7;
+
 export type Configure = (world: World) => World;
 type Measurements = Report["measurements"];
 
 export function pairedValues(a: Measurements, b: Measurements) {
-  return (Object.keys(a) as (keyof Measurements)[]).map(name => {
+  return Array.from(new Set([...Object.keys(a), ...Object.keys(b)])).map(name => {
     const left = a[name], right = b[name];
-    return { name, difference: left === null || right === null ? null : right - left };
+    return { name, difference: left == null || right == null ? null : right - left };
   });
 }
 
@@ -27,7 +29,7 @@ function summarize(values: number[], name: string) {
   return { pairs, mean: values.reduce((a, b) => a + b, 0) / pairs, interval, verdict };
 }
 
-export async function compare(world: World, a: Configure, b: Configure, seeds: number, days = 7) {
+export async function compare(world: World, a: Configure, b: Configure, seeds: number, days = defaultComparisonDays) {
   if (!Number.isSafeInteger(seeds) || seeds < 1) throw new Error("Expected a positive seed count");
   const differences = new Map<string, number[]>();
   const failures = [];

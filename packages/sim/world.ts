@@ -1,10 +1,11 @@
 import type { KernelModule } from "@singularity/kernel";
 import type { SimActor } from "./actor";
 import type { Check } from "./invariants";
-
 import type { CoverPoints } from "./coverage";
+import type { WorldMeasurements } from "./measure";
 
 export interface World {
+  measurements?: WorldMeasurements;
   coverage?: CoverPoints;
   faults?: Readonly<Record<string, number>>;
   name: string;
@@ -21,4 +22,17 @@ export interface World {
   borders: readonly string[];
   stepLimits?: { simulatedMs?: number; realMs?: number };
 }
-export function world(definition: World): World { return definition; }
+const faultNames = new Set(["duplicateMessage", "lateMessage", "wrongReference", "wrongAmount",
+  "factChanges", "lateApproval", "agentOverreach", "workerSilent", "workerWrong", "staffDeclines", "doubleBooking"]);
+
+export function validateFaults(definition: World) {
+  for (const [name, rate] of Object.entries(definition.faults ?? {})) {
+    if (!faultNames.has(name)) throw new Error("Unknown fault " + name);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 1) throw new Error("Invalid fault rate for " + name);
+  }
+}
+
+export function world(definition: World): World {
+  validateFaults(definition);
+  return definition;
+}

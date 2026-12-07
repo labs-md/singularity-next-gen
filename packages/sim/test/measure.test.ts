@@ -1,6 +1,11 @@
-import { expect, test } from "bun:test";
-import { measure, measurements } from "../measure";
 import type { Line } from "../trace";
+import { expect, test } from "bun:test";
+import { measure as count, measurements } from "../measure";
+import { rentalMeasurements } from "../../../examples/event-services/measurements";
+
+function measure(lines: readonly Line[], owner: string) {
+  return measurements([count(lines, owner, Date.UTC(2027, 0, 1), rentalMeasurements)], rentalMeasurements);
+}
 
 const actor = { kind: "person" as const, id: "owner" };
 function event(type: string, data: Record<string, unknown>, minute = 0, stream = type): Line {
@@ -41,4 +46,28 @@ test("waiting holds exclude approved, refused and expired commands", () => {
   const lines = ["a", "b", "c", "d"].map(id => event("gate.held", {}, 0, id));
   lines.push(event("gate.approved", {}, 1, "a"), event("gate.refused", {}, 1, "b"), event("gate.expired", {}, 1, "c"));
   expect(measure(lines, "owner").waitingHolds).toBe(1);
+});
+
+test("impossible replies are flagged and excluded from response time", () => {
+  const lines = [event("inquiry.received", { id: "a" }, 2), event("quote.sent", { id: "a" }, 1)];
+  expect(measure(lines, "owner")).toMatchObject({ invalidResponses: 1, responses: 0, meanFirstResponseMinutes: null });
+});
+
+test("one receivable's credit cannot settle another receivable", () => {
+  const lines = ["a", "b"].flatMap(id => [event("inquiry.received", { id, date: "2027-01-01" }),
+    event("account.opened", { id: "due:" + id, kind: "receivable" })]);
+  lines.push(event("movement.posted", { debit: "due:a", credit: "due:b", amount: 50 }, 1440));
+  expect(measure(lines, "owner")).toMatchObject({ owedMinorUnits: 50, overdueMinorUnits: 50, overpaidMinorUnits: 50 });
+});
+
+test("a hold stops waiting at its deadline without an approval attempt", () => {
+  const deadline = event("clock", {}, 1);
+  const held = event("gate.held", { command: { expiresAt: deadline.at } });
+  expect(measure([held], "owner").waitingHolds).toBe(1);
+  expect(measure([held, deadline], "owner").waitingHolds).toBe(0);
+});
+
+test("a pooled rate weights each observed case equally", () => {
+  const rows = [{ matches: 1, cases: 1 }, { matches: 1, cases: 3 }];
+  expect(measurements(rows, { count: () => rows[0], ratios: { agreement: ["matches", "cases"] } }).agreement).toBe(0.5);
 });
