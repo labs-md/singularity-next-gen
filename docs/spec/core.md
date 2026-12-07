@@ -7,7 +7,7 @@ Status: accepted for the first build. It settles the decisions on the [roadmap](
 *Settles: [Which runtime and event store does the first version use?](https://github.com/labs-md/singularity-next-gen/issues/3)*
 
 - **Runtime:** Bun 1.3 or later. It runs TypeScript directly and includes SQLite, an HTTP server and a test runner, which keeps dependencies near zero.
-- **Store:** one SQLite file per space, opened with `bun:sqlite` in WAL mode with `synchronous=FULL`, so a committed event survives a power loss. Backups use SQLite's online backup. The event log is a single append-only table. Projections are tables in the same file and can be dropped and rebuilt at any time.
+- **Store:** one SQLite file per space, opened with `bun:sqlite` in WAL mode with `synchronous=FULL`, so a committed event survives a power loss. Backups use SQLite's `VACUUM INTO` to take a consistent live snapshot. The event log is a single append-only table. Projections are tables in the same file and can be dropped and rebuilt at any time.
 - **Dependencies:** the kernel, the standard modules, the interface and the simulator have **no runtime dependencies** beyond Bun. Deployment tooling (Alchemy) lives in its own `deploy/` package and is never imported by the runtime. Development dependencies are TypeScript and Bun's types. Anything else needs a written reason in its pull request.
 - **Layout:** Bun workspaces. `bun run verify` runs type checks, all tests, the simulator regression and the public-content check, and is the single gate for every change.
 
@@ -41,7 +41,7 @@ Each space gets a random id at creation. Reopening the file keeps that id. An ol
 
 - **Naming:** event types are `<noun>.<past-tense verb>` in lower case. Command types are `<noun>.<imperative verb>`.
 - **Versioning:** a change to an event's data shape creates a new version. Old events are never rewritten. The catalog holds an upcaster from each version to the next, and projections only see the latest version.
-- **Integrity:** `prev` and `hash` chain every event. `verifyLog()` recomputes the chain and reports the first mismatch, so any alteration inside the log is detected. The chain has no outside anchor: someone who can rewrite the whole file can also recompute every hash. Backups therefore record the head hash outside the space file, and a restore is checked against it.
+- **Integrity:** `prev` and `hash` chain every event. `verifyLog()` recomputes the chain and reports the first mismatch, so any alteration inside the log is detected. The chain has no outside anchor: someone who can rewrite the whole file can also recompute every hash. Backup writes a sha256 manifest beside the snapshot. Keep both in trusted storage. Restore checks the staged file against the manifest and verifies its event chain. The snapshot and any existing target must match the space identity in the separate local `identity.db`.
 - **Time:** event times never go backwards. If the clock does, the event takes the time of the previous event. Reading through a time always returns a prefix of the log.
 - **Facts carry versions:** `streamVersion` is the version of a fact. A command states the versions it relied on, and is refused if any of them has moved.
 

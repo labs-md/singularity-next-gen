@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, fsyncSync, openSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { openSpace } from "@singularity/kernel";
 
@@ -82,7 +82,15 @@ async function snapshot(dir: string, destination: string) {
   }
 }
 
+function syncPath(path: string) {
+  const fd = openSync(path, "r");
+  try { fsyncSync(fd); } finally { closeSync(fd); }
+}
+
 export async function restore(dir: string, source: string) {
+  if (!existsSync(join(dir, "identity.db"))) {
+    throw new Error("Copy the trusted offline identity.db for this space into the data directory before restoring.");
+  }
   const lock = lockSpace(dir, true);
   try {
     const id = expectedId(lock);
@@ -103,7 +111,9 @@ export async function restore(dir: string, source: string) {
       for (const suffix of ["-wal", "-shm", "-journal"]) {
         if (existsSync(target + suffix)) throw new Error("Space has SQLite sidecar files. Close all writers and checkpoint it first.");
       }
+      syncPath(path);
       renameSync(path, target);
+      syncPath(dir);
     } finally { rmSync(stage, { recursive: true }); }
   } finally { lock.close(); }
 }

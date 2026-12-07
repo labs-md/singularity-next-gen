@@ -37,5 +37,8 @@ test("restore checks the digest, event chain, and independent identity before re
     await backup(dir, join(root, "valid"));
     await expect(restore(other, join(root, "valid"))).rejects.toThrow("Foreign space identity");
     expect(await Bun.file(join(other, "space.db")).exists()).toBe(false);
+    rmSync(join(other, "identity.db"));
+    await expect(restore(other, copy)).rejects.toThrow("Copy the trusted offline identity.db");
+    expect(await Bun.file(join(other, "identity.db")).exists()).toBe(false);
   } finally { rmSync(root, { recursive: true }); }
 });
