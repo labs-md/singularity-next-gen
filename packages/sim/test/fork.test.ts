@@ -6,7 +6,8 @@ import { join } from "node:path";
 import { serialize } from "node:v8";
 import { actor, runPopulation } from "../index";
 import { compare } from "../compare";
-import { replay, whatif } from "../fork";
+import { cut, replay, whatif } from "../fork";
+import { copySpace } from "../snapshot";
 import world from "../../../examples/event-services/world";
 import faster from "../../../examples/event-services/configs/b";
 import fixture from "./world";
@@ -55,6 +56,28 @@ test("what-if verifies the prefix and runs both arms forward without changing th
     try { db.run("UPDATE space SET head=head+1"); } finally { db.close(); }
     await expect(whatif(file, world, cutoff, faster, 1, 1)).rejects.toThrow("Invalid event log");
     await expect(replay(file, world)).rejects.toThrow("Invalid event log");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 30_000);
+
+test("a cut keeps only the command receipts whose events remain", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "cut-"));
+  try {
+    const source = join(dir, "source.db"), file = join(dir, "cut.db");
+    await runPopulation(world, 7, 1, { saveTo: source });
+    copySpace(source, file);
+    const receipts = (path: string) => {
+      const db = new Database(path, { readonly: true });
+      try {
+        return db.query<{ id: string; kept: number }, []>(`SELECT id, EXISTS (SELECT 1 FROM events
+          WHERE json_extract(envelope, '$.command') = command_receipts.id) AS kept FROM command_receipts`).all();
+      } finally { db.close(); }
+    };
+    const before = receipts(file);
+    cut(file, "2027-01-08T00:00:00.000Z");
+    const after = receipts(file);
+    expect(after.length).toBeGreaterThan(0);
+    expect(after.length).toBeLessThan(before.length);
+    expect(after.every(r => r.kept === 1)).toBe(true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }, 30_000);
 
