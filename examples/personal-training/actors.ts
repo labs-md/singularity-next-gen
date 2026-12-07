@@ -50,8 +50,8 @@ export const clients = population("client", { count: 2, interval: 2 * day,
         // A session close to its start can no longer be moved by the client; that refusal is the rule
         // working, not a failure. Any other answer is unexpected.
         const result = await ctx.command("session.move", { id, slot }, { intent });
-        if (isObject(result) && (result.status === "accepted" ||
-          result.message === "Too late to move this session. A cancellation now is charged.")) return;
+        if (isObject(result) && (result.status === "accepted" || (result.status === "refused" &&
+          result.message === "Too late to move this session. A cancellation now is charged."))) return;
         throw new Error("session.move returned " + JSON.stringify(result));
       });
     },
@@ -180,7 +180,14 @@ export const owner = actor("owner", { setup, resume: ctx => send(ctx, "identity.
     ctx.after(60_000, async ctx => {
       const row = { ...proposal.input };
       if (row.slot && ctx.random.draw() < 0.12) row.slot = new Date(Date.parse(row.slot) + day).toISOString();
-      await send(ctx, task, row, "accepted", selection(task, caseId));
+      const result = await ctx.command(task, row, { intent, task: selection(task, caseId) });
+      // By the time the owner acts, the proposed slot may be taken or already started. The owner
+      // then declines the proposal with a reason instead of performing it.
+      if (isObject(result) && result.status === "refused" &&
+          ["Coach slot taken.", "Slot has already started."].includes(String(result.message))) {
+        return send(ctx, "seat.close", { id: "desk", task, caseId, reason: "The proposed slot is no longer available." });
+      }
+      if (!isObject(result) || result.status !== "accepted") throw new Error(task + " returned " + JSON.stringify(result));
       if (task === "session.book" && row.id.endsWith("-1") && ctx.fault("doubleBooking")) {
         await send(ctx, task, { ...row, id: row.id + "-duplicate" }, "refused", undefined, "Coach slot taken.");
       }

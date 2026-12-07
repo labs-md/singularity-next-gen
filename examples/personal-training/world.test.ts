@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { measure, measurements, run, runPopulation, type Line } from "@singularity/sim";
+import { measure, measurements, run, runPopulation, whatif, type Line } from "@singularity/sim";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { cash, promises, scoreboard } from "./reference";
 import { studioMeasurements } from "./measurements";
 import space from "./space";
@@ -113,3 +116,18 @@ test("measurements follow the configured package, duration and coach hours", () 
   }
 });
 
+
+test("what-if runs forked mid-day accept the refusals the studio's rules allow", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "studio-fork-"));
+  try {
+    const file = join(dir, "quarter.db");
+    await runPopulation(world, 90, 1, { saveTo: file });
+    // A fork in the middle of the day puts a requested move inside the late window, and a proposed
+    // slot may already be taken; both are refusals the rules allow, not failures.
+    for (const [at, seed] of [["2027-02-15T09:00:00.000Z", 1], ["2027-02-15T09:00:00.000Z", 3], ["2027-03-01T12:00:00.000Z", 3]] as const) {
+      const result = await whatif(file, world, at, same => same, 30, seed);
+      expect([at, seed, result.baseline.checks.filter(c => c.findings.length)]).toEqual([at, seed, []]);
+      expect(result.passed).toBe(true);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+}, 120_000);
