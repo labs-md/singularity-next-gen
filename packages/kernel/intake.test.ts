@@ -519,3 +519,24 @@ test("a hold without a command receipt keeps its original retry semantics", asyn
     .filter(event => !event.stream.startsWith("gate:")) });
   expect(kernel.space.head()).toBe(after);
 });
+
+test.each([3, 11])("signed execution records border disagreements for proposal %i", async input => {
+  setup({ type: "role.set", input: { id: "writer", permits: [...permits, "seat.create", "seat.activate"] } });
+  const key = await registerDevice();
+  const task = { seat: "desk", type: "fact.add", caseId: "case" };
+  const manage = { ...command, actor: person, principal: null };
+  expect(await kernel.intake({ ...manage, type: "seat.create", input: { id: task.seat, holder: actor.id,
+    area: "facts", intents: ["i"], budget: 1, minCases: 1, minAgreement: 0, tasks: [{ type: task.type, mode: "shadow" }] } }))
+    .toHaveProperty("status", "accepted");
+  const proposed = { ...held, task, input, expiresAt: "2070-01-01T00:00:00.000Z" };
+  const actual = { ...proposed, id: "actual", input: 11, actor: person, principal: null, expiresAt: "2071-01-01T00:00:00.000Z" };
+  expect(await kernel.intake(proposed)).toHaveProperty("status", "accepted");
+  expect(await kernel.intake(actual)).toHaveProperty("status", "held");
+  expect(await kernel.intake(await approval(key, actual))).toHaveProperty("status", "accepted");
+  const differences = input === 11 ? { expiresAt: { proposed: proposed.expiresAt, actual: actual.expiresAt } }
+    : { input: { proposed: input, actual: 11 } };
+  expect(kernel.space.eventsOfType("shadow.compared")[0].data).toEqual({
+    task: task.type, caseId: task.caseId, matched: false, wrongBorder: true, differences });
+  expect(await kernel.intake({ ...manage, id: "activate", type: "seat.activate", input: { id: task.seat, task: task.type } }))
+    .toHaveProperty("code", "insufficient_evidence");
+});

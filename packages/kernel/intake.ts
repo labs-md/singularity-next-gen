@@ -174,7 +174,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     }
     if (command.task !== undefined && (!isObject(command.task) || Object.keys(command.task).length !== 3 || typeof command.task.seat !== "string" ||
         typeof command.task.type !== "string" || typeof command.task.caseId !== "string")) return refuse("invalid_input", "Invalid task reference.");
-    const taskDecision = seats.decide(owned!.route, approved);
+    const taskDecision = seats.decide(owned!.route, approved, routes);
     if (taskDecision && typeof taskDecision !== "function") return taskDecision;
     const outcome = owned!.route.run(space, command, approved);
     if ("refusal" in outcome) return refuse("refused_by_module", outcome.refusal);

@@ -247,16 +247,15 @@ test("tasks share a daily budget and zero admits no proposals", async () => {
   expect(seatUsage(kernel.space).map(s => s.used)).toEqual([1, 0]);
 });
 
-test("a deadline difference counts against agreement on an alternative command", async () => {
+test("a deadline on a non-held alternative does not count against agreement", async () => {
   await shadow({ tasks: [{ type: selection.task, alternatives: ["fact.other"], mode: "shadow" }], minCases: 1 });
   const proposed = { id: "offer", actor: worker, principal: person.id, type: "fact.other", input: "fact:b",
     task: { seat: "desk", type: selection.task, caseId: "offer" }, expects: {}, intent: { id: "i" },
     expiresAt: "1970-01-02T00:00:00.000Z" };
   expect(await kernel.intake(proposed)).toHaveProperty("status", "accepted");
   const actual = { ...proposed, id: "perform", actor: person, principal: null, expiresAt: "1970-01-03T00:00:00.000Z" };
-  expect(await kernel.intake(actual)).toMatchObject({ events: [expect.anything(), { data: { matched: false,
-    differences: { expiresAt: { proposed: proposed.expiresAt, actual: actual.expiresAt } } } }] });
-  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  expect(await kernel.intake(actual)).toMatchObject({ events: [expect.anything(), { data: { matched: true, differences: {} } }] });
+  expect(await activate()).toHaveProperty("status", "accepted");
 });
 
 test("stream ownership also checks other routes and retries before a hold", async () => {
@@ -336,4 +335,14 @@ test("creation refuses invalid prefixes and overlapping claims in either order",
     expect(await create("second", "owner", claim)).toHaveProperty("code", "invalid_input");
   }
   expect(await create("second", "owner", { streamPrefixes: ["fact:y:"] })).toHaveProperty("status", "accepted");
+});
+
+test("an alternative for a task with a border rule needs an exact personal match", async () => {
+  await shadow({ tasks: [{ type: selection.task, alternatives: ["fact.other"], mode: "shadow" }], minCases: 1, minAgreement: 0 });
+  await send("fact.other", "fact:b", worker, "case");
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  expect(await change(11, person, "case")).toHaveProperty("status", "held");
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  expect(await change(1, person, "case")).toMatchObject({ events: [expect.anything(), { data: { matched: false, wrongBorder: true } }] });
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
 });

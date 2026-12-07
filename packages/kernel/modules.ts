@@ -45,6 +45,8 @@ type EventSchema = Pick<EventDefinition, "v" | "schema" | "upcast"> & Partial<Pi
 export interface DecisionContext { readonly now: Date }
 
 export interface ModuleRoute {
+  /** Whether this route can require personal approval. */
+  mayHold?: boolean;
   schema: Schema;
   run(space: Space, command: Command, approved?: boolean): Outcome;
 }
@@ -83,7 +85,7 @@ export function defineModule<State, const Schemas extends Record<string, Schema>
   }
   for (const type in definition.commands) {
     const handler = definition.commands[type];
-    routes.set(type, { schema: handler.schema, run(space, command, approved = false) {
+    routes.set(type, { schema: handler.schema, mayHold: Boolean(handler.border), run(space, command, approved = false) {
       const events = space.readLatest();
       const state = Object.create(null) as State;
       for (const key in definition.projections) state[key] = reduce(key, events);

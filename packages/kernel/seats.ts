@@ -115,6 +115,7 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     const { minCases, minAgreement } = state.definition;
     const matchedCases = proposals.filter(e => matches.has((e.data as Case).caseId)).length;
     if (proposals.length < minCases || matchedCases / proposals.length < minAgreement ||
+        state.evidence.some(e => e.type === "shadow.compared" && (e.data as { wrongBorder: boolean }).wrongBorder) ||
         state.evidence.some(e => e.type === "shadow.proposed" && (e.data as { border: boolean }).border &&
           !borderMatches.has((e.data as Case).caseId))) {
       return { status: "refused", code: "insufficient_evidence", message: "Shadow evidence does not meet this seat's thresholds." };
@@ -143,7 +144,7 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     return events.length === 1 && prior.type === "shadow.proposed" && prior.principal === actor.id &&
       prior.intent?.id === command.intent!.id && prior.intent.v === version;
   }
-  function decide(route: ModuleRoute, approved: boolean): CommandResult | (() => Event) | undefined {
+  function decide(route: ModuleRoute, approved: boolean, routes: ReadonlyMap<string, { route: ModuleRoute }>): CommandResult | (() => Event) | undefined {
     const ref = command.task;
     if (!ref && actor.kind === "person") return;
     const bound = space.read({ stream: binding(actor.id, command.type) })[0]?.data as { id: string } | undefined;
@@ -184,7 +185,10 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     if (actor.kind !== "person") {
       if (events.length) return invalid("This case already has a proposal.");
       const outcome = route.run(space, command);
-      return { status: "accepted", events: [record(stream, "shadow.proposed", { ...fields, proposal, border: "held" in outcome })] };
+      const wouldHold = "held" in outcome;
+      // An alternative has its own input schema. Never run it through the original route.
+      const border = wouldHold || (command.type !== type && routes.get(type)?.route.mayHold !== false);
+      return { status: "accepted", events: [record(stream, "shadow.proposed", { ...fields, proposal: { ...proposal, wouldHold }, border })] };
     }
     if (!prior || !openForPerson(events) || !state.window.includes(prior)) {
       return invalid("Expected an open proposal for this person and intent.");
@@ -192,10 +196,11 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     const { proposal: expected, border } = prior.data as { proposal: Record<string, unknown>; border: boolean };
     const differences: Record<string, { proposed: unknown; actual: unknown }> = {};
     for (const [key, actual] of Object.entries(proposal)) {
+      if (key === "expiresAt" && !(approved && (expected.wouldHold ?? border))) continue;
       if (canonicalJson(expected[key]) !== canonicalJson(actual)) differences[key] = { proposed: expected[key], actual };
     }
     const matched = Object.keys(differences).length === 0;
-    return () => record("seat:" + ref.seat, "shadow.compared", { task: ref.type, caseId: ref.caseId, matched, differences, wrongBorder: border && !matched });
+    return () => record("seat:" + ref.seat, "shadow.compared", { task: ref.type, caseId: ref.caseId, matched, differences, wrongBorder: (border || approved) && !matched });
   }
   function restrictEffects(events: readonly { stream: string }[]): CommandResult | undefined {
     if (actor.kind === "person") return;
