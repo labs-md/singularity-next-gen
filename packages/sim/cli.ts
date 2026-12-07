@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { parseArgs } from "node:util";
 import { resolve, join } from "node:path";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { run, runPopulation } from "./runner";
@@ -52,6 +52,13 @@ async function main() {
   const { default: world, scenarios } = await import(pathToFileURL(resolve(source)).href) as
     { default: World; scenarios: Scenario[] };
   const out = values.out ?? (mode === "run" ? "sim-output" : join("sim-output", mode));
+  if (file) {
+    const source = statSync(file);
+    for (const name of ["report.json", "report.txt"]) {
+      const output = statSync(join(out, name), { throwIfNoEntry: false });
+      if (output?.dev === source.dev && output.ino === source.ino) throw new Error("Report would overwrite the source space");
+    }
+  }
   async function writeReport(dir: string, report: unknown, text: string) {
     await mkdir(dir, { recursive: true });
     await Promise.all([Bun.write(join(dir, "report.json"), JSON.stringify(report, null, 2) + "\n"),

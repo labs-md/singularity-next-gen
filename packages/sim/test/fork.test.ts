@@ -35,9 +35,12 @@ test("replay reports all changed, absent and obsolete projections, including com
 test("what-if verifies the prefix and runs both arms forward without changing the source", async () => {
   const dir = mkdtempSync(join(tmpdir(), "whatif-"));
   try {
-    const file = join(dir, "space.db");
+    const file = join(dir, "report.json");
     const original = await runPopulation(world, 7, 1, { saveTo: file });
     const bytes = readFileSync(file);
+    const conflict = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli.ts"), "replay", file, "--out", dir]);
+    expect(conflict.exitCode).toBe(1);
+    expect(conflict.stderr.toString()).toContain("overwrite the source space");
     const cutoff = "2027-01-08T00:00:00.000Z";
     const events = original.lines.filter(l => l.kind === "event");
     const prefix = events.filter(l => l.at <= cutoff);
