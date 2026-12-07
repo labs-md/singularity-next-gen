@@ -14,9 +14,11 @@ test("closing a space releases live subscriptions and preserves durable ones", (
   try {
     kernel.space.subscribe("durable", ["intent.set"]);
     const stop = context.subscribe(["intent.set"], () => {});
-    kernel.space.close();
     const db = new Database(path, { readonly: true });
     try {
+      // A process exit can leave only rows persisted in the shared database.
+      expect(db.query("SELECT name FROM subscriptions").all()).toEqual([{ name: "durable" }]);
+      kernel.space.close();
       expect(db.query("SELECT name FROM subscriptions").all()).toEqual([{ name: "durable" }]);
     } finally { db.close(); }
     context.close();

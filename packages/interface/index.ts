@@ -42,8 +42,10 @@ export function operations(kernel: Kernel, currentIntent?: (caller: Caller) => s
       if (Object.keys(extra).length || typeof id !== "string" || !isObject(expects) ||
           (intent !== null && (!isObject(intent) || typeof intent.id !== "string" || Object.keys(intent).length !== 1)) ||
           (expiresAt !== undefined && typeof expiresAt !== "string")) return invalid("Invalid command envelope.");
-      if (name === "claim.record" && (!intent || intent.id !== currentIntent?.(caller))) {
-        return invalid("The claim must name the caller’s current intent.");
+      if (name === "claim.record") {
+        const denied = kernel.checkPermission(caller.actor, caller.principal, name);
+        if (denied) return denied;
+        if (!intent || intent.id !== currentIntent?.(caller)) return invalid("The claim must name the current intent.");
       }
       return kernel.intake({ id, intent: intent as Command["intent"], expects: expects as Command["expects"],
         ...(task === undefined ? {} : { task: task as Command["task"] }), ...(expiresAt === undefined ? {} : { expiresAt }), input, type: name, actor: caller.actor, principal: caller.principal });
