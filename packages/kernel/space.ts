@@ -205,6 +205,12 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
         return db.query<{ content: string; result: string }, [string]>(
           "SELECT content, result FROM command_receipts WHERE id = ?").get(id);
       },
+      /** The time the next event will carry: the clock, never earlier than the last event. */
+      now() {
+        const now = clock().toISOString();
+        const last = db.query<{ at: string }, []>("SELECT at FROM events ORDER BY seq DESC LIMIT 1").get()?.at ?? "";
+        return new Date(now < last ? last : now);
+      },
       /** The sequence number of the last event, or 0 for an empty log. */
       head() { return db.query<{ head: number }, []>("SELECT head FROM space").get()!.head; },
       // Uses the events_command index: the same expression as the index.

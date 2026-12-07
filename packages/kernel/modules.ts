@@ -41,6 +41,9 @@ export type Decision = { events: readonly ProposedEvent[] } | { refusal: string 
 type Outcome = Decision | { held: true; events: readonly ProposedEvent[] };
 type EventSchema = Pick<EventDefinition, "v" | "schema" | "upcast"> & Partial<Pick<EventDefinition, "consumers" | "owner">>;
 
+/** What a module may know besides its state and the command. */
+export interface DecisionContext { readonly now: Date }
+
 export interface ModuleRoute {
   schema: Schema;
   run(space: Space, command: Command, approved?: boolean): Outcome;
@@ -69,7 +72,8 @@ export function defineModule<State, const Schemas extends Record<string, Schema>
   commands: { [K in keyof Schemas]: {
     schema: Schemas[K];
     border?: boolean | ((state: Readonly<State>, command: Command<Input<Schemas[K]>>) => boolean);
-    decide(state: Readonly<State>, command: Command<Input<Schemas[K]>>): Decision;
+    /** `now` is the time the resulting events will carry; for a held command, the time it is released. */
+    decide(state: Readonly<State>, command: Command<Input<Schemas[K]>>, context: DecisionContext): Decision;
   } };
 }) {
   const routes = new Map<string, ModuleRoute>();
@@ -85,7 +89,7 @@ export function defineModule<State, const Schemas extends Record<string, Schema>
       for (const key in definition.projections) state[key] = reduce(key, events);
       // Intake validates input against this handler's schema before routing.
       const checked = command as Command<Input<Schemas[typeof type]>>;
-      const decision = handler.decide(state, checked);
+      const decision = handler.decide(state, checked, { now: space.now() });
       if ("refusal" in decision) return decision;
       if (!approved && (typeof handler.border === "function" ? handler.border(state, checked) : handler.border)) return { held: true, events: decision.events };
       return decision;
