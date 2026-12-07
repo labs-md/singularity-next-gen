@@ -140,6 +140,8 @@ interface ContextDriver {
 
 *Settles: [What does a simulator scenario look like?](https://github.com/labs-md/singularity-next-gen/issues/10)*
 
+The detailed design is in the [simulator specification](simulator.md).
+
 The simulator is a testbench for a whole business. Singularity plus one userspace is the system under test. The simulator plays everything around it: customers, staff, suppliers, the bank, the clock, and agents that misbehave.
 
 **Principles**

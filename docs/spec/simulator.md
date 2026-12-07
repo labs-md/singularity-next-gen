@@ -1,0 +1,153 @@
+# Specification: the simulator
+
+Status: accepted for the first build. It refines section 8 of the [core specification](core.md). The simulator is as important as the product: it is how we change a running business without consequences, test hypotheses and move fast.
+
+## 1. What it is
+
+A testbench for a whole business. Singularity plus one userspace is the **system under test**. The simulator plays everything around it: customers, staff, the owner, suppliers, the bank, the clock and agents, including agents that misbehave. It drives the system only through the [one interface](core.md#5-the-interface), records everything on one time axis, and decides whether the business behaved correctly and how well it did.
+
+## 2. Package layout
+
+```
+packages/sim/
+  clock.ts        virtual time
+  random.ts       seeded generator, split per actor
+  schedule.ts     discrete-event scheduler
+  port.ts         the simulator's only way into the system: an in-process interface client
+  keys.ts         deterministic approval keys for simulated people
+  world.ts        world definition: actors, demand, reference model, faults
+  actor.ts        actor definition and context
+  scenario.ts     scenario definition and expectations
+  faults.ts       named faults and the injector
+  trace.ts        the trace and its hash
+  invariants.ts   invariants over a trace
+  coverage.ts     cover points
+  measure.ts      measurements
+  runner.ts       runs one scenario or population with one seed
+  regress.ts      scenarios times seeds, one verdict
+  fork.ts         replay and what-if on a copy of a space
+  compare.ts      paired comparison of two configurations
+  report.ts       JSON and text reports
+  cli.ts          `sim` command
+```
+
+## 3. Determinism
+
+- **Clock.** The simulator owns virtual time and gives it to the kernel through the `clock` option. Time only moves when the scheduler advances it.
+- **Randomness.** One seed creates a root generator (a small, well-known algorithm such as SplitMix64 or xoshiro, implemented in-house). Each actor gets its own stream, derived from the root seed and the actor's name, so adding an actor does not change the others' draws.
+- **Identifiers.** The kernel's id generator is seeded from the same root.
+- **Keys.** Each simulated person's Ed25519 key is derived from the seed and their name (the 32-byte private seed comes from the generator and is imported as PKCS#8), so approvals are signed deterministically.
+- **Scheduling.** A discrete-event scheduler orders actions by `(time, actor name, sequence)`. Ties never depend on object order or the wall clock.
+- **Check.** Every run produces a trace hash. The same seed, world, scenario and build must give the same hash. A test runs each scenario twice and compares.
+
+## 4. The port
+
+The simulator never imports module internals. It talks to the system through `port.ts`, an in-process client for the same operations table that the CLI, HTTP and MCP use. Each call carries the simulated actor and principal, as a real client would. Outside facts (a payment notification, a bank statement line, an incoming message) arrive as commands from a simulated connector identity, exactly as a real connector would send them.
+
+The port also exposes reads (projections, held commands, `verifyLog`) so that invariants and measurements can look inside, the way a chip testbench reads internal signals.
+
+## 5. Worlds and actors
+
+A **world** describes a business's environment as code:
+
+```ts
+export default world({
+  name: "event-services",
+  userspace: "./space.ts",                  // the system under test
+  calendar: { start: "2027-01-04", timezone: "America/Guatemala" },
+  people: { owner: "ana", staff: ["luis", "mia"] },
+  actors: [customers, owner, staff, bank, salesSteward],
+  demand: { inquiriesPerWeek: byMonth({ jan: 6, feb: 14, /* … */ }) },
+  reference,                                 // the independent model of what should happen
+  faults: { duplicateMessage: 0.02, wrongReference: 0.05, lateApproval: 0.1 },
+})
+```
+
+An **actor** is a state machine with probabilities and delays. It reacts to time and to what the system does, and acts through the port:
+
+```ts
+export const customers = population("customer", {
+  arrivals: demand => demand.inquiriesPerWeek,
+  start: (ctx) => ctx.say("inquiry", { date: ctx.pickDate(), guests: ctx.int(40, 150) }, "Hi, is the 14th free?"),
+  on: {
+    "quote.sent": (ctx, quote) => ctx.chance(0.4) ? ctx.after("1-48h").accept(quote) : ctx.after("2-7d").silent(),
+  },
+})
+```
+
+Every message a simulated person sends carries **declared values** next to its text. Checks read the values, never the prose.
+
+Scripted **workers** (for example a sales steward) are actors that hold a delegation and propose commands through the port, like any agent would. A model-driven worker can replace a scripted one later through the same contract.
+
+## 6. Scenarios
+
+A **scenario** is a directed situation: a world, a seed, scripted steps and expectations.
+
+```ts
+scenario("a quote goes stale when the date changes", {
+  world: "event-services",
+  seed: 7,
+  steps: [
+    customer("ana").asks({ date: "2027-02-14", guests: 80 }),
+    steward("sales").prepares("quote.send"),
+    customer("ana").changes({ date: "2027-02-21" }),
+    owner().approves("quote.send"),
+  ],
+  expect: [refused("gate.approve", "stale"), invariant("no-stale-quote-sent")],
+})
+```
+
+Steps can also advance time (`after("3d")`), inject a fault (`fault("duplicateMessage")`) or run a population for a period (`populate("30d")`).
+
+## 7. Faults
+
+Named faults, each with a rate in a world or forced in a scenario:
+
+| Fault | What happens |
+|---|---|
+| `duplicateMessage` | An incoming message or notification is delivered twice. |
+| `lateMessage` | A message arrives hours or days late, out of order. |
+| `wrongReference` | A payment arrives with a reference that matches no quote. |
+| `wrongAmount` | A payment is short or over. |
+| `factChanges` | A customer changes a fact (date, guests) after a quote is prepared. |
+| `lateApproval` | The owner approves days later, after facts may have moved. |
+| `agentOverreach` | An agent tries a command outside its cap, or tries to approve. |
+| `workerSilent` | A worker does not answer. |
+| `workerWrong` | A worker proposes a wrong command (wrong amount, wrong date). |
+| `staffDeclines` | A staff member declines an assignment. |
+| `doubleBooking` | Two customers ask for the same date and resource at the same time. |
+
+Every fault is exercised by at least one scenario, and the system must handle it without breaking an invariant.
+
+## 8. Trace, invariants, coverage and measurements
+
+- **Trace.** One line per item, in order: actions (what an actor asked), results (what the system answered, including refusals), events (what the log recorded) and checks. Stored as JSON lines, hashed for determinism.
+- **Invariants.** Properties checked over the whole trace and the final state, for example: no resource is promised twice for the same day; no border command executes without a person's valid approval; every event names its intent; money balances; the log verifies. Each invariant ships with a small trace that breaks it, and a test that the invariant catches it.
+- **Reference model and scoreboard.** Each world states what the business should do in its own terms (for example, which dates should be booked given the accepted quotes and payments). The scoreboard compares the system's projections with the reference at the end of a run, and reports every difference.
+- **Coverage.** Named cover points (for example `quote.stale-refused`, `payment.wrong-reference`, `assignment.declined`) are hit when observed. The report shows which were hit and which were not.
+- **Measurements.** Computed from the trace, from the outside: first response time, inquiry-to-booking conversion, the owner's attention (approvals and estimated minutes), money owed and overdue, worker agreement in shadow mode.
+
+## 9. Modes
+
+| Command | What it does |
+|---|---|
+| `sim run --world W --scenario S --seed N` | One scenario, one seed. Writes the trace and the report. |
+| `sim run --world W --all --seed N` | Every scenario of a world. |
+| `sim regress --world W --seeds N` | Every scenario across N seeds. One verdict. A fast setting runs inside `bun run verify`. |
+| `sim population --world W --days D --seed N` | Random activity from the world for D simulated days, with measurements. |
+| `sim replay <space-file>` | Rebuild every projection of a copy of a real space with the current build, and diff against the stored projections. |
+| `sim whatif <space-file> --at <time> --change <file> --days D` | Copy the space, cut the log at a time (a prefix of a valid log is a valid log), apply a change (a module, a rule, a setting), let the world run forward, and compare with the original. |
+| `sim compare --world W --a A --b B --seeds N` | Run two configurations on the same seeds. For each measurement, report the paired difference with a bootstrap confidence interval. |
+
+Every mode exits with a non-zero code when an invariant fails, so it can gate a change.
+
+## 10. Fidelity
+
+| Level | Workers | Customers | Use |
+|---|---|---|---|
+| L0 | scripted | scripted | Every change, regression, fast and exact. The first version builds this. |
+| L1 | model-driven | scripted | Judging an agent before it moves to shadow mode. |
+| L2 | model-driven | model-written text, declared values | Rehearsing real conversations. |
+| L3 | a person plays a role by hand | any | Usability and acceptance. |
+
+L1 to L3 plug in through the same actor and worker contracts. Model-driven runs record their model calls so they can be replayed exactly.
