@@ -9,8 +9,8 @@ export { scenarios } from "./scenarios";
 export default world({
   name: "personal-training", calendar: { start: "2027-01-04" }, people: { owner: "owner" },
   userspace: space.modules, actors: [owner, coaches, clients, steward, bank, bookkeeper],
-  // ERP movements cross a border only when they credit cash. The cash invariant checks those.
-  borders: [], observations: ["studio.sessions", "studio.credits", "erp.ledger"].map(operation => ({ operation, input: {} })),
+  borders: [{ operation: "movement.post", when: input => isObject(input) && input.credit === "cash" }],
+  observations: ["studio.sessions", "studio.credits", "erp.ledger"].map(operation => ({ operation, input: {} })),
   faults: { lateMessage: 0.15, wrongReference: 0.1, staffDeclines: 0.12, factChanges: 0.25, doubleBooking: 0.25 },
   invariants: [scoreboard, promises, cash], measurements: studioMeasurements,
   coverage: {

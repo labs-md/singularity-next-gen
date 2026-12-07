@@ -17,8 +17,7 @@ test("independent checks detect broken traces", () => {
   expect(promises.inspect([event("session.booked", { id: "a", ...slot }), event("session.booked", { id: "b", ...slot })]))
     .toEqual(["Two promises for coach-dawn at " + slot.slot]);
   const withdrawal = event("movement.posted", { debit: "fee-coach-dawn", credit: "cash", amount: 53 });
-  expect(cash.inspect([withdrawal])).toEqual(["Cash left without a matching hold", "Payment exceeds earned amount",
-    "Missing owner approval for gate:example"]);
+  expect(cash.inspect([withdrawal])).toEqual(["Payment exceeds earned amount"]);
   const observations: Line[] = ["studio.sessions", "studio.credits"].map(operation => ({
     kind: "result", at, caller, operation, output: { value: operation.endsWith("credits") ? { invented: 2 } : {} },
   }));

@@ -135,14 +135,13 @@ export const promises: Check = { name: "coach-slot-promised-once", inspect(lines
   return findings;
 } };
 
-// The built-in check verifies the signature. Bind each outgoing amount to an owner release
-// and to the service or returned credits that earned it.
+// Each payment draws down the amount owed for a service or returned credits.
 export const cash: Check = { name: "studio-disbursements", inspect(lines) {
-  const owed = new Map<string, number>(), holds = new Map<string, unknown>(), paid = new Set<string>();
+  const owed = new Map<string, number>();
   const findings: string[] = [];
   for (const l of lines) {
     if (l.kind !== "event" || !isObject(l.event.data)) continue;
-    const { type, data, actor, stream, command } = l.event;
+    const { type, data, actor } = l.event;
     if (type === "session.closed" && data.outcome === "attended") {
       const account = "fee-" + actor.id;
       owed.set(account, (owed.get(account) ?? 0) + 53);
@@ -151,17 +150,12 @@ export const cash: Check = { name: "studio-disbursements", inspect(lines) {
       const account = "advance-" + data.client;
       owed.set(account, (owed.get(account) ?? 0) + Number(data.count) * 137);
     }
-    if (type === "gate.held" && isObject(data.command) && data.command.type === "movement.post") holds.set(stream, data.command.input);
     if (type === "movement.posted" && data.credit === "cash") {
-      const account = String(data.debit), amount = Number(data.amount), gate = "gate:" + command;
-      const request = holds.get(gate);
-      if (!request || canonicalJson(request) !== canonicalJson(data)) findings.push("Cash left without a matching hold");
+      const account = String(data.debit), amount = Number(data.amount);
       if (!(amount > 0 && amount <= (owed.get(account) ?? 0))) findings.push("Payment exceeds earned amount");
       owed.set(account, (owed.get(account) ?? 0) - amount);
-      paid.add(gate);
     }
-    if (type === "gate.approved" && actor.id === "owner" && actor.kind === "person") paid.delete(stream);
   }
-  return [...findings, ...Array.from(paid, id => "Missing owner approval for " + id)];
+  return findings;
 } };
 
