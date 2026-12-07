@@ -49,7 +49,10 @@ function count(lines: readonly Line[]) {
   return { ...sum, inquiries: inquiries.size, responses: answered.size, bookings: booked.size };
 }
 
-export const rentalMeasurements = defineMeasurements(count, {
+export const rentalMeasurements = defineMeasurements([
+  "responseMinutes", "invalidResponses", "owedMinorUnits", "overdueMinorUnits", "overpaidMinorUnits",
+  "inquiries", "responses", "bookings",
+], count, {
   meanFirstResponseMinutes: ["responseMinutes", "responses"],
   conversion: ["bookings", "inquiries"],
 });

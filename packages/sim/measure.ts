@@ -4,29 +4,31 @@ import type { Line } from "./trace";
 export type Counts = Record<string, number>;
 type Ratios = Readonly<Record<string, readonly [string, string]>>;
 export interface WorldMeasurements {
+  countNames: readonly string[];
   count(lines: readonly Line[]): Counts;
   ratios?: Ratios;
 }
 
 export function defineMeasurements<K extends string>(
-  count: (lines: readonly Line[]) => Record<K, number>,
+  countNames: readonly K[],
+  count: (lines: readonly Line[]) => Record<NoInfer<K>, number>,
   ratios: Readonly<Record<string, readonly [NoInfer<K>, NoInfer<K>]>> = {},
 ): WorldMeasurements {
-  return { count, ratios };
+  return { countNames, count, ratios };
 }
 
 const builtInRates: Ratios = { ownerMinutesPerWeek: ["operatingOwnerMinutes", "simulatedWeeks"],
   workerAgreement: ["shadowMatches", "shadowCases"] };
 
-function checkNames(counts: Counts, ratios: Ratios, builtIn: Counts) {
+function checkNames(countNames: readonly string[], ratios: Ratios, builtIn: Counts) {
   const names = new Set([...Object.keys(builtIn), ...Object.keys(builtInRates)]);
-  for (const name of [...Object.keys(counts), ...Object.keys(ratios)]) {
+  for (const name of [...countNames, ...Object.keys(ratios)]) {
     if (names.has(name)) throw new Error("Duplicate measurement name " + name);
     names.add(name);
   }
   for (const [rate, inputs] of Object.entries(ratios)) {
     for (const input of inputs) {
-      if (!Object.hasOwn(counts, input) && !Object.hasOwn(builtIn, input)) {
+      if (!countNames.includes(input) && !Object.hasOwn(builtIn, input)) {
         throw new Error("Unknown count " + input + " in rate " + rate);
       }
     }
@@ -34,7 +36,7 @@ function checkNames(counts: Counts, ratios: Ratios, builtIn: Counts) {
 }
 
 export function validateMeasurements(world?: WorldMeasurements) {
-  if (world) measure([], "", 0, world);
+  if (world) checkNames(world.countNames, world.ratios ?? {}, measure([], "", 0));
 }
 
 export function measure(lines: readonly Line[], owner: string, start: number, world?: WorldMeasurements): Counts {
@@ -66,9 +68,12 @@ export function measure(lines: readonly Line[], owner: string, start: number, wo
     operatingOwnerMinutes: estimatedOwnerMinutes - setupOwnerMinutes, simulatedWeeks: (end - start) / 604_800_000,
     waitingHolds: holds.size, shadowCases, shadowMatches };
   if (!world) return builtIn;
+  checkNames(world.countNames, world.ratios ?? {}, builtIn);
   const counts = world.count(lines);
-  checkNames(counts, world.ratios ?? {}, builtIn);
-  return { ...counts, ...builtIn };
+  for (const name of Object.keys(counts)) {
+    if (!world.countNames.includes(name)) throw new Error("Undeclared count " + name);
+  }
+  return { ...Object.fromEntries(world.countNames.map(name => [name, Object.hasOwn(counts, name) ? counts[name] : 0])), ...builtIn };
 }
 
 // Pool counts before dividing, so a short run has only its observed weight.

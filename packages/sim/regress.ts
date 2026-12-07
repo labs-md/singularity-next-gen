@@ -25,6 +25,8 @@ export async function regress(world: World, scenarios: readonly Scenario[], seed
     rows.push({ scenario: scenario.name, passed: seeds - failures.length, failures });
   }
   return { world: world.name, seeds, runs: seeds * rows.length, passed: rows.every(r => !r.failures.length), rows,
+    notes: totals.some(row => row.simulatedWeeks < 1)
+      ? ["Runs shorter than seven simulated days count toward totals but are excluded from ownerMinutesPerWeek."] : [],
     coverage: Object.keys(world.coverage ?? {}).map(name => ({ name, hit: hit.has(name) })),
     measurements: measurements(totals, world.measurements) };
 }
@@ -34,5 +36,5 @@ export function regressionText(report: Awaited<ReturnType<typeof regress>>) {
     "Scenario\tPassed\tFailed", ...report.rows.flatMap(r => [
       [r.scenario, r.passed, r.failures.length].join("\t"),
       ...r.failures.map(f => "  seed " + f.seed + ": " + f.findings.join(", ")),
-    ]), ...statisticsText(report)].join("\n") + "\n";
+    ]), ...statisticsText(report), ...report.notes].join("\n") + "\n";
 }

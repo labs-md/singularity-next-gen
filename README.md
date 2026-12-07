@@ -103,7 +103,7 @@ to save a database and its projections for inspection. Use a new filename. Repla
 saved space through a single copy and never write to the source or its side files.
 
 Each world can supply a `measurements.count(lines)` function that returns named counts or totals.
-Use `defineMeasurements(count, ratios)` to check each numerator and denominator name against those totals. A count that
+List its count names in `defineMeasurements(countNames, count, ratios)` to check each numerator and denominator name against those totals. A count that
 reuses a built-in name, or a rate that names a missing count, is refused when the world loads. Regression adds
 the observed totals before dividing. A zero denominator gives an undefined rate.
 
@@ -116,7 +116,7 @@ as overpayments. An invoice becomes overdue after its UTC service day. Money is 
 Owner attention estimates one minute per personal approval attempt and two per other personal
 command. Commands in an actor's one-time `setup` count toward setup minutes. Weekly attention
 divides operating minutes by elapsed simulated weeks, using only runs of at least seven simulated days; a shorter
-run reports no weekly figure, and pooled reports leave short runs out of it while their raw totals still count. Waiting holds count unresolved requests
+run reports no weekly figure, and pooled reports leave short runs out of it while their raw totals still count. Regression reports include a note when this happens. Waiting holds count unresolved requests
 whose approval deadlines have yet to pass.
 
 ### Release acceptance

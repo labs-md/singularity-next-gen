@@ -69,7 +69,7 @@ test("a hold stops waiting at its deadline without an approval attempt", () => {
 
 test("a pooled rate weights each observed case equally", () => {
   const rows = [{ matches: 1, cases: 1 }, { matches: 1, cases: 3 }];
-  expect(measurements(rows, { count: () => rows[0], ratios: { agreement: ["matches", "cases"] } }).agreement).toBe(0.5);
+  expect(measurements(rows, { countNames: ["matches", "cases"], count: () => rows[0], ratios: { agreement: ["matches", "cases"] } }).agreement).toBe(0.5);
 });
 
 test("weekly owner time requires a full week in each run", () => {

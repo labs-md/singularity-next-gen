@@ -49,6 +49,9 @@ test("CLI writes failed regression reports and rejects invalid run lengths", asy
     const result = invoke("regress", "--seeds", "2");
     expect(result.exitCode).toBe(1);
     expect(result.stdout.toString()).toContain("FAIL test (2 runs)");
+    const note = "Runs shorter than seven simulated days count toward totals but are excluded from ownerMinutesPerWeek.";
+    expect(result.stdout.toString()).toContain(note);
+    expect((await Bun.file(join(dir, "report.json")).json()).notes).toContain(note);
     expect(await Bun.file(join(dir, "report.txt")).text()).toBe(result.stdout.toString());
     expect(await Bun.file(join(dir, "report.json")).json()).toMatchObject({ passed: false, runs: 2 });
     expect(invoke("population", "--days", "-1").exitCode).toBe(1);
@@ -82,6 +85,7 @@ test("an occupied snapshot path fails before any actor starts", async () => {
 
 test("world counts and ratios pool observed cases across runs", async () => {
   const result = await regress({ ...world, measurements: {
+    countNames: ["delivered", "attempts"],
     count(lines) {
       return { delivered: lines.filter(l => l.kind === "event" && l.event.type === "signal.sent").length,
         attempts: lines.filter(l => l.kind === "action" && l.operation === "signal.send").length };
@@ -115,8 +119,12 @@ test("an unexpected population answer leaves its trace and all final checks", as
 });
 
 test("world loading rejects ambiguous counts and missing rate inputs", () => {
-  expect(() => defineWorld({ ...world, measurements: { count: () => ({ approvals: 7 }) } })).toThrow("approvals");
   expect(() => defineWorld({ ...world, measurements: {
-    count: () => ({ cases: 0 }), ratios: { share: ["missing", "cases"] },
+    countNames: ["cases"], count() { throw new Error("Counter ran during load"); },
+  } })).not.toThrow();
+  expect(() => defineWorld({ ...world, measurements: { countNames: ["approvals"],
+    count: (lines): Record<string, number> => lines.length ? { approvals: 7 } : {} } })).toThrow("approvals");
+  expect(() => defineWorld({ ...world, measurements: {
+    countNames: ["cases"], count: () => ({ cases: 0 }), ratios: { share: ["missing", "cases"] },
   } })).toThrow("missing");
 });

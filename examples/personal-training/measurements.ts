@@ -42,7 +42,11 @@ function count(lines: readonly Line[]) {
     attendedHours: dawnHours + duskHours, availableCoachHours: offeredDawn + offeredDusk, packageSessionsOutstanding: outstanding,
     revenueRecognisedMinorUnits: terms.unit * (attended + absent + lateCancelled), collectedMinorUnits: collected, refundedMinorUnits: refunded };
 }
-export const studioMeasurements = defineMeasurements(count, {
+export const studioMeasurements = defineMeasurements([
+  "attended", "absent", "lateCancelled", "dueSessions", "dawnHours", "duskHours",
+  "offeredDawn", "offeredDusk", "attendedHours", "availableCoachHours", "packageSessionsOutstanding",
+  "revenueRecognisedMinorUnits", "collectedMinorUnits", "refundedMinorUnits",
+], count, {
   coachUtilisation: ["attendedHours", "availableCoachHours"], dawnUtilisation: ["dawnHours", "offeredDawn"],
   duskUtilisation: ["duskHours", "offeredDusk"], noShowRate: ["absent", "dueSessions"],
 });
