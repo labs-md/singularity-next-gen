@@ -1,0 +1,109 @@
+import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openKernel, type Command, type CommandResult } from "./index";
+
+function command(id: string): Command {
+  return { id, type: "role.set", actor: { kind: "person", id: "owner" }, principal: null,
+    intent: null, expects: {}, input: { id, permits: [] } };
+}
+
+test("a busy command leaves no receipt and decides at the time the lock becomes available", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "busy-"));
+  const path = join(dir, "space.db");
+  let time = 0;
+  const kernel = openKernel(path, [], { clock: () => new Date(time) });
+  const lock = new Database(path);
+  try {
+    kernel.bootstrap("owner");
+    lock.run("BEGIN IMMEDIATE");
+    const request = command("retry");
+    const waiting = kernel.intake(request);
+    expect(waiting).toBeInstanceOf(Promise);
+    expect(kernel.space.readTransaction(() => kernel.space.head())).toBe(3);
+    expect(await waiting).toMatchObject({ status: "refused", code: "space_busy" });
+    expect(kernel.space.commandReceipt(request.id)).toBeNull();
+    expect(kernel.space.eventsOfCommand(request.id)).toEqual([]);
+
+    const retry = kernel.intake(request);
+    time = 1000;
+    lock.run("ROLLBACK");
+    const result = await retry;
+    expect(result).toMatchObject({ status: "accepted", events: [{ at: new Date(time).toISOString() }] });
+    expect(await kernel.intake(request)).toEqual(result);
+    expect(kernel.space.head()).toBe(4);
+  } finally {
+    lock.close();
+    kernel.space.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("concurrent processes account for every command and share retry receipts", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "writers-"));
+  const path = join(dir, "space.db");
+  const kernel = openKernel(path, []);
+  const count = 100;
+  // Each process submits its own commands and races the others on identical requests.
+  const program = `
+    import { openKernel } from "@singularity/kernel";
+    const [path, requests] = process.argv.slice(1);
+    const kernel = openKernel(path, []);
+    const results = [];
+    for (const request of JSON.parse(requests)) results.push(await kernel.intake(request));
+    kernel.space.close();
+    console.log(JSON.stringify(results));
+  `;
+  const batches = Array.from({ length: 3 }, (_, writer) => Array.from({ length: count }, (_, n) =>
+    command((n % 4 === 0 ? "shared" : writer) + "-" + n)));
+  const children = [];
+  try {
+    kernel.bootstrap("owner");
+    for (const batch of batches) {
+      children.push(Bun.spawn([process.execPath, "-e", program, path, JSON.stringify(batch)],
+        { cwd: import.meta.dir, stdout: "pipe", stderr: "inherit" }));
+    }
+    const reports = await Promise.all(children.map(async child => {
+      const output = await new Response(child.stdout).text();
+      expect(await child.exited).toBe(0);
+      return JSON.parse(output) as CommandResult[];
+    }));
+    const accepted = new Map<string, CommandResult>();
+    const submitted = new Set<string>();
+    for (const [writer, results] of reports.entries()) {
+      expect(results).toHaveLength(count);
+      for (const [n, result] of results.entries()) {
+        const { id } = batches[writer][n];
+        submitted.add(id);
+        if (result.status === "refused") {
+          expect(result.code).toBe("space_busy");
+        } else {
+          expect(result).toMatchObject({ status: "accepted", events: [{ command: id }] });
+          if (accepted.has(id)) expect(accepted.get(id)).toEqual(result);
+          accepted.set(id, result);
+        }
+      }
+    }
+    expect(kernel.space.head()).toBe(3 + accepted.size);
+    for (const id of submitted) {
+      const receipt = kernel.space.commandReceipt(id);
+      if (accepted.has(id)) {
+        expect(JSON.parse(receipt!.result)).toEqual(accepted.get(id)!);
+        expect(await kernel.intake(command(id))).toEqual(accepted.get(id)!);
+      } else {
+        expect(receipt).toBeNull();
+        expect(await kernel.intake(command(id))).toHaveProperty("status", "accepted");
+      }
+      expect(kernel.space.eventsOfCommand(id)).toHaveLength(1);
+    }
+    expect(kernel.space.head()).toBe(3 + submitted.size);
+    expect(kernel.space.verifyLog()).toEqual({ ok: true });
+  } finally {
+    for (const child of children) child.kill();
+    await Promise.all(children.map(child => child.exited));
+    kernel.space.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 15000);
