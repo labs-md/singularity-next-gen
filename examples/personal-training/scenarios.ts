@@ -34,7 +34,7 @@ export const scenarios = [
     act("owner", "package.return", { client }), ...pay("refund", "advance-" + client, 137)]),
   path("decision-time", [...booked,
     close("attended", coach, "Session has not started."), close("absent", coach, "Session has not started."),
-    act("owner", "session.book", { ...row, id: "past", slot: "2027-01-03T09:00:00.000Z" }, "Slot is in the past."),
+    act("owner", "session.book", { ...row, id: "past", slot: "2027-01-03T09:00:00.000Z" }, "Slot has already started."),
     act(client, "session.cancel", id),
     act("owner", "session.book", { ...row, id: "replacement" }),
     act(client, "session.cancel", { id: "replacement" }),

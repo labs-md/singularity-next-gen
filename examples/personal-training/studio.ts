@@ -49,7 +49,7 @@ function slotError(rows: Map<string, Session>, coach: string, slot: string, now:
   const date = new Date(slot);
   if (!Object.hasOwn(hours, coach) || date.toJSON() !== slot || date.getUTCHours() !== hours[coach as keyof typeof hours] ||
       !slot.endsWith(":00:00.000Z")) return "Outside coach hours.";
-  if (date < now) return "Slot is in the past.";
+  if (date <= now) return "Slot has already started.";
   if ([...rows.values()].some(row => row.id !== except && row.coach === coach && row.slot === slot && !["declined", "cancelled"].includes(row.state))) {
     return "Coach slot taken.";
   }
@@ -87,6 +87,13 @@ export const studio = defineModule({
     "session.move": { schema: change, decide({ sessions }, { input, actor }, { now }) {
       const row = sessions.get(input.id);
       if (!row || !active(row) || ![row.client, row.coach].includes(actor.id)) return { refusal: "Expected the client or coach of an open session." };
+      // A move must not dodge a charge: nobody moves a session that has started, and a client
+      // cannot move one inside the late-cancellation window.
+      const remaining = Date.parse(row.slot) - now.getTime();
+      if (remaining <= 0) return { refusal: "Session has started." };
+      if (actor.id === row.client && remaining <= terms.lateCancelHours * 3_600_000) {
+        return { refusal: "Too late to move this session. A cancellation now is charged." };
+      }
       const refusal = slotError(sessions, row.coach, input.slot, now, row.id);
       return refusal ? { refusal } : record("session.moved", "session:" + row.id, { ...input, client: row.client, coach: row.coach });
     } },
@@ -94,6 +101,8 @@ export const studio = defineModule({
       const row = sessions.get(input.id);
       if (!row || !active(row) || row.client !== actor.id) return { refusal: "Expected the client of an open session." };
       const remaining = Date.parse(row.slot) - now.getTime();
+      // A session the coach never confirmed did not take place, so the client can release it freely.
+      if (remaining <= 0 && row.state === "pending") return record("session.released", "session:" + row.id, input);
       if (remaining <= 0) return { refusal: "Session has started." };
       if (remaining > terms.lateCancelHours * 3_600_000) return record("session.released", "session:" + row.id, input);
       return { events: [...record("session.cancelled", "session:" + row.id, input).events,
@@ -115,9 +124,12 @@ export const studio = defineModule({
   },
 });
 function coachDecision(type: string) {
-  return { schema: byId, decide({ sessions }: { sessions: Map<string, Session> }, { actor, input }: { actor: { id: string }; input: { id: string } }) {
+  return { schema: byId, decide({ sessions }: { sessions: Map<string, Session> }, { actor, input }: { actor: { id: string }; input: { id: string } },
+    { now }: { now: Date }) {
     const row = sessions.get(input.id);
     if (row?.state !== "pending" || actor.id !== row.coach) return { refusal: "Expected the assigned coach of a pending session." };
+    // Confirming after the slot would let a coach charge for a session that never had a promise.
+    if (type === "session.confirmed" && now.getTime() >= Date.parse(row.slot)) return { refusal: "Session has started." };
     return record(type, "session:" + row.id, type === "session.confirmed"
       ? { ...input, client: row.client, coach: row.coach, slot: row.slot } : input);
   } };

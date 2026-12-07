@@ -42,7 +42,7 @@ export const scoreboard: Check = { name: "studio-scoreboard", inspect(lines) {
     const row = sessions.get(id);
     function available(target: string) {
       const time = target === "coach-dawn" ? "09" : target === "coach-dusk" ? "17" : "";
-      return time && Date.parse(slot) >= Date.parse(l.at) && slot.endsWith("T" + time + ":00:00.000Z") &&
+      return time && Date.parse(slot) > Date.parse(l.at) && slot.endsWith("T" + time + ":00:00.000Z") &&
         ![...sessions.values()].some(s => s.id !== id && s.coach === target && s.slot === slot && !["declined", "cancelled"].includes(s.state));
     }
     switch (l.operation) {
@@ -60,17 +60,26 @@ export const scoreboard: Check = { name: "studio-scoreboard", inspect(lines) {
       case "session.book":
         if (actor === "owner" && !row && free(client) > 0 && available(coach)) sessions.set(id, { id, client, coach, slot, state: "pending" });
         break;
-      case "session.move":
-        if (row && open(row) && [row.client, row.coach].includes(actor) && available(row.coach)) {
+      case "session.move": {
+        const remaining = row ? Date.parse(row.slot) - Date.parse(l.at) : 0;
+        const late = row?.client === actor && remaining <= terms.lateCancelHours * 3_600_000;
+        if (row && open(row) && [row.client, row.coach].includes(actor) && remaining > 0 && !late && available(row.coach)) {
           row.slot = slot;
           row.state = "pending";
         }
         break;
+      }
       case "session.confirm":
       case "session.decline":
-        if (row?.coach === actor && row.state === "pending") row.state = l.operation === "session.confirm" ? "confirmed" : "declined";
+        if (row?.coach === actor && row.state === "pending" && (l.operation === "session.decline" || l.at < row.slot)) {
+          row.state = l.operation === "session.confirm" ? "confirmed" : "declined";
+        }
         break;
       case "session.cancel":
+        if (row?.client === actor && row.state === "pending" && l.at >= row.slot) {
+          row.state = "cancelled";
+          break;
+        }
         if (row?.client === actor && open(row) && l.at < row.slot) {
           if (Date.parse(row.slot) - Date.parse(l.at) > terms.lateCancelHours * 3_600_000) {
             row.state = "cancelled";
