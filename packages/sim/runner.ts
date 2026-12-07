@@ -17,22 +17,29 @@ import type { Scenario } from "./scenario";
 import type { Report } from "./report";
 import { measure } from "./measure";
 import { coverage } from "./coverage";
+import { copySpace, snapshotSpace } from "./snapshot";
 
 export async function run(world: World, scenario: Scenario, seed = scenario.seed) {
   return execute(world, scenario, seed);
 }
 
-export async function runPopulation(world: World, days: number, seed: number) {
-  if (!Number.isSafeInteger(days) || days < 1) throw new Error("Expected a positive number of days");
-  return execute(world, { name: "population", world: world.name, seed, steps: [] }, seed, days);
+interface PopulationOptions {
+  prefix?: { file: string; at: string; head: number };
+  saveTo?: string;
 }
 
-async function execute(world: World, scenario: Scenario, seed: number, days?: number) {
+export async function runPopulation(world: World, days: number, seed: number, options: PopulationOptions = {}) {
+  if (!Number.isSafeInteger(days) || days < 1) throw new Error("Expected a positive number of days");
+  return execute(world, { name: "population", world: world.name, seed, steps: [] }, seed, days, options);
+}
+
+async function execute(world: World, scenario: Scenario, seed: number, days?: number, options: PopulationOptions = {}) {
+  const { prefix } = options;
   if (scenario.world !== world.name) throw new Error("Scenario belongs to another world");
   for (const rate of Object.values(world.faults ?? {})) {
     if (!Number.isFinite(rate) || rate < 0 || rate > 1) throw new Error("Invalid fault rate");
   }
-  const time = clock(world.calendar.start);
+  const time = clock(prefix?.at ?? world.calendar.start);
   const schedule = scheduler(time, world.stepLimits);
   const ids = random(seed, "event");
   const log = trace(time.now);
@@ -43,8 +50,12 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
   const contexts = new Map<string, Context>();
   const dir = mkdtempSync(join(tmpdir(), "sim-"));
   try {
-    const kernel = openKernel(join(dir, "space.db"), world.userspace,
-      { clock: time.now, space: world.name, spaceIdGenerator: () => random(seed, "space", world.name).next().toString(16), idGenerator: () => ids.next().toString(16) });
+    const file = join(dir, "space.db");
+    if (prefix) copySpace(prefix.file, file);
+    const namespace = prefix ? "fork-" + prefix.head + "-" : "";
+    // A fork keeps the identity stored in its copy; the generator only names a new space.
+    const kernel = openKernel(file, world.userspace, { clock: time.now, space: prefix ? undefined : world.name,
+      spaceIdGenerator: () => random(seed, "space", world.name).next().toString(16), idGenerator: () => namespace + ids.next().toString(16) });
     try {
       const api = operations(kernel);
       const names = new Set(api.list().map(op => op.name));
@@ -56,10 +67,15 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
         if (!names.has(operation) || kernel.commands.has(operation)) throw new Error("Unknown observation query " + operation);
       }
       // No interface operation can create the first authorized caller.
-      kernel.bootstrap(owner);
+      if (!prefix?.head) kernel.bootstrap(owner);
+      let readingHistory = Boolean(prefix?.head);
       const client = port(api, observer, record);
       let actorsClosed = false;
       function record(item: Item) {
+        if (readingHistory && item.kind === "event") {
+          log.record({ ...item, historical: true });
+          return;
+        }
         log.record(item);
         if (actorsClosed || item.kind !== "event") return;
         for (const a of people) {
@@ -73,25 +89,27 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
         let serial = 0;
         const faults = random(seed, "faults", a.name);
         const ctx: Context = {
-          populationRun: days !== undefined,
+          populationRun: days !== undefined, forkId: namespace,
           fault: name => days !== undefined && faults.draw() < (world.faults?.[name] ?? 0),
           caller, now: time.now, random: random(seed, "actor", a.name),
-          key: caller.actor.kind === "person" ? personKey(seed, a.name) : undefined,
+          key: caller.actor.kind === "person" ? personKey(seed, a.name, prefix ? "simulated-" + namespace + seed : undefined) : undefined,
           after: (ms, task) => {
             if (actorsClosed) throw new Error("Run closed");
             schedule.after(ms, a.name, () => task(ctx));
           },
           call: (op, input) => client.call(caller, op, input),
           command(op, input, { id, intent, expects = {}, expiresAt } = {}) {
-            const commandId = JSON.stringify([a.name, id ?? ++serial]);
+            const commandId = namespace + JSON.stringify([a.name, id ?? ++serial]);
             return ctx.call(op, { id: commandId, intent: intent ? { id: intent } : null, expects, input,
               ...(expiresAt === undefined ? {} : { expiresAt }) });
           },
         };
         contexts.set(a.name, ctx);
-        if (a.start) ctx.after(0, a.start);
+        const start = prefix?.head ? a.resume : a.start;
+        if (start) ctx.after(0, start);
       }
       await client.events();
+      readingHistory = false;
       // A directed step starts after its predecessor even when both are due at the same time.
       function enqueueStep(index: number) {
         const step = scenario.steps[index];
@@ -148,6 +166,7 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
         coverage: coverage(world.coverage ?? {}, log.lines), measurements: measure(log.lines, owner),
         passed: checks.every(c => !c.findings.length),
         traceHash: new Bun.CryptoHasher("sha256").update(jsonl).digest("hex") };
+      if (options.saveTo) snapshotSpace(file, options.saveTo, world.userspace);
       return { lines: log.lines, jsonl, report };
     } finally { kernel.space.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }

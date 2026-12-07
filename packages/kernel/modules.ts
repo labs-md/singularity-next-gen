@@ -53,6 +53,7 @@ export interface ProjectionQuery {
 }
 
 export interface KernelModule {
+  projections?: Readonly<Record<string, Projection<unknown>>>;
   queries?: ReadonlyMap<string, ProjectionQuery>;
   name: string;
   events: Record<string, EventSchema | readonly EventSchema[]>;

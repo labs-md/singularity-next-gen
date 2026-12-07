@@ -8,6 +8,7 @@ export interface Context {
   now(): Date;
   random: ReturnType<typeof random>;
   populationRun: boolean;
+  forkId?: string;
   fault(name: string): boolean;
   key?: ReturnType<typeof personKey>;
   after(milliseconds: number, run: Behavior): void;
@@ -22,6 +23,7 @@ interface BehaviorOptions {
   kind?: Kind;
   principal?: string;
   start?: Behavior;
+  resume?: Behavior;
   on?: Readonly<Record<string, (ctx: Context, event: Event) => void | Promise<void>>>;
 }
 export function actor(name: string, options: BehaviorOptions = {}) {
@@ -34,5 +36,9 @@ export function population(name: string, options: BehaviorOptions & { count: num
       !Number.isSafeInteger(options.interval) || options.interval < 0) throw new Error("Invalid population");
   return Array.from({ length: options.count }, (_, i) => actor(name + "-" + (i + 1), {
     ...options, start(ctx) { if (options.start) ctx.after(i * options.interval, options.start); },
+    resume(ctx) {
+      const resume = options.resume ?? options.start;
+      if (resume) ctx.after(i * options.interval, resume);
+    },
   }));
 }
