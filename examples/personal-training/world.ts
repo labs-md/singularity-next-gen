@@ -1,0 +1,24 @@
+import { isObject } from "@singularity/kernel";
+import { world } from "@singularity/sim";
+import { bank, bookkeeper, clients, coaches, owner, steward } from "./actors";
+import { studioMeasurements } from "./measurements";
+import { cash, promises, scoreboard } from "./reference";
+import space from "./space";
+export { scenarios } from "./scenarios";
+
+export default world({
+  name: "personal-training", calendar: { start: "2027-01-04" }, people: { owner: "owner" },
+  userspace: space.modules, actors: [owner, coaches, clients, steward, bank, bookkeeper],
+  // ERP movements cross a border only when they credit cash. The cash invariant checks those.
+  borders: [], observations: ["studio.sessions", "studio.credits", "erp.ledger"].map(operation => ({ operation, input: {} })),
+  faults: { lateMessage: 0.15, wrongReference: 0.1, staffDeclines: 0.12 },
+  invariants: [scoreboard, promises, cash], measurements: studioMeasurements,
+  coverage: {
+    "slot.conflict": l => l.kind === "result" && isObject(l.output) && l.output.message === "Coach slot taken.",
+    "coach.declined": l => l.kind === "event" && l.event.type === "session.declined",
+    "payment.unfunded-booking": l => l.kind === "result" && isObject(l.output) && l.output.message === "No available package credit.",
+    "payment.unmatched": l => l.kind === "result" && l.operation === "package.match" && isObject(l.output) && l.output.status === "refused",
+    "client.changed-time": l => l.kind === "event" && l.event.type === "session.moved" && l.event.actor.id.startsWith("client-"),
+  },
+});
+
