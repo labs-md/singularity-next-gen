@@ -11,6 +11,11 @@
     },
     "examples": {
       "name": "@singularity/examples",
+      "dependencies": {
+        "@singularity/kernel": "workspace:*",
+        "@singularity/modules": "workspace:*",
+        "@singularity/sim": "workspace:*",
+      },
     },
     "packages/interface": {
       "name": "@singularity/interface",
