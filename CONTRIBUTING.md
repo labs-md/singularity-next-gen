@@ -8,6 +8,10 @@ We do not accept pull requests yet. The core is still being designed, and outsid
 
 Please do not paste patches into issues. Describe the problem or the idea instead.
 
+## How commits are attributed
+
+Much of this project is written with AI coding assistants, under review by the people who maintain it. We say so in every such commit with an `Assisted-by:` trailer that names the tool and the model, following the Linux kernel's [practice](https://docs.kernel.org/process/coding-assistants.html). A person is always the author and is responsible for every change. Commits made before this rule may carry a different trailer or none.
+
 ## Issues
 
 Issues and [discussions](https://github.com/labs-md/singularity-next-gen/discussions) are welcome:
