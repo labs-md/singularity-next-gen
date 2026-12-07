@@ -14,7 +14,8 @@
     "sim": "bun packages/sim/cli.ts",
     "sng": "bun packages/interface/cli.ts",
     "typecheck": "bun --bun tsc --noEmit",
-    "test": "bun test ./packages ./examples",
+    "acceptance": "bun scripts/acceptance.ts",
+    "test": "bun test ./packages ./examples ./scripts/acceptance-report.test.ts",
     "verify": "bun run typecheck && bun run test && bun run sim regress --world event-services && bun run sim regress --world personal-training --out sim-output/regress-studio && bash scripts/check-public.sh"
   },
   "devDependencies": {

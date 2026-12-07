@@ -5,6 +5,7 @@ node_modules/
 *.log
 .DS_Store
 coverage/
+/acceptance/
 sim-output/
 *.pem
 *.key
