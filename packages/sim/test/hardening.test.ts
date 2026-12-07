@@ -1,3 +1,4 @@
+import { isObject } from "@singularity/kernel";
 import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -77,6 +78,28 @@ test("an event the system writes later, under no id or another id, belongs to no
     broken.splice(later + 1, 0, { ...sent, event: { ...sent.event, command } });
     expect(eventsBelongToCommands.inspect(broken)).toEqual(["Event " + sent.event.seq + " (signal.sent) does not belong to gate.held"]);
   }
+});
+
+test("a retried held border command is not a false alarm", async () => {
+  const retried = { ...scenarios[0], steps: scenarios[0].steps.map((step, i) => i > 0 ? step : { ...step, async run(ctx: Context) {
+    await ctx.command("intent.set", { id: "goal", owner: "owner", goal: "Send a signal",
+      why: "Test delivery", check: "Read the log", whatWouldChange: "Delivery fails" });
+    await ctx.command("identity.registerkey", ctx.key!.registration);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect(await ctx.command("signal.send", { text: "Ready", values: {} }, { id: "once", intent: "goal" })).toMatchObject({ status: "held" });
+    }
+  } }) };
+  const result = await run(world, retried);
+  expect(result.report.checks.flatMap(c => c.findings)).toEqual([]);
+  expect(result.report.passed).toBe(true);
+});
+
+test("an approval releases only the held command it names", async () => {
+  const { lines } = await run(world, scenarios[0]);
+  // The person approved one command, and the system released events of another.
+  const broken = lines.map(l => l.kind === "action" && l.operation === "gate.approve" && isObject(l.input) && isObject(l.input.input)
+    ? { ...l, input: { ...l.input, input: { ...l.input.input, held: "another" } } } : l);
+  expect(eventsBelongToCommands.inspect(broken)).toContainEqual(expect.stringMatching(/\(signal\.sent\) does not belong to gate\.approve$/));
 });
 
 test("a border command answered with anything but held or refused fails", async () => {

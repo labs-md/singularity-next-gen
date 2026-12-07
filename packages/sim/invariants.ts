@@ -34,9 +34,9 @@ export const eventIntent: Check = {
 };
 
 // Every event must belong to the interaction that caused it: the command the action submitted,
-// or, when a person approves, the held command that approval releases. This uses only what the
-// simulator saw, so a system that runs something unasked, or drops or rewrites the command id of
-// what it ran, is caught. Events before the first action are the space's setup.
+// or, when a person approves, the held command that approval names. This uses only what the
+// simulator saw, so a system that runs something unasked under no id, an unknown id, or the id
+// of a command outside the interaction is caught. Events before the first action are setup.
 export const eventsBelongToCommands: Check = {
   name: "events-belong-to-commands",
   exercised: lines => lines.some(line => line.kind === "action") && lines.some(line => line.kind === "event"),
@@ -49,7 +49,8 @@ export const eventsBelongToCommands: Check = {
       if (line.kind !== "event" || !action) continue;
       const { type, seq, command } = line.event;
       const own = command !== null && isObject(action.input) && action.input.id === command;
-      const released = command !== null && action.operation === "gate.approve" && held.has(command);
+      const released = command !== null && action.operation === "gate.approve" && held.has(command) &&
+        isObject(action.input) && isObject(action.input.input) && action.input.input.held === command;
       if (type === "gate.held" && own) held.add(command);
       if (!own && !released) findings.push("Event " + seq + " (" + type + ") does not belong to " + action.operation);
     }

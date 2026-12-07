@@ -45,7 +45,8 @@ export function approvals(borders: readonly string[]): Check {
         // A border command is held or refused. Any other answer means it ran without a hold,
         // unless it is a retry of a command a person already approved.
         const { status } = line.output;
-        if (status === "held") heldBorder = { operation: line.operation, gateHeld: false };
+        // A retry of a command that is already held answers held without recording a second hold.
+        if (status === "held") heldBorder = { operation: line.operation, gateHeld: typeof submitted === "string" && held.has("gate:" + submitted) };
         else if (status !== "refused" && !(typeof submitted === "string" && approved.has(submitted))) {
           findings.push("Border command " + (typeof status === "string" ? status : "answered") + " without a hold: " + line.operation);
         }
