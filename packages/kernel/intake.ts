@@ -82,6 +82,10 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     const admin = isAdministration(type);
     // Whoever holds the authority behind this command: the person, or the person an actor works for.
     const authority = actor.kind === "person" ? actor.id : principal!;
+    // Delegations are a person's own decision: an agent can never widen or move its own authority.
+    if ((type === "delegation.grant" || type === "delegation.revoke") && actor.kind !== "person") {
+      return refuse("outside_role", "Only a person, acting in person, can manage delegations.");
+    }
     if (admin && (type === "delegation.grant" || type === "delegation.revoke") &&
         isObject(command.input) && command.input.principal !== authority) {
       return refuse("not_delegated", "A person can only delegate their own authority.");

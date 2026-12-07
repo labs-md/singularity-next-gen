@@ -79,8 +79,11 @@ export function administer(space: Space, command: AdministrationCommand) {
     }
     case "identity.assign": {
       const { id, roles } = command.input;
-      active(id);
+      const holder = active(id);
       const assigned = names(roles);
+      if (holder.kind !== "person" && assigned.some(view.grantsAll)) {
+        throw new AdministrationRefusal("Only a person can hold a role that permits everything");
+      }
       for (const name of assigned) {
         const role = view.role(name);
         if (!role) throw new AdministrationRefusal("Unknown role");

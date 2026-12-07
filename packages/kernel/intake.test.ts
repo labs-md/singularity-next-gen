@@ -330,3 +330,22 @@ test("a signed command expires at its deadline", async () => {
   expect(kernel.space.read({ stream: "gate:pending" }).at(-1)?.type).toBe("gate.expired");
   expect(kernel.space.streamVersion("fact:a")).toBe(0);
 });
+
+test("agents cannot manage delegations or hold owner roles", () => {
+  const fresh = openKernel(join(dir, "delegates.db"), [facts], { clock: () => new Date(0), idGenerator: () => crypto.randomUUID() });
+  try {
+    fresh.bootstrap("o");
+    const run = (as: string, type: string, input: unknown, kind: "person" | "agent" = "person", principal: string | null = null) =>
+      fresh.intake({ id: crypto.randomUUID(), actor: { kind, id: as }, principal, type, input, intent: null, expects: {} });
+    expect(run("o", "identity.register", { id: "bot", kind: "agent" })).toMatchObject({ status: "accepted" });
+    expect(run("o", "delegation.grant", { agent: "bot", principal: "o", cap: ["delegation.grant", "delegation.revoke"] }))
+      .toMatchObject({ status: "accepted" });
+    // The agent holds delegation.grant in its cap, but still cannot widen its own delegation.
+    expect(run("bot", "delegation.grant", { agent: "bot", principal: "o", cap: ["delegation.grant", "role.set"] }, "agent", "o"))
+      .toMatchObject({ status: "refused", code: "outside_role" });
+    expect(run("bot", "delegation.revoke", { agent: "bot", principal: "o" }, "agent", "o"))
+      .toMatchObject({ status: "refused", code: "outside_role" });
+    expect(run("o", "identity.assign", { id: "bot", roles: ["owner"] }))
+      .toMatchObject({ status: "refused", code: "refused_by_module" });
+  } finally { fresh.space.close(); }
+});
