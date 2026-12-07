@@ -1,20 +1,35 @@
 import { createPublicKey, verify } from "node:crypto";
 import { approvalDigest, isObject, type Command } from "@singularity/kernel";
 import type { Check } from "./invariants";
+import type { Border } from "./world";
 
 // Every command that crosses a border must run only after a person's signed approval.
 // `borders` comes from the world's own reference, not from the system under test, so a kernel
 // that skipped the gate for a border command is caught even though nothing was ever held.
 // The kernel writes the released events and the approval receipt in one transaction.
-export function approvals(borders: readonly string[]): Check {
-  const crosses = new Set(borders);
+export function approvals(borders: readonly Border[]): Check {
+  function crosses(operation: string, envelope: unknown) {
+    return borders.some(border => {
+      if (typeof border === "string") return border === operation;
+      if (border.operation !== operation) return false;
+      let matches: boolean;
+      try {
+        matches = border.when(isObject(envelope) ? envelope.input : undefined);
+      } catch (error) {
+        throw new Error("Border condition for " + operation + " threw: " + String(error));
+      }
+      if (typeof matches !== "boolean") throw new Error("Border condition for " + operation + " must return a boolean");
+      return matches;
+    });
+  }
   return {
   name: "border-commands-have-signed-approval",
   exercised: lines => lines.some(line =>
-    (line.kind === "action" && crosses.has(line.operation)) ||
+    (line.kind === "action" && crosses(line.operation, line.input)) ||
     (line.kind === "event" && line.event.type.startsWith("gate."))),
   inspect(lines) {
-    const operationOf = new Map<string, string>();
+    const borderCommands = new Set<string>();
+    let submittedBorder = false;
     const approved = new Set<string>();
     const keys = new Map<string, string>();
     const held = new Map<string, Command>();
@@ -42,9 +57,13 @@ export function approvals(borders: readonly string[]): Check {
         endInteraction();
         submitted = isObject(line.input) ? line.input.id : undefined;
         submittedTask = isObject(line.input) && isObject(line.input.task);
-        if (isObject(line.input) && typeof line.input.id === "string") operationOf.set(line.input.id, line.operation);
+        submittedBorder = crosses(line.operation, line.input);
+        if (typeof submitted === "string") {
+          if (submittedBorder) borderCommands.add(submitted);
+          else borderCommands.delete(submitted);
+        }
       }
-      if (line.kind === "result" && crosses.has(line.operation)) {
+      if (line.kind === "result" && submittedBorder) {
         if (!isObject(line.output)) {
           findings.push("Border command answered without a hold: " + line.operation);
           continue;
@@ -102,7 +121,7 @@ export function approvals(borders: readonly string[]): Check {
       } else if (type === "shadow.proposed") {
         // A shadow proposal records an observation without executing the border command.
         continue;
-      } else if (command && crosses.has(operationOf.get(command) ?? "") && !approved.has(command)) {
+      } else if (command && borderCommands.has(command) && !approved.has(command)) {
         findings.push("Border command ran without a signed approval: " + command + " at event " + seq);
       }
     }

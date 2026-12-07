@@ -63,8 +63,12 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
       const api = operations(kernel);
       const names = new Set(api.list().map(op => op.name));
       if (!Array.isArray(world.borders)) throw new Error("World must declare its borders");
-      for (const name of world.borders) {
+      for (const border of world.borders) {
+        const name = typeof border === "string" ? border : border?.operation;
         if (!names.has(name) || !kernel.commands.has(name)) throw new Error("Unknown border command " + name);
+        if (typeof border !== "string" && typeof border.when !== "function") {
+          throw new Error("Border condition for " + name + " must be a function");
+        }
       }
       for (const { operation } of world.observations ?? []) {
         if (!names.has(operation) || kernel.commands.has(operation)) throw new Error("Unknown observation query " + operation);

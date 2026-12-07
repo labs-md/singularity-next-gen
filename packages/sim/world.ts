@@ -4,6 +4,8 @@ import type { Check } from "./invariants";
 import type { CoverPoints } from "./coverage";
 import { validateMeasurements, type WorldMeasurements } from "./measure";
 
+export type Border = string | { operation: string; when: (input: unknown) => boolean };
+
 export interface World {
   measurements?: WorldMeasurements;
   coverage?: CoverPoints;
@@ -19,7 +21,7 @@ export interface World {
    * The command types that cross a border, from the world's own reference model. The simulator
    * checks that each one ran only after a person's signed approval, whether or not it was held.
    */
-  borders: readonly string[];
+  borders: readonly Border[];
   stepLimits?: { simulatedMs?: number; realMs?: number };
 }
 export const faultNames = ["duplicateMessage", "lateMessage", "wrongReference", "wrongAmount", "factChanges",

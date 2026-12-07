@@ -67,6 +67,8 @@ export default world({
 
 Every world declares its reference list of border commands. Use an empty list for a world without borders. Before setup, the runner checks that each border names a command and each observation names a query in the operations table.
 
+A command name matches every submission. An entry of the form `{ operation, when }` matches when its predicate returns true for the submitted command's input. Write a pure predicate using the world's reference rules. A predicate that throws or returns anything other than a boolean fails the run.
+
 An **actor** is a state machine with probabilities and delays. It reacts to time and to what the system does, and acts through the port:
 
 ```ts
