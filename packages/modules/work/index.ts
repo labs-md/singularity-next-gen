@@ -21,6 +21,7 @@ const proposal = object({ id: string, task: string, assignee: string });
 const idOnly = object({ id: string });
 const completion = object({ id: string, proof: string });
 const tasks: Projection<Map<string, Task>> = {
+  outputSchema: { type: "object", additionalProperties: { type: "object" } },
   init: () => new Map(),
   apply(state, event) {
     if (event.type === "task.created") {
@@ -37,6 +38,7 @@ const tasks: Projection<Map<string, Task>> = {
 };
 
 const assignments: Projection<Map<string, Assignment>> = {
+  outputSchema: { type: "object", additionalProperties: { type: "object" } },
   init: () => new Map(),
   apply(state, event) {
     if (event.type === "assignment.proposed") {
@@ -54,6 +56,7 @@ const transitions = new Map<string, State>([
   ["assignment.completed", "done"], ["assignment.rejected", "rejected"], ["assignment.cancelled", "cancelled"],
 ]);
 const activeIdentities: Projection<Set<string>> = {
+  outputSchema: { type: "array", items: { type: "string" } },
   init: () => new Set(),
   apply(state, event) {
     if (event.type !== "identity.registered" && event.type !== "identity.deactivated") return state;

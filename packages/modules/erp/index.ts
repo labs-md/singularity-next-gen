@@ -49,6 +49,9 @@ function post(ledger: Ledger, movement: Movement): Ledger {
   return { accounts, receivables: ledger.receivables + net("receivable"), payables: ledger.payables - net("payable") };
 }
 const ledger: Projection<Ledger> = {
+  outputSchema: { type: "object", required: ["accounts", "receivables", "payables"], properties: {
+    accounts: { type: "object" }, receivables: { type: "integer" }, payables: { type: "integer" },
+  } },
   init: () => ({ accounts: new Map(), receivables: 0, payables: 0 }),
   apply(state, event) {
     if (event.type === "movement.posted") return post(state, event.data as Movement);

@@ -59,7 +59,7 @@ export function operations(kernel: Kernel) {
 
   for (const module of kernel.modules) {
     for (const [name, query] of module.queries ?? []) {
-      read(name, query.permission, "Read the " + name + " projection.", query.schema, {},
+      read(name, query.permission, "Read the " + name + " projection.", query.schema, query.outputSchema,
         (args, caller) => query.run(kernel.space, args, caller.actor, caller.principal));
     }
   }

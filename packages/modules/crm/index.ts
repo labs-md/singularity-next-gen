@@ -24,6 +24,7 @@ interface Deal {
 }
 const parties = entries<{ id: string; name: string; kind: "person" | "organization" }>("party.created");
 const conversations: Projection<Map<string, Conversation>> = {
+  outputSchema: { type: "object", additionalProperties: { type: "object" } },
   init: () => new Map(),
   apply(state, event) {
     if (event.type === "conversation.opened") {

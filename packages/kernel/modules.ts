@@ -16,6 +16,7 @@ export interface Command<Input = unknown> {
 
 export type ProjectionEvent = ReturnType<Space["readLatest"]>[number];
 export interface Projection<S> {
+  outputSchema?: Record<string, unknown>;
   init(): S;
   apply(state: S, event: ProjectionEvent): S;
 }
@@ -45,6 +46,7 @@ export interface ModuleRoute {
 }
 
 export interface ProjectionQuery {
+  outputSchema: Record<string, unknown>;
   schema: Schema;
   permission: string;
   run(space: Space, input: Record<string, unknown>, actor: Actor, principal: string | null): unknown;
@@ -92,6 +94,7 @@ export function defineModule<State, const Schemas extends Record<string, Schema>
     if (queries.has(name)) throw new Error("Duplicate projection query " + name);
     queries.set(name, custom ?? {
       permission: name,
+      outputSchema: definition.projections[key].outputSchema ?? {},
       schema: { type: "object", properties: { throughSeq: { type: "number" }, throughTime: { type: "string" } },
         optional: ["throughSeq", "throughTime"] },
       run(space, input) {

@@ -46,6 +46,7 @@ export const knowledge = defineModule({
   name: "knowledge",
   projections: { pages },
   queries: { pages: { name: "page.read", permission: "page.read", schema: object({ id: string }),
+    outputSchema: { anyOf: [{ type: "null" }, { type: "object", required: ["history", "links", "readRoles"] }] },
     run: (space, input, actor, principal) => readPage(space, input.id as string, actor, principal) ?? null,
   } },
   events: {

@@ -2,6 +2,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { isObject } from "@singularity/kernel";
 import type { Caller, Operations } from "./index";
 import { configuredCaller, runtime } from "./runtime";
 
@@ -15,7 +16,10 @@ export async function cli(api: Operations, caller: () => Caller, argv: string[])
   const [name, input = "{}", ...extra] = argv.filter(arg => arg !== "--json");
   if (!name || extra.length) throw new Error("Expected an operation and one JSON object.");
   const result = await api.call(name, JSON.parse(input), caller());
-  console.log(JSON.stringify(result, null, json ? undefined : 2));
+  if (json) console.log(JSON.stringify(result));
+  else if (isObject(result) && result.status === "held") console.log("Held for approval.");
+  else if (isObject(result) && result.status === "refused") console.log("Refused (" + result.code + "): " + result.message);
+  else console.log(JSON.stringify(result, null, 2));
   return result && typeof result === "object" && "status" in result && result.status === "refused" ? 1 : 0;
 }
 
