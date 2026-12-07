@@ -32,6 +32,9 @@ type Definition = { id: string; area: string; holder: string; intents: string[];
 function commandTypes(task: Definition["tasks"][number]) {
   return [task.type, ...(task.alternatives ?? [])];
 }
+function taskMayHold(task: Definition["tasks"][number], routes: ReadonlyMap<string, { route: ModuleRoute }>) {
+  return commandTypes(task).some(type => routes.get(type)?.route.mayHold !== false);
+}
 export const reservedStream = /^(identity|role|delegation|intent|gate|credential|seat|seat-binding):/;
 type StreamClaims = { streams?: string[]; streamPrefixes?: string[] };
 function claims(task: StreamClaims) {
@@ -82,7 +85,7 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     return space.append({ stream, type, v: 1, data, actor, principal,
       intent: { id: command.intent!.id, v: version }, command: command.id }, {});
   }
-  function manage(routes: ReadonlyMap<string, unknown>): CommandResult {
+  function manage(routes: ReadonlyMap<string, { route: ModuleRoute }>): CommandResult {
     if (actor.kind !== "person") return { status: "refused", code: "outside_role", message: "Only a person may manage seats." };
     const { id, task } = command.input as { id: string; task: string };
     const stream = "seat:" + id;
@@ -135,11 +138,13 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     const matches = new Set(state.window.filter(e => e.type === "shadow.compared" && (e.data as { matched: boolean }).matched)
       .map(e => (e.data as Case).caseId));
     const { minCases, minAgreement } = state.definition;
-    const matchedCases = proposals.filter(e => matches.has((e.data as Case).caseId)).length;
+    const mayHold = taskMayHold(state.task, routes);
+    const refused = (e: Event) => (e.data as { proposal: { refused?: boolean } }).proposal.refused === true;
+    const matchedCases = proposals.filter(e => !refused(e) && matches.has((e.data as Case).caseId)).length;
     if (proposals.length < minCases || matchedCases / proposals.length < minAgreement ||
         state.evidence.some(e => e.type === "shadow.compared" && (e.data as { wrongBorder: boolean }).wrongBorder) ||
-        state.evidence.some(e => e.type === "shadow.proposed" && (e.data as { border: boolean }).border &&
-          !borderMatches.has((e.data as Case).caseId))) {
+        state.evidence.some(e => e.type === "shadow.proposed" && (mayHold || (e.data as { border: boolean }).border) &&
+          (refused(e) || !borderMatches.has((e.data as Case).caseId)))) {
       return { status: "refused", code: "insufficient_evidence", message: "Shadow evidence does not meet this seat's thresholds." };
     }
     return { status: "accepted", events: [record(stream, "seat.activated", { id, task })] };
@@ -209,7 +214,7 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
       const outcome = route.run(space, command);
       const wouldHold = "held" in outcome;
       // An alternative has its own input schema. Never run it through the original route.
-      const border = wouldHold || route.mayHold !== false || routes.get(type)?.route.mayHold !== false;
+      const border = wouldHold || taskMayHold(state.task, routes);
       const refused = "refusal" in outcome;
       return { status: "accepted", events: [record(stream, "shadow.proposed", { ...fields, proposal: { ...proposal, wouldHold, refused }, border })] };
     }
@@ -217,12 +222,13 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
       return invalid("Expected an open proposal for this person and intent.");
     }
     const { proposal: expected, border } = prior.data as { proposal: Record<string, unknown>; border: boolean };
+    const compareExpiry = approved || (expected.wouldHold ?? border);
     const differences: Record<string, { proposed: unknown; actual: unknown }> = {};
     for (const [key, actual] of Object.entries(proposal)) {
-      if (key === "expiresAt" && !approved) continue;
+      if (key === "expiresAt" && !compareExpiry) continue;
       if (canonicalJson(expected[key]) !== canonicalJson(actual)) differences[key] = { proposed: expected[key], actual };
     }
-    if (border && expected.refused === true) differences.outcome = { proposed: "refused", actual: "executed" };
+    if (expected.refused === true) differences.outcome = { proposed: "refused", actual: "executed" };
     const matched = Object.keys(differences).length === 0;
     return () => record("seat:" + ref.seat, "shadow.compared", { task: ref.type, caseId: ref.caseId, matched, differences, wrongBorder: (border || approved) && !matched });
   }

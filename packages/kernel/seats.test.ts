@@ -6,8 +6,10 @@ import { defineModule, openKernel, seatUsage, type Command } from "./index";
 
 const facts = defineModule({ name: "facts", projections: { ready: { init: () => false, apply: (ready: boolean, event) => ready || event.type === "fact.changed" } },
   events: { "fact.changed": { v: 1, schema: { type: "number" } } },
-  commands: { "fact.other": { schema: { type: "string" }, decide: (_, cmd) => ({
-    events: [{ stream: cmd.input, type: "fact.changed", v: 1, data: 1 }] }) }, "fact.change": { schema: { type: "number" }, border: (_, cmd) => cmd.input > 10,
+  commands: { "fact.plain": { schema: { type: "number" }, decide: (state, cmd) => state.ready
+    ? { events: [{ stream: "fact:a", type: "fact.changed", v: 1, data: cmd.input }] }
+    : { refusal: "Fact is not ready." } }, "fact.other": { schema: { type: "string" }, decide: (_, cmd) => ({
+    events: [{ stream: cmd.input, type: "fact.changed", v: 1, data: 1 }] }) }, "fact.change": { schema: { type: "number" }, border: (state, cmd) => cmd.input > 10 || (cmd.input === 10 && !state.ready),
     decide: (state, cmd) => cmd.input < 0 && !state.ready ? { refusal: "Negative fact." } :
       { events: [{ stream: "fact:a", type: "fact.changed", v: 1, data: cmd.input }] } } },
 });
@@ -260,6 +262,46 @@ test("a deadline on a non-held alternative does not count against agreement", as
   const actual = { ...proposed, id: "perform", actor: person, principal: null, expiresAt: "1970-01-03T00:00:00.000Z" };
   expect(await kernel.intake(actual)).toMatchObject({ events: [expect.anything(), { data: { matched: true, differences: {} } }] });
   expect(await activate()).toHaveProperty("status", "accepted");
+});
+
+test("a deadline still counts when only the proposal needed approval", async () => {
+  await shadow({ minCases: 1, minAgreement: 0 });
+  const proposal = { id: "offer", actor: worker, principal: person.id, type: selection.task, input: 10,
+    task: { seat: "desk", type: selection.task, caseId: "case" }, expects: {}, intent: { id: "i" },
+    expiresAt: "1970-01-02T00:00:00.000Z" };
+  expect(await kernel.intake(proposal)).toMatchObject({ events: [{ data: { proposal: { wouldHold: true } } }] });
+  expect(await send("fact.other", "fact:b", worker)).toHaveProperty("status", "accepted");
+  expect(await change(10, person, "case")).toMatchObject({ events: [expect.anything(), { data: {
+    matched: false, wrongBorder: true, differences: { expiresAt: { proposed: proposal.expiresAt, actual: null } } } }] });
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+});
+
+test("an unused border alternative makes an open primary proposal a border", async () => {
+  const task = "fact.other";
+  await send("seat.create", { ...definition, tasks: [{ type: task, alternatives: [selection.task], mode: "shadow" }],
+    minCases: 1, minAgreement: 0 });
+  expect(await send(task, "fact:a", worker, "open", task)).toMatchObject({ events: [{ data: { border: true } }] });
+  expect(await send("seat.activate", { ...selection, task })).toHaveProperty("code", "insufficient_evidence");
+});
+
+test("a conditional alternative requires full agreement even for immediate actions", async () => {
+  const task = "fact.other";
+  await send("seat.create", { ...definition, tasks: [{ type: task, alternatives: [selection.task], mode: "shadow" }],
+    minCases: 1, minAgreement: 0 });
+  await send(task, "fact:a", worker, "case", task);
+  expect(await send(task, "fact:b", person, "case", task)).toHaveProperty("status", "accepted");
+  expect(await send("seat.activate", { ...selection, task })).toHaveProperty("code", "insufficient_evidence");
+});
+
+test("a refused non-border proposal earns no match when its input later succeeds", async () => {
+  const task = "fact.plain";
+  await send("delegation.grant", { agent: worker.id, principal: person.id, cap: [task] });
+  await send("seat.create", { ...definition, tasks: [{ type: task, mode: "shadow" }], minCases: 1, minAgreement: 1 });
+  expect(await send(task, 1, worker, "case", task)).toMatchObject({ events: [{ data: { border: false, proposal: { refused: true } } }] });
+  await change(1, person);
+  expect(await send(task, 1, person, "case", task)).toMatchObject({ events: [expect.anything(), { data: {
+    matched: false, wrongBorder: false, differences: { outcome: { proposed: "refused", actual: "executed" } } } }] });
+  expect(await send("seat.activate", { ...selection, task })).toHaveProperty("code", "insufficient_evidence");
 });
 
 test("stream ownership also checks other routes and retries before a hold", async () => {
