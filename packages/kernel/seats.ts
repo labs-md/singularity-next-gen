@@ -88,11 +88,12 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     const history = events.filter(e => (e.data as { task?: string }).task === type);
     const change = history.findLast(e => ["seat.activated", "seat.shadowed"].includes(e.type));
     const mode = change ? (change.type === "seat.activated" ? "live" : "shadow") : initial.mode;
-    // Only a person's seat.shadow starts a new evidence window. Within it, any edit to a seat
-    // intent restarts the agreement count for all its tasks.
+    // Only a person's seat.shadow starts a new evidence window. Within it, a person's edit to a
+    // seat intent restarts the agreement count for all its tasks. An agent's edit never does, so a
+    // worker cannot erase its own mismatches.
     const shadowed = history.findLast(e => e.type === "seat.shadowed")?.seq ?? events[0].seq;
     const start = definition.intents.reduce((seq, intent) =>
-      Math.max(seq, space.read({ stream: intentStream(intent) }).at(-1)?.seq ?? 0), shadowed);
+      Math.max(seq, space.read({ stream: intentStream(intent) }).findLast(e => e.actor.kind === "person")?.seq ?? 0), shadowed);
     return { definition, mode, history, window: history.filter(e => e.seq > start), evidence: history.filter(e => e.seq > shadowed) };
   }
   function openForPerson(events: Event[]) {

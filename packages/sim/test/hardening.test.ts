@@ -117,6 +117,13 @@ test("a border command for a task in shadow mode may be accepted only as a propo
   expect(approvals(world.borders).inspect(shadowed([]))).toEqual([]);
   const ran: Line = { ...hold, event: { ...hold.event, type: "signal.sent", stream: "signal" } };
   expect(approvals(world.borders).inspect(shadowed([ran]))).toContain("Border command accepted without a hold: signal.send");
+  // A retry of an approved command that carries a task reference is not a false alarm.
+  const { lines: approvedRun } = await run(world, scenarios[0]);
+  const send = approvedRun.find(l => l.kind === "action" && l.operation === "signal.send");
+  if (send?.kind !== "action" || !isObject(send.input)) throw new Error("The scenario must send a signal");
+  const retry: Line[] = [{ ...send, input: { ...send.input, task: { seat: "desk", type: "signal.send", caseId: "a" } } },
+    { kind: "result", at: send.at, caller: send.caller, operation: "signal.send", output: { status: "accepted" } }];
+  expect(approvals(world.borders).inspect([...approvedRun, ...retry])).toEqual([]);
 });
 
 test("a border command answered with anything but held or refused fails", async () => {

@@ -158,6 +158,29 @@ test("an intent change never erases a wrong border proposal; only a person's sea
   expect(await activate()).toHaveProperty("status", "accepted");
 });
 
+test("an agent's intent edit cannot restart the agreement count", async () => {
+  await send("delegation.grant", { agent: "worker", principal: "owner", cap: [selection.task, "seat.activate", "intent.change"] });
+  await shadow({ minCases: 2, minAgreement: 0.6 });
+  for (const caseId of ["x", "y", "z"]) {
+    await change(1, worker, caseId);
+    await change(2, person, caseId);
+  }
+  const intent = { id: "i", goal: "Measure", why: "Check", check: "Count", owner: "owner", whatWouldChange: "Evidence" };
+  expect(await send("intent.change", intent, worker)).toHaveProperty("status", "accepted");
+  for (const caseId of ["a", "b"]) {
+    await change(1, worker, caseId);
+    await change(1, person, caseId);
+  }
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  // A person's edit does restart it.
+  expect(await send("intent.change", { ...intent, goal: "Measure again" })).toHaveProperty("status", "accepted");
+  for (const caseId of ["c", "d"]) {
+    await change(1, worker, caseId);
+    await change(1, person, caseId);
+  }
+  expect(await activate()).toHaveProperty("status", "accepted");
+});
+
 test("a historical comparison cannot supply a match for a different window", async () => {
   await shadow({ minCases: 1 });
   await change(1, worker, "old");

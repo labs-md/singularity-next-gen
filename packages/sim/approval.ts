@@ -53,9 +53,11 @@ export function approvals(borders: readonly string[]): Check {
         // unless it is a retry of a command a person already approved.
         const { status } = line.output;
         // A retry of a command that is already held answers held without recording a second hold.
+        const retryOfApproved = typeof submitted === "string" && approved.has(submitted);
         if (status === "held") heldBorder = { operation: line.operation, gateHeld: typeof submitted === "string" && held.has("gate:" + submitted) };
+        else if (status === "refused" || retryOfApproved) { /* Nothing ran without a person's approval. */ }
         else if (status === "accepted" && submittedTask) proposed = { operation: line.operation, proposals: 0, other: false };
-        else if (status !== "refused" && !(typeof submitted === "string" && approved.has(submitted))) {
+        else {
           findings.push("Border command " + (typeof status === "string" ? status : "answered") + " without a hold: " + line.operation);
         }
       }
