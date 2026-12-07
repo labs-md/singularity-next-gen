@@ -62,7 +62,7 @@ afterEach(() => { kernel.space.close(); rmSync(dir, { recursive: true, force: tr
 
 function refused(changes: Partial<Command>, code: string) {
   const before = kernel.space.read().length;
-  expect(kernel.intake({ ...command, ...changes })).toMatchObject({ status: "refused", code, message: expect.any(String) });
+  expect(kernel.intake({ ...command, id: crypto.randomUUID(), ...changes })).toMatchObject({ status: "refused", code, message: expect.any(String) });
   expect(kernel.space.read()).toHaveLength(before);
 }
 
@@ -108,8 +108,8 @@ test("decisions use replayed state and append atomic, attributed events", () => 
       { stream: "fact:b", data: 0 },
     ] });
     refused({ expects: { "fact:a": 0 } }, "stale");
-    expect(kernel.intake(command)).toMatchObject({ status: "accepted", events: [{ data: 3 }, { data: 3 }] });
-    expect(kernel.intake(command)).toEqual({ status: "held" });
+    expect(kernel.intake({ ...command, id: "next" })).toMatchObject({ status: "accepted", events: [{ data: 3 }, { data: 3 }] });
+    expect(kernel.intake({ ...command, id: "later" })).toEqual({ status: "held" });
     expect(kernel.intake({ ...command, id: "send", type: "fact.send", input: "" })).toEqual({ status: "held" });
     const before = kernel.space.read();
     expect(before.slice(-2).map(e => e.type)).toEqual(["gate.held", "gate.held"]);
@@ -141,7 +141,7 @@ test("code and connectors act only for a person, inside a delegation", () => {
     refused({ ...as, principal: null, type: "identity.register", intent: null, input: { id: "x", kind: "person" } }, "not_delegated");
     refused({ ...as }, "not_delegated");
     setup({ type: "delegation.grant", input: { agent: kind, principal: "p", cap: ["fact.add"] } });
-    expect(kernel.intake({ ...command, ...as, input: 1 })).toMatchObject({ status: "accepted" });
+    expect(kernel.intake({ ...command, id: kind, ...as, input: 1 })).toMatchObject({ status: "accepted" });
     refused({ ...as, type: "fact.send", input: "" }, "outside_cap");
   }
 });
@@ -168,12 +168,12 @@ test("malformed commands are refused, not thrown", () => {
 test("a new space is set up once, by its owner, and only an owner can grant every permission", () => {
   const fresh = openKernel(join(dir, "fresh.db"), [facts], { clock: () => new Date(0), idGenerator: () => crypto.randomUUID() });
   try {
-    const admin = { id: "c", principal: null, intent: null, expects: {} };
+    const admin = { get id() { return crypto.randomUUID(); }, principal: null, intent: null, expects: {} };
     expect(fresh.intake({ ...admin, actor: { kind: "person", id: "o" }, type: "role.set", input: { id: "r", permits: ["fact.add"] } }))
       .toMatchObject({ status: "refused", code: "actor_unknown" });
     expect(fresh.bootstrap("o")).toHaveLength(3);
     expect(() => fresh.bootstrap("o")).toThrow("already set up");
-    const owner = { ...admin, actor: { kind: "person", id: "o" } as const };
+    const owner = { ...admin, get id() { return crypto.randomUUID(); }, actor: { kind: "person", id: "o" } as const };
     expect(fresh.intake({ ...owner, type: "identity.register", input: { id: "m", kind: "person" } })).toMatchObject({ status: "accepted" });
     expect(fresh.intake({ ...owner, type: "role.set", input: { id: "admin", permits: ["role.set", "identity.assign"] } })).toMatchObject({ status: "accepted" });
     expect(fresh.intake({ ...owner, type: "identity.assign", input: { id: "m", roles: ["admin"] } })).toMatchObject({ status: "accepted" });
@@ -264,12 +264,12 @@ test("approval survives reopening and executes the held command once under concu
   const other = open();
   try {
     const results = await Promise.all([kernel.intake(request), other.intake(request)]);
-    expect(results.map(r => r.status).sort()).toEqual(["accepted", "refused"]);
+    expect(results.map(r => r.status).sort()).toEqual(["accepted", "accepted"]);
     expect(kernel.space.read({ stream: "fact:a" })).toMatchObject([{ actor, principal: "p", command: held.id, data: 11 }]);
     expect(kernel.space.read({ stream: "gate:pending" }).at(-1)).toMatchObject({
       type: "gate.approved", actor: person, command: request.id, data: { signature: request.input.signature },
     });
-    expect(await kernel.intake(request)).toMatchObject({ status: "refused", code: "gate_closed" });
+    expect(await kernel.intake(request)).toEqual(results[0]);
   } finally { other.space.close(); }
 });
 
@@ -289,7 +289,7 @@ test("only the principal's own device can approve the exact command in this spac
     await approval(key, held, "other-space"), await approval(key, { ...held, input: 12 }),
     { ...proof, input: { ...proof.input, signature: "invalid" } },
     { ...proof, input: { ...proof.input, device: "unknown" } },
-  ]) expect(await kernel.intake(request)).toMatchObject({ status: "refused", code: "approval_invalid" });
+  ]) expect(await kernel.intake({ ...request, id: crypto.randomUUID() })).toMatchObject({ status: "refused", code: "approval_invalid" });
   expect(kernel.space.read()).toEqual(before);
 });
 
@@ -300,7 +300,7 @@ test("a moved fact refuses the held command permanently", async () => {
   kernel.intake(command);
   expect(await kernel.intake(proof)).toMatchObject({ status: "refused", code: "stale" });
   expect(kernel.space.read({ stream: "gate:pending" }).at(-1)).toMatchObject({ type: "gate.refused", data: { code: "stale" } });
-  expect(await kernel.intake(proof)).toMatchObject({ status: "refused", code: "gate_closed" });
+  expect(await kernel.intake(proof)).toMatchObject({ status: "refused", code: "stale" });
   expect(kernel.space.streamVersion("fact:a")).toBe(1);
 });
 
@@ -348,4 +348,19 @@ test("agents cannot manage delegations or hold owner roles", () => {
     expect(run("o", "identity.assign", { id: "bot", roles: ["owner"] }))
       .toMatchObject({ status: "refused", code: "refused_by_module" });
   } finally { fresh.space.close(); }
+});
+
+test("command receipts survive reopening and preserve the first decision", async () => {
+  const result = await kernel.intake(command);
+  const before = kernel.space.read();
+  kernel.space.close();
+  kernel = open();
+  expect(await kernel.intake(command)).toEqual(result);
+  expect(await kernel.intake({ ...command, input: 4 })).toMatchObject({ status: "refused", code: "invalid_input" });
+  const missing = { ...command, id: "missing", intent: { id: "future" } };
+  const refusal = await kernel.intake(missing);
+  expect(refusal).toMatchObject({ status: "refused" });
+  expect(kernel.space.read()).toEqual(before);
+  setup({ type: "intent.set", input: { id: "future", goal: "Add", why: "Measure", check: "Count", owner: "p", whatWouldChange: "Evidence" } });
+  expect(await kernel.intake(missing)).toEqual(refusal);
 });

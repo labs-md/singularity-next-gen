@@ -58,6 +58,8 @@ type Command = {
 }
 ```
 
+Each command id is used once per space. A retry with identical content returns the original result, including a hold or refusal. It appends nothing. Different content with the same id is refused.
+
 **Intake** checks, in order, and refuses with a typed reason on the first failure:
 
 1. The actor exists and is active.

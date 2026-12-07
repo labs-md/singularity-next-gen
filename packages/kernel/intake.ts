@@ -201,6 +201,31 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     });
   }
 
+  function decideOnce(command: Command, verified?: Verified): CommandResult {
+    return space.transaction(() => {
+      if (!isObject(command) || typeof command.id !== "string" || !command.id.trim()) return handle(command, verified);
+      let content: string;
+      try { content = new Bun.CryptoHasher("sha256").update(canonicalJson(command)).digest("hex"); }
+      catch (error) {
+        if (error instanceof TypeError) return refuse("invalid_input", error.message);
+        throw error;
+      }
+      const saved = space.commandReceipt(command.id);
+      if (saved) return saved.content === content ? JSON.parse(saved.result) : refuse("invalid_input", "Command id already used.");
+      // Older logs retain held commands in full. Other old events lack the original request.
+      if (space.hasRecordedCommand(command.id)) {
+        const first = space.read({ stream: gateStream(command.id) })[0];
+        if (first?.type === "gate.held" && canonicalJson((first.data as { command: Command }).command) === canonicalJson(command)) {
+          return { status: "held" };
+        }
+        return refuse("invalid_input", "Command id already used.");
+      }
+      const result = handle(command, verified);
+      space.saveCommandReceipt(command.id, content, JSON.stringify(result));
+      return result;
+    });
+  }
+
   async function approve(request: Command) {
     // No writer lock is held during WebCrypto. Recheck the proof's inputs under the lock.
     const command = structuredClone(request);
@@ -210,7 +235,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       const { held, device, signature } = command.input;
       verified = await verifyApproval(space, command.actor.id, { held, device, signature });
     }
-    return space.transaction(() => handle(command, verified));
+    return decideOnce(command, verified);
   }
 
   const commands = new Map<string, Schema>();
@@ -218,6 +243,6 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
   commands.set("gate.approve", approvalSchema);
   for (const [name, { route }] of routes) commands.set(name, route.schema);
   return { space, modules, commands, checkPermission, bootstrap, intake(command: Command) {
-    return isObject(command) && command.type === "gate.approve" ? approve(command) : space.transaction(() => handle(command));
+    return isObject(command) && command.type === "gate.approve" ? approve(command) : decideOnce(command);
   } };
 }

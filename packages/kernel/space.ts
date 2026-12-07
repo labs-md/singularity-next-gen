@@ -81,6 +81,10 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
       at TEXT GENERATED ALWAYS AS (json_extract(envelope, '$.at')),
       UNIQUE (stream, version)
     );
+    CREATE TABLE IF NOT EXISTS command_receipts (
+      id TEXT PRIMARY KEY, content TEXT NOT NULL, result TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS events_command ON events(json_extract(envelope, '$.command'));
     CREATE INDEX IF NOT EXISTS events_at ON events(at)`);
     db.run("INSERT OR IGNORE INTO space VALUES (1, ?, 0)", [options.space ?? basename(path)]);
     const { name } = db.query<{ name: string }, []>("SELECT name FROM space").get()!;
@@ -175,6 +179,16 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
 
     return {
       name, catalog, streamVersion, read, verifyLog, storage,
+      commandReceipt(id: string) {
+        return db.query<{ content: string; result: string }, [string]>(
+          "SELECT content, result FROM command_receipts WHERE id = ?").get(id);
+      },
+      hasRecordedCommand(id: string) {
+        return !!db.query("SELECT 1 FROM events WHERE json_extract(envelope, '$.command') = ? LIMIT 1").get(id);
+      },
+      saveCommandReceipt(id: string, content: string, result: string) {
+        db.run("INSERT INTO command_receipts VALUES (?, ?, ?)", [id, content, result]);
+      },
       // Subscribers, like projections, see every event at its latest version.
       subscribe: subscriptions(db, event => latest(event)),
       // Keep intake checks and the resulting append on the same writable snapshot.
