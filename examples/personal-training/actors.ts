@@ -73,18 +73,25 @@ export const bookkeeper = actor("books", { kind: "code", principal: "owner", on:
     await send(ctx, "package.match", { movement: data.id, client });
   },
 } });
+// The desk worker proposes until its seat's daily budget is spent, then stops for the day.
+async function propose(ctx: Context, op: string, input: { id: string }, caseId: string) {
+  const result = await ctx.command(op, input, { intent, task: selection(op, caseId) });
+  if (isObject(result) && result.status === "refused" && result.code === "budget_exhausted") return false;
+  if (!isObject(result) || result.status !== "accepted") throw new Error(op + " returned " + JSON.stringify(result));
+  return true;
+}
 export const steward = actor("desk-worker", { kind: "agent", principal: "owner", on: {
   async "package.matched"(ctx, event) {
     if (!ctx.populationRun) return;
     const { movement, client } = event.data as { movement: string; client: string };
     for (const row of bookings(ctx, movement, client)) {
-      await send(ctx, "session.book", row, "accepted", selection("session.book", row.id));
+      if (!await propose(ctx, "session.book", row, row.id)) return;
     }
   },
   async "session.confirmed"(ctx, event) {
     if (!ctx.populationRun) return;
     const { id } = event.data as { id: string };
-    await send(ctx, "reminder.draft", { id }, "accepted", selection("reminder.draft", id + "-" + event.streamVersion));
+    await propose(ctx, "reminder.draft", { id }, id + "-" + event.streamVersion);
   },
 } });
 export const coaches = Object.keys(hours).map(coach => actor(coach, { on: {
@@ -121,7 +128,7 @@ async function setup(ctx: Context) {
     await admin("identity.register", { id, kind });
     await admin("delegation.grant", { agent: id, principal: "owner", cap });
   }
-  await send(ctx, "seat.create", { id: "desk", holder: "desk-worker", area: "scheduling", intents: [intent], budget: 0,
+  await send(ctx, "seat.create", { id: "desk", holder: "desk-worker", area: "scheduling", intents: [intent], budget: 20,
     tasks: ["session.book", "reminder.draft"].map(type => ({ type, mode: "shadow" })) });
   for (const id of ["cash", "earned", ...clients.map(c => "advance-" + c.name), ...coaches.map(c => "fee-" + c.name)]) {
     await send(ctx, "account.open", { id, kind: id === "cash" ? "cash" : "general", name: id });
