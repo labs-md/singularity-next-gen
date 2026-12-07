@@ -83,8 +83,10 @@ export function defineModule<State, const Schemas extends Record<string, Schema>
       for (const key in definition.projections) state[key] = reduce(key, events);
       // Intake validates input against this handler's schema before routing.
       const checked = command as Command<Input<Schemas[typeof type]>>;
+      const decision = handler.decide(state, checked);
+      if ("refusal" in decision) return decision;
       if (!approved && (typeof handler.border === "function" ? handler.border(state, checked) : handler.border)) return { held: true };
-      return handler.decide(state, checked);
+      return decision;
     } });
   }
   const queries = new Map<string, ProjectionQuery>();

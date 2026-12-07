@@ -306,3 +306,15 @@ test("only the assignee can confirm, reject, start or complete an assignment", a
   // Cancelling is a management action, open to anyone whose roles permit it.
   await accept("assignment.cancel", id, { actor: bob });
 });
+
+test("impossible payouts are refused before the gate writes a hold", async () => {
+  await account("cash", "cash");
+  await account("reserve", "cash");
+  await account("expense", "general");
+  const payout = { id: "out", debit: "expense", credit: "cash", amount: 1 };
+  await refuse("movement.post", { ...payout, amount: -1 });
+  await refuse("movement.post", { ...payout, debit: "unknown" });
+  await refuse("movement.post", { ...payout, debit: "cash" });
+  await refuse("movement.post", { ...payout, debit: "reserve" });
+  await refuse("purchase.record", { ...payout, proof: { pointer: "receipt", sha256: "" } });
+});

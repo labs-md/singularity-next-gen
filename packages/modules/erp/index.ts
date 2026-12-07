@@ -76,6 +76,7 @@ function checkPosting({ ledger, movements }: Books, input: Movement) {
   const debit = ledger.accounts.get(input.debit);
   const credit = ledger.accounts.get(input.credit);
   if (!debit || !credit) return "Unknown posting account.";
+  if (debit.kind === "cash" && credit.kind === "cash") return "A payout must debit a non-cash account.";
   if (debit.kind === "payable" && -debit.balance < input.amount) return "Payment exceeds payable.";
   if (credit.kind === "receivable" && credit.balance < input.amount) return "Receipt exceeds receivable.";
   if (![debit.balance + input.amount, credit.balance - input.amount].every(Number.isSafeInteger)) {

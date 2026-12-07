@@ -90,10 +90,18 @@ defineModule({
 ```
 
 - `decide` is pure. It reads projection state and returns events or a refusal. It never writes.
+- Intake runs `decide` before the border rule. A refusal appends nothing. Only a successful decision can be held for approval. The gate discards the proposed events and decides again at approval time.
 - The kernel appends the events atomically with their stream versions. A conflicting concurrent append is refused, never merged.
 - **Projections** are pure reducers. The kernel can rebuild any projection from the log, as of any `seq` or time.
 - **Subscriptions** are durable cursors over the log, filtered by event type. A subscriber receives every matching event at least once, in order.
 - **Schemas** use a small built-in validator for JSON shapes (objects, strings, numbers, booleans, enums, arrays, optional fields). The catalog is generated from module declarations.
+
+### Standard module rules
+
+- A deal opens as a lead, then moves to qualified, proposal and won. A proposal may return to qualified. Any open deal may be lost. Won and lost are final.
+- A payout credits cash and debits a non-cash account. A purchase requires a short printable reference to an external file and its SHA-256 digest. The log stores no file contents.
+- Only the assignee can confirm, reject, start or complete an assignment. Cancelling is a management action.
+- Owners can read every page. Other readers need read permission and a role the page is shared with.
 
 ## 4. Identity, roles, intents and the gate
 

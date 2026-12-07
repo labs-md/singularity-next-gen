@@ -25,7 +25,7 @@ const facts = defineModule({
         return { events: [event, { ...event, stream: "fact:b", data: state.total }] };
       },
     },
-    "fact.send": { schema: { type: "string" }, border: true, decide() { throw new Error("Held command ran"); } },
+    "fact.send": { schema: { type: "string" }, border: true, decide: () => ({ events: [] }) },
     "fact.break": { schema: { type: "string" }, decide: () => ({ events: [
       { stream: "fact:a", type: "fact.added", v: 1, data: "1" },
       { stream: "fact:a", type: "fact.added", v: 2, data: "invalid" },
