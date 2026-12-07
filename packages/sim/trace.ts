@@ -1,0 +1,21 @@
+import { canonicalJson, type Event } from "@singularity/kernel";
+import type { Caller } from "@singularity/interface";
+
+export type Item =
+  | ({ kind: "action"; input: unknown } & Interaction)
+  | ({ kind: "result"; output: unknown } & Interaction)
+  | { kind: "event"; event: Event }
+  | { kind: "check"; name: string; findings: readonly string[] };
+interface Interaction { caller: Caller; operation: string }
+export type Line = Item & { at: string };
+
+export function trace(now: () => Date) {
+  const lines: Line[] = [];
+  return {
+    lines,
+    record(item: Item) {
+      lines.push(structuredClone({ ...item, at: item.kind === "event" ? item.event.at : now().toISOString() }));
+    },
+    jsonl: () => lines.map(line => canonicalJson(line) + "\n").join(""),
+  };
+}

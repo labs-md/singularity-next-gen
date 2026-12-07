@@ -2,5 +2,12 @@
   "name": "@singularity/sim",
   "private": true,
   "type": "module",
-  "exports": "./index.ts"
+  "exports": "./index.ts",
+  "bin": {
+    "sim": "./cli.ts"
+  },
+  "dependencies": {
+    "@singularity/interface": "workspace:*",
+    "@singularity/kernel": "workspace:*"
+  }
 }

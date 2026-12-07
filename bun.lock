@@ -33,6 +33,13 @@
     },
     "packages/sim": {
       "name": "@singularity/sim",
+      "bin": {
+        "sim": "./cli.ts",
+      },
+      "dependencies": {
+        "@singularity/interface": "workspace:*",
+        "@singularity/kernel": "workspace:*",
+      },
     },
   },
   "packages": {

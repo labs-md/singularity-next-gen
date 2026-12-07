@@ -1,0 +1,50 @@
+import { createPublicKey, verify } from "node:crypto";
+import { approvalDigest, isObject, type Command } from "@singularity/kernel";
+import type { Check } from "./invariants";
+
+// The kernel writes the released events and the approval receipt in one transaction.
+export const signedRelease: Check = {
+  name: "held-execution-has-signed-approval",
+  inspect(lines) {
+    const keys = new Map<string, string>();
+    const held = new Map<string, Command>();
+    const closed = new Set<string>();
+    const executed = new Set<string>();
+    const findings: string[] = [];
+    function endInteraction() {
+      for (const id of executed) findings.push("Held command executed without approval: " + id);
+      executed.clear();
+    }
+    for (const line of lines) {
+      if (line.kind === "action") endInteraction();
+      if (line.kind !== "event") continue;
+      const { type, stream, actor, data, command, space, seq } = line.event;
+      if (type === "identity.keyregistered" && isObject(data) && typeof data.publicKey === "string") {
+        keys.set(JSON.stringify([actor.id, data.device]), data.publicKey);
+      } else if (type === "gate.held" && isObject(data)) {
+        held.set(stream, data.command as Command);
+      } else if (type === "gate.expired" || type === "gate.refused") {
+        closed.add(stream);
+      } else if (type === "gate.approved") {
+        const request = held.get(stream);
+        const raw = isObject(data) && keys.get(JSON.stringify([actor.id, data.device]));
+        let valid = false;
+        if (!closed.has(stream) && request && raw && actor.kind === "person" && actor.id === (request.principal ?? request.actor.id) &&
+            isObject(data) && typeof data.signature === "string") {
+          try {
+            const key = createPublicKey({ type: "spki", format: "der",
+              key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), Buffer.from(raw, "base64")]) });
+            valid = verify(null, approvalDigest(space, request), key, Buffer.from(data.signature, "base64"));
+          } catch { /* A malformed key or command cannot prove approval. */ }
+        }
+        closed.add(stream);
+        if (!valid) findings.push("Invalid approval at event " + seq);
+        if (request) executed.delete(request.id);
+      } else if (command && held.has("gate:" + command)) {
+        executed.add(command);
+      }
+    }
+    endInteraction();
+    return findings;
+  },
+};
