@@ -7,7 +7,7 @@ export { scenarios } from "./scenarios";
 
 export default world({
   name: "event-services", userspace: space.modules, calendar: { start: "2027-01-04" },
-  people: { owner: "owner" }, actors: [customers, owner, inbox, bank, steward, actor("crew"), actor("relief")],
+  people: { owner: "owner" }, actors: [customers, owner, inbox, bank, steward, actor("quote-worker", { kind: "agent", principal: "owner" }), actor("crew"), actor("relief")],
   observations: ["rental.requests", "erp.ledger"].map(operation => ({ operation, input: {} })),
   faults: { duplicateMessage: 0.1, lateApproval: 0.1, workerSilent: 0.05 },
   coverage: {

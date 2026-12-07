@@ -6,7 +6,7 @@ import world, { scenarios } from "./world";
 
 test("the example covers the happy path and every named fault", () => {
   expect(scenarios.map(s => s.name).sort()).toEqual([
-    "happy-path", "duplicateMessage", "lateMessage", "wrongReference", "wrongAmount", "factChanges",
+    "happy-path", "shadow-to-live", "shadow-premature-switch", "duplicateMessage", "lateMessage", "wrongReference", "wrongAmount", "factChanges",
     "lateApproval", "agentOverreach", "workerSilent", "workerWrong", "staffDeclines", "doubleBooking",
   ].sort());
 });

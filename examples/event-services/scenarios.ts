@@ -1,4 +1,4 @@
-import { refused, scenario, type Check, type Context, type Step } from "@singularity/sim";
+import { runWorker, refused, scenario, type Check, type Context, type Step } from "@singularity/sim";
 import { isObject } from "@singularity/kernel";
 import { approve, day, hour, submit } from "./actors";
 
@@ -69,6 +69,29 @@ function path(name: string, steps: Step[], ...expect: Check[]) {
     // Start after the owner has installed roles and intents at time zero.
     steps: [{ ...steps[0], after: 1 }, ...steps.slice(1)], expect });
 }
+const quoteTask = "quote.prepare";
+const salesSeat = "sales-desk";
+const startShadow = [
+  action("owner", "identity.register", { id: "quote-worker", kind: "agent" }, "reply"),
+  action("owner", "delegation.grant", { agent: "quote-worker", principal: "owner", cap: [quoteTask, "context.boot"] }, "reply"),
+  action("owner", "seat.create", { id: salesSeat, holder: "quote-worker", area: "sales", budget: 0, intents: ["reply"],
+    tasks: [{ type: quoteTask, mode: "shadow" }], minCases: 2 }, "reply"),
+];
+function quoteCase(id: string, shadow: boolean) {
+  const task = { seat: salesSeat, type: quoteTask, caseId: id };
+  return [receive(id), step("quote-worker", async ctx => {
+    const result = await runWorker(ctx, { ...task, intent: "reply", input: { id } }, task => ({ input: task.input, expects: {} }));
+    if (!isObject(result) || result.status !== "accepted" || !Array.isArray(result.events) ||
+        result.events.length !== 1 || result.events[0].type !== (shadow ? "shadow.proposed" : "quote.prepared")) {
+      throw new Error("Unexpected worker result.");
+    }
+  }), ...(shadow ? [step("owner", async ctx => {
+    const result = await ctx.command(quoteTask, { id }, { intent: "reply", task });
+    if (!isObject(result) || !Array.isArray(result.events) ||
+        !result.events.some(e => e.type === "shadow.compared" && e.data.matched)) throw new Error("Missing matching shadow case.");
+  })] : [])];
+}
+const activate = { id: salesSeat, task: quoteTask };
 export const scenarios = [
   path("happy-path", [
     action("owner", "party.create", { id: "party-" + first, name: "Sample customer", kind: "person" }, "reply"),
@@ -85,6 +108,11 @@ export const scenarios = [
     return isObject(books) && isObject(books.accounts) && isObject(invoice) && invoice.balance === 0 && isObject(books.accounts.supplies) && books.accounts.supplies.balance === 200
       ? [] : ["Expected a settled invoice and a recorded supply expense"];
   } }),
+  path("shadow-to-live", [...startShadow, ...quoteCase(first, true), ...quoteCase(second, true),
+    action("owner", "seat.activate", activate, "reply"), ...quoteCase("request-live", false)], count("quote.prepared", 1, "request-live")),
+  path("shadow-premature-switch", [...startShadow, ...quoteCase(first, true),
+    action("owner", "seat.activate", activate, "reply", { status: "refused", code: "insufficient_evidence" }),
+    ...quoteCase(second, true)], refused("seat.activate", "insufficient_evidence")),
   path("doubleBooking", [...funded(), ...funded(second), ...booking(), ...booking(second, "refused_by_module")],
     refused("booking.confirm", "refused_by_module"), count("booking.confirmed"), count("booking.confirmed", 0, second)),
   path("factChanges", [...prepared(), change, step("owner", ctx => approve(ctx, first, "stale"))], refused("gate.approve", "stale"), count("quote.sent", 0)),
