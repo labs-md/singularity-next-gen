@@ -47,13 +47,17 @@ const id = { id: assignment.id };
 
 for (const assignee of [owner, agent]) {
   test("records the task, intent and proof for assignee kind " + assignee.kind, async () => {
+    // An agent assignee acts for itself, under a delegation from a person.
+    const as: Partial<Command> = assignee.kind === "agent" ? { actor: agent, principal: owner.id } : {};
+    if (assignee.kind === "agent") await accept("delegation.grant", { agent: agent.id, principal: owner.id,
+      cap: ["assignment.confirm", "assignment.start", "assignment.complete"] }, { intent: null });
     await accept("task.create", task);
     await accept("assignment.propose", { ...assignment, assignee: assignee.id });
-    await accept("assignment.confirm", id);
-    await accept("assignment.start", id);
-    await refuse("assignment.complete", id);
-    await refuse("assignment.complete", { ...id, proof: " " });
-    await accept("assignment.complete", { ...id, proof: "review-notes" });
+    await accept("assignment.confirm", id, as);
+    await accept("assignment.start", id, as);
+    await refuse("assignment.complete", id, as);
+    await refuse("assignment.complete", { ...id, proof: " " }, as);
+    await accept("assignment.complete", { ...id, proof: "review-notes" }, as);
     expect(rebuild(kernel.space, work.projections.tasks).get(task.id)).toEqual({
       ...task, intent: { id: "goal", v: 1 }, proofs: ["review-notes"],
     });
@@ -154,4 +158,26 @@ test("reads use current roles, identity and delegation", async () => {
   await accept("identity.deactivate", { id: person.id });
   expect(read()).toBeUndefined();
   expect(delegated()).toBeUndefined();
+});
+
+test("only the assignee can confirm, reject, start or complete an assignment", async () => {
+  const alice = { kind: "person", id: "alice" } as const;
+  const bob = { kind: "person", id: "bob" } as const;
+  await accept("role.set", { id: "staff", permits: ["assignment.confirm", "assignment.reject", "assignment.start",
+    "assignment.complete", "assignment.cancel"] }, { intent: null });
+  for (const person of [alice, bob]) {
+    await accept("identity.register", { id: person.id, kind: "person" }, { intent: null });
+    await accept("identity.assign", { id: person.id, roles: ["staff"] }, { intent: null });
+  }
+  await accept("task.create", task);
+  await accept("assignment.propose", { ...assignment, assignee: alice.id });
+  await refuse("assignment.confirm", id, { actor: bob });
+  await refuse("assignment.reject", id, { actor: bob });
+  await accept("assignment.confirm", id, { actor: alice });
+  await refuse("assignment.start", id, { actor: bob });
+  await accept("assignment.start", id, { actor: alice });
+  await refuse("assignment.complete", { ...id, proof: "notes" }, { actor: bob });
+  await refuse("assignment.complete", { ...id, proof: "notes" }, { actor: owner });
+  // Cancelling is a management action, open to anyone whose roles permit it.
+  await accept("assignment.cancel", id, { actor: bob });
 });

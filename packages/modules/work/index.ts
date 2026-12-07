@@ -65,12 +65,16 @@ const activeIdentities: Projection<Set<string>> = {
   },
 };
 
-function transition(type: string, ...from: State[]) {
+// Confirming, rejecting, starting and completing belong to the assignee alone.
+// Cancelling is a management action, open to anyone the roles permit.
+function transition(type: string, byAssignee: boolean, ...from: State[]) {
   return {
     schema: idOnly,
-    decide({ assignments }: { assignments: Map<string, Assignment> }, { input }: { input: { id: string } }) {
+    decide({ assignments }: { assignments: Map<string, Assignment> },
+      { input, actor }: { input: { id: string }; actor: { id: string } }) {
       const current = assignments.get(input.id);
       if (!current || !from.includes(current.state)) return { refusal: "Invalid assignment transition." };
+      if (byAssignee && actor.id !== current.assignee) return { refusal: "Only the assignee can do this." };
       return record(type, "assignment:" + input.id, input);
     },
   };
@@ -97,13 +101,14 @@ export const work = defineModule({
       if (!activeIdentities.has(input.assignee)) return { refusal: "Expected an active assignee." };
       return record("assignment.proposed", "assignment:" + input.id, input);
     } },
-    "assignment.confirm": transition("assignment.confirmed", "proposed"),
-    "assignment.start": transition("assignment.started", "confirmed"),
-    "assignment.reject": transition("assignment.rejected", "proposed"),
-    "assignment.cancel": transition("assignment.cancelled", "proposed", "confirmed", "started"),
-    "assignment.complete": { schema: completion, decide({ assignments }, { input }) {
+    "assignment.confirm": transition("assignment.confirmed", true, "proposed"),
+    "assignment.start": transition("assignment.started", true, "confirmed"),
+    "assignment.reject": transition("assignment.rejected", true, "proposed"),
+    "assignment.cancel": transition("assignment.cancelled", false, "proposed", "confirmed", "started"),
+    "assignment.complete": { schema: completion, decide({ assignments }, { input, actor }) {
       const assignment = assignments.get(input.id);
       if (assignment?.state !== "started") return { refusal: "Expected a started assignment." };
+      if (actor.id !== assignment.assignee) return { refusal: "Only the assignee can do this." };
       if (!input.proof.trim()) return { refusal: "Expected proof of completion." };
       return { events: [
         { type: "assignment.completed", v: 1, stream: "assignment:" + input.id, data: input },
