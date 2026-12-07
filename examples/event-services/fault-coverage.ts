@@ -10,8 +10,8 @@ export const faultCoverage = {
   duplicateMessage: { inspect(lines) {
     const deliveries = new Set<string>();
     for (const line of lines) {
-      if (line.kind !== "action" || line.operation !== "inquiry.receive") continue;
-      const key = canonicalJson([line.caller, inputOf(line)]);
+      if (line.kind !== "action" || !["inquiry.receive", "payment.match"].includes(line.operation)) continue;
+      const key = canonicalJson([line.operation, line.caller, inputOf(line)]);
       if (deliveries.has(key)) return true;
       deliveries.add(key);
     }

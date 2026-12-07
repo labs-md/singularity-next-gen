@@ -188,9 +188,15 @@ export const scenarios = [
     })], refused("payment.match", reject.code), count("deposit.matched", 0), count("booking.confirmed", 0)),
   faultPath("agentOverreach", prepared(), refused("gate.approve", "approval_invalid"),
     refused("booking.confirm", "outside_cap"), count("quote.sent", 0)),
-  faultPath("duplicateMessage", [receive(), step("inbox", async ctx => {
+  // Both an inquiry and a bank payment notice arrive twice; each is recorded once.
+  faultPath("duplicateMessage", [...funded(), step("inbox", async ctx => {
     if (ctx.fault("duplicateMessage")) await submit(ctx, "inquiry.receive", inquiry(first), "reply", reject);
-  })], count("inquiry.received"), refused("inquiry.receive", reject.code)),
+  }), step("bank", async ctx => {
+    if (ctx.fault("duplicateMessage")) await submit(ctx, "payment.match", { id: first, movement: "deposit-" + first }, "accounts", reject);
+  })], count("inquiry.received"), count("deposit.matched"), refused("inquiry.receive", reject.code), refused("payment.match", reject.code)),
+  // An overpaid deposit is not matched as the expected deposit either.
+  path("overpayment", [...invoiced(), ...installment(first, "deposit", 1201), ...booking(first, reject.code)],
+    refused("payment.match", reject.code), count("deposit.matched", 0), count("booking.confirmed", 0)),
   path("lateMessage", [...invoiced(), step("inbox", ctx => submit(ctx, "inquiry.reschedule",
     { id: first, date: "2027-02-07" }, "reply", reject), 2 * day)], elapsed("inquiry.reschedule", "inbox", 2 * day), refused("inquiry.reschedule", "refused_by_module"), count("inquiry.rescheduled", 0)),
   path("staffDeclines", [...booked, ...job, assign("crew"), action("crew", "assignment.reject", { id: "crew" }, "capacity"),
@@ -203,5 +209,12 @@ export const scenarios = [
     const result = await ctx.call("rental.requests", {});
     const row = isObject(result) && isObject(result.value) && result.value["walk-in-waiting"];
     if (!isObject(row) || (ctx.fault("workerSilent") && row.amount !== undefined)) throw new Error("Expected the unanswered inquiry to be waiting.");
-  }, hour)], count("inquiry.received", 1, "walk-in-waiting"), count("quote.prepared", 0, "walk-in-waiting")),
+  }, hour),
+  // The owner sees the inquiry still waiting and takes it over; nothing is lost.
+  step("owner", async ctx => {
+    const result = await ctx.call("rental.requests", {});
+    const row = isObject(result) && isObject(result.value) && result.value["walk-in-waiting"];
+    if (isObject(row) && row.amount === undefined) await submit(ctx, "quote.prepare", { id: "walk-in-waiting", amount: 2400 }, "reply");
+  })],
+  count("inquiry.received", 1, "walk-in-waiting"), count("quote.prepared", 1, "walk-in-waiting")),
 ];
