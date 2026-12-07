@@ -79,10 +79,18 @@ export function kernelRecords(space: Space, range: Range = {}) {
     if (last?.type !== "role.set") return undefined;
     return { permits: (last.data as { permits: string[] }).permits, version: last.streamVersion };
   }
+  // A delegation only counts while both sides are active.
   function delegation(agent: string, principal: string) {
     const last = history(delegationStream(agent, principal)).at(-1);
     if (last?.type !== "delegation.granted") return undefined;
+    const delegate = identity(agent);
+    const person = identity(principal);
+    if (delegate?.kind !== "agent" || !delegate.active || person?.kind !== "person" || !person.active) return undefined;
     return { ...last.data as { agent: string; principal: string; cap: string[] }, version: last.streamVersion };
+  }
+  // What an agent may do for a person: inside its cap and inside the person's current roles.
+  function delegationPermits(agent: string, principal: string, type: string) {
+    return !!delegation(agent, principal)?.cap.includes(type) && personPermits(principal, type);
   }
   function intent(id: string) {
     const events = history(intentStream(id));
@@ -96,5 +104,5 @@ export function kernelRecords(space: Space, range: Range = {}) {
     return holder?.kind === "person" && holder.active &&
       holder.roles.some(id => role(id)?.permits.includes(type));
   }
-  return { identity, role, delegation, intent, personPermits };
+  return { identity, role, delegation, delegationPermits, intent, personPermits };
 }

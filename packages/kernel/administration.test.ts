@@ -76,6 +76,8 @@ test("a delegation scopes a cap to an agent and one person until revoked", () =>
   const view = kernelRecords(space);
   register("a", "agent");
   register("p", "person");
+  run({ type: "role.set", input: { id: "reader", permits: ["fact.read"] } });
+  run({ type: "identity.assign", input: { id: "p", roles: ["reader"] } });
   const grant = (agent: string, principal: string) => run({ type: "delegation.grant",
     input: { agent, principal, cap: ["fact.read", "fact.read"] } });
   for (const [agent, principal] of [["p", "p"], ["a", "a"], ["missing", "p"], ["a", "missing"]]) {
@@ -84,7 +86,7 @@ test("a delegation scopes a cap to an agent and one person until revoked", () =>
   grant("a", "p");
   expect(view.delegation("a", "p")).toEqual({ agent: "a", principal: "p", cap: ["fact.read"], version: 1 });
   expect(view.delegation("a", "other")).toBeUndefined();
-  expect(view.personPermits("p", "fact.read")).toBe(false);
+  expect(view.delegationPermits("a", "p", "fact.read")).toBe(true);
   const revoke = () => run({ type: "delegation.revoke", input: { agent: "a", principal: "p" } });
   revoke();
   expect(view.delegation("a", "p")).toBeUndefined();
@@ -136,4 +138,40 @@ test("intent history preserves direction, causal context and retirement", () => 
   expect(() => run({ type: "intent.retire", input: { id: "i" } })).toThrow();
   expect(() => run({ type: "intent.set", input })).toThrow();
   expect(space.read({ stream: "intent:i" }).map(e => e.type)).toEqual(["intent.set", "intent.changed", "intent.retired"]);
+});
+
+test("a delegation can never exceed the principal's roles", () => {
+  const view = kernelRecords(space);
+  register("a", "agent");
+  register("p", "person");
+  const grant = (cap: string[]) => run({ type: "delegation.grant", input: { agent: "a", principal: "p", cap } });
+  expect(() => grant(["payment.send"])).toThrow("Cap exceeds the principal's roles");
+  run({ type: "role.set", input: { id: "reader", permits: ["fact.read"] } });
+  run({ type: "identity.assign", input: { id: "p", roles: ["reader"] } });
+  expect(() => grant(["fact.read", "payment.send"])).toThrow("Cap exceeds the principal's roles");
+  grant(["fact.read"]);
+  expect(view.delegationPermits("a", "p", "fact.read")).toBe(true);
+
+  // Losing the role takes the permission away from the agent too.
+  run({ type: "identity.assign", input: { id: "p", roles: [] } });
+  expect(view.delegationPermits("a", "p", "fact.read")).toBe(false);
+  run({ type: "identity.assign", input: { id: "p", roles: ["reader"] } });
+  expect(view.delegationPermits("a", "p", "fact.read")).toBe(true);
+
+  // A deactivated principal delegates nothing.
+  run({ type: "identity.deactivate", input: { id: "p" } });
+  expect(view.delegation("a", "p")).toBeUndefined();
+  expect(view.delegationPermits("a", "p", "fact.read")).toBe(false);
+});
+
+test("a deactivated agent loses its delegation", () => {
+  const view = kernelRecords(space);
+  register("a", "agent");
+  register("p", "person");
+  run({ type: "role.set", input: { id: "reader", permits: ["fact.read"] } });
+  run({ type: "identity.assign", input: { id: "p", roles: ["reader"] } });
+  run({ type: "delegation.grant", input: { agent: "a", principal: "p", cap: ["fact.read"] } });
+  run({ type: "identity.deactivate", input: { id: "a" } });
+  expect(view.delegation("a", "p")).toBeUndefined();
+  expect(view.delegationPermits("a", "p", "fact.read")).toBe(false);
 });

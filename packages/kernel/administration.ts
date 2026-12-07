@@ -104,8 +104,17 @@ export function administer(space: Space, command: AdministrationCommand) {
         return record(stream, "delegation.revoked", {});
       }
       active(agent, "agent");
-      active(principal, "person");
-      return record(stream, "delegation.granted", { agent, principal, cap: names(command.input.cap) });
+      const person = active(principal, "person");
+      const cap = names(command.input.cap);
+      // A principal can only delegate what their roles permit right now.
+      for (const name of person.roles) {
+        const role = view.role(name);
+        if (role) observed[roleStream(name)] = role.version;
+      }
+      for (const type of cap) {
+        if (!view.personPermits(principal, type)) throw new Error("Cap exceeds the principal's roles: " + type);
+      }
+      return record(stream, "delegation.granted", { agent, principal, cap });
     }
     case "intent.set":
     case "intent.change":
