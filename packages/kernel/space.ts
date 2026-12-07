@@ -252,18 +252,27 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
       },
       readTransaction<T>(run: () => T): T { return released(() => db.transaction(run).deferred()); },
       /**
-       * Run one write (a single statement or one transaction) once the space is free: while another
-       * process holds the write lock, retry with backoff. A busy start has run no application code,
-       * so retrying is safe. After `timeoutMs` the busy error is thrown.
+       * Run one write once the space is free. `run` executes inside one immediate transaction; while
+       * another process holds the write lock the transaction cannot start, no work has run, and the
+       * attempt is retried with backoff. A busy error after work started is never retried. The wait
+       * ends with the busy error after `timeoutMs`, or with an error when `signal` is aborted.
        */
-      async writeWhenFree<T>(run: () => T, timeoutMs = Number.POSITIVE_INFINITY): Promise<T> {
-        const deadline = performance.now() + timeoutMs;
+      async writeWhenFree<T>(run: () => T, options: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<T> {
+        const deadline = performance.now() + (options.timeoutMs ?? Number.POSITIVE_INFINITY);
         for (let delay = 10; ; delay = Math.min(delay * 2, 200)) {
+          if (options.signal?.aborted) throw new Error("Stopped while waiting for the space");
+          let started = false;
           db.run("PRAGMA busy_timeout = 0");
-          try { return run(); }
-          catch (error) { if (!isBusy(error) || performance.now() >= deadline) throw error; }
-          finally { db.run("PRAGMA busy_timeout = 5000"); }
-          await Bun.sleep(delay);
+          try {
+            return released(() => db.transaction(() => { started = true; return run(); }).immediate());
+          } catch (error) {
+            if (started || !isBusy(error) || performance.now() >= deadline) throw error;
+          } finally { db.run("PRAGMA busy_timeout = 5000"); }
+          await new Promise<void>(resolve => {
+            const timer = setTimeout(done, delay);
+            function done() { clearTimeout(timer); options.signal?.removeEventListener("abort", done); resolve(); }
+            options.signal?.addEventListener("abort", done, { once: true });
+          });
         }
       },
       // A busy BEGIN has run no application code. Only that failure is safe to retry.

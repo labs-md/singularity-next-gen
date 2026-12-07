@@ -17,7 +17,9 @@ async function serve(dir: string) {
       // Other processes (the command line, for example) may write to the same space. Every write the
       // service makes waits for the lock instead of failing.
       const space = app.kernel.space;
-      const gates = await space.writeWhenFree(() => space.subscribe("server.gates", ["gate.held"]), 30_000);
+      const stopping = new AbortController();
+      const gates = await space.writeWhenFree(() => space.subscribe("server.gates", ["gate.held"]),
+        { timeoutMs: 30_000, signal: stopping.signal });
       const server = serveHttp(app.api, request => {
         const auth = request.headers.get("Authorization");
         return auth?.startsWith("Bearer ") ? app.authenticate(auth.slice(7)) : null;
@@ -26,7 +28,7 @@ async function serve(dir: string) {
       // Deliver a durable notification for each command awaiting approval.
       // The sequence lets a log consumer deduplicate after a restart.
       let running = true;
-      const stop = () => { running = false; };
+      const stop = () => { running = false; stopping.abort(); };
       process.once("SIGTERM", stop);
       process.once("SIGINT", stop);
       try {
@@ -35,7 +37,10 @@ async function serve(dir: string) {
           if (next) {
             await new Promise<void>((resolve, reject) => process.stdout.write(
               JSON.stringify({ type: next.type, seq: next.seq }) + "\n", err => err ? reject(err) : resolve()));
-            await space.writeWhenFree(() => gates.acknowledge(next.seq));
+            // Wait without limit for the lock, but stop waiting when the service is told to stop. An
+            // unacknowledged notification is delivered again after the restart.
+            try { await space.writeWhenFree(() => gates.acknowledge(next.seq), { signal: stopping.signal }); }
+            catch (error) { if (stopping.signal.aborted) break; throw error; }
           } else {
             await Bun.sleep(100);
           }

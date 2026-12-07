@@ -128,11 +128,42 @@ test("writes outside intake wait for the lock instead of failing, within their t
     expect(watch.next()?.seq).not.toBe(first.seq);
     // With a time limit, a lock that is never released ends in a busy error, not a hang.
     other.run("BEGIN IMMEDIATE");
-    const error = await kernel.space.writeWhenFree(() => kernel.space.subscribe("late", ["role.set"]), 100).catch(e => e);
+    const error = await kernel.space.writeWhenFree(() => kernel.space.subscribe("late", ["role.set"]), { timeoutMs: 100 }).catch(e => e);
     expect(isBusy(error)).toBe(true);
+    // A stop signal ends the wait at once.
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 50);
+    const began = performance.now();
+    await expect(kernel.space.writeWhenFree(() => kernel.space.subscribe("late", ["role.set"]), { signal: stop.signal }))
+      .rejects.toThrow("Stopped while waiting");
+    expect(performance.now() - began).toBeLessThan(1000);
     other.run("ROLLBACK");
   } finally {
     other.close();
+    kernel.space.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a busy error after work started is never retried", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "writers-"));
+  const kernel = openKernel(join(dir, "space.db"), []);
+  try {
+    kernel.bootstrap("owner");
+    // Inside the write, a step meets a genuinely busy database after work has started.
+    const elsewhere = join(dir, "elsewhere.db");
+    const holder = new Database(elsewhere);
+    holder.run("CREATE TABLE t (x)");
+    holder.run("BEGIN IMMEDIATE");
+    const blocked = new Database(elsewhere);
+    blocked.run("PRAGMA busy_timeout = 0");
+    let attempts = 0;
+    try {
+      const error = await kernel.space.writeWhenFree(() => { attempts++; blocked.run("INSERT INTO t VALUES (1)"); }).catch(e => e);
+      expect(isBusy(error)).toBe(true);
+      expect(attempts).toBe(1);
+    } finally { blocked.close(); holder.run("ROLLBACK"); holder.close(); }
+  } finally {
     kernel.space.close();
     rmSync(dir, { recursive: true, force: true });
   }

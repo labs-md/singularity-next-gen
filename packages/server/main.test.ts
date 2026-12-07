@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { join } from "node:path";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -94,3 +95,30 @@ test("SIGTERM drains a partial request and the next process delivers pending gat
     rmSync(dir, { recursive: true });
   }
 });
+
+test("the service waits out another process holding the write lock past SQLite's own wait", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "service-busy-"));
+  const path = join(dir, "space.db");
+  initialize(dir);
+  const app = runtime(path);
+  try { app.kernel.bootstrap("owner"); } finally { app.close(); }
+  const other = new Database(path);
+  other.run("BEGIN IMMEDIATE");
+  const child = Bun.spawn([process.execPath, join(import.meta.dir, "main.ts"), "serve", dir], {
+    env: { ...process.env, SNG_PORT: "0", SNG_BIND: "127.0.0.1" }, stdout: "pipe", stderr: "pipe",
+  });
+  try {
+    // Longer than SQLite's five-second wait, which used to end the service with "database is locked".
+    await Bun.sleep(6_000);
+    expect(child.exitCode).toBeNull();
+    other.run("COMMIT");
+    const lines = createInterface({ input: Readable.from(child.stdout) })[Symbol.asyncIterator]();
+    expect((await lines.next()).value).toStartWith("Listening on ");
+    child.kill("SIGTERM");
+    expect(await child.exited).toBe(0);
+  } finally {
+    if (child.exitCode === null) child.kill("SIGKILL");
+    other.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);
