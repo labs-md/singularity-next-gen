@@ -124,3 +124,9 @@ test("every field a person signs is compared, and a record that is not valid JSO
     expect(check().inspect(rewriteHold(lines, change))).toContainEqual(expect.stringMatching(/^Held command differs from what was submitted/));
   }
 });
+
+test("a hold must sit on its own command's stream", async () => {
+  const { lines } = await approvedPayout();
+  const moved = lines.map(l => l.kind === "event" && l.event.type === "gate.held" ? { ...l, event: { ...l.event, stream: "gate:another" } } : l);
+  expect(check().inspect(moved)).toContainEqual(expect.stringMatching(/^Hold recorded on another command's stream: gate:another/));
+});

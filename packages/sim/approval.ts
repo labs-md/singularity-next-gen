@@ -90,7 +90,8 @@ export function approvals(borders: readonly Border[]): Check {
         const { status } = line.output;
         // A retry of a command that is already held answers held without recording a second hold.
         const retryOfApproved = typeof submitted === "string" && approved.has(submitted);
-        if (status === "held") heldBorder = { operation: line.operation, gateHeld: typeof submitted === "string" && held.has("gate:" + submitted) };
+        if (status === "held") heldBorder = { operation: line.operation,
+          gateHeld: typeof submitted === "string" && held.get("gate:" + submitted)?.id === submitted };
         else if (status === "refused" || retryOfApproved) { /* Nothing ran without a person's approval. */ }
         else if (status === "accepted" && submittedTask) proposed = { operation: line.operation, proposals: 0, other: false };
         else {
@@ -114,6 +115,10 @@ export function approvals(borders: readonly Border[]): Check {
       } else if (type === "gate.held" && isObject(data)) {
         // A command is held once, in the interaction that submitted it, exactly as submitted. A later
         // hold record must never replace what the person was first asked to approve.
+        if (!isObject(data.command) || stream !== "gate:" + data.command.id) {
+          findings.push("Hold recorded on another command's stream: " + stream + " at event " + seq);
+          continue;
+        }
         if (held.has(stream)) {
           findings.push("Command held twice: " + stream + " at event " + seq);
           continue;
@@ -122,7 +127,7 @@ export function approvals(borders: readonly Border[]): Check {
         if (!line.historical && (!lastAction || !sameCommand(data.command, lastAction))) {
           findings.push("Held command differs from what was submitted: " + (lastAction?.operation ?? "no action") + " at event " + seq);
         }
-        held.set(stream, data.command as Command);
+        held.set(stream, data.command as unknown as Command);
       } else if (type === "gate.expired" || type === "gate.refused") {
         closed.add(stream);
       } else if (type === "gate.approved") {
