@@ -85,7 +85,7 @@ export function kernelRecords(space: Space, range: Range = {}) {
     if (last?.type !== "delegation.granted") return undefined;
     const delegate = identity(agent);
     const person = identity(principal);
-    if (delegate?.kind !== "agent" || !delegate.active || person?.kind !== "person" || !person.active) return undefined;
+    if (!delegate || delegate.kind === "person" || !delegate.active || person?.kind !== "person" || !person.active) return undefined;
     return { ...last.data as { agent: string; principal: string; cap: string[] }, version: last.streamVersion };
   }
   // What an agent may do for a person: inside its cap and inside the person's current roles.
@@ -99,10 +99,15 @@ export function kernelRecords(space: Space, range: Range = {}) {
     const last = events.at(-1)!;
     return { ...definition.data as IntentFields, active: last.type !== "intent.retired", version: last.streamVersion };
   }
+  // "*" is the owner's permission: every command type, now and later.
   function personPermits(person: string, type: string) {
     const holder = identity(person);
     return holder?.kind === "person" && holder.active &&
-      holder.roles.some(id => role(id)?.permits.includes(type));
+      holder.roles.some(id => { const permits = role(id)?.permits ?? []; return permits.includes(type) || permits.includes("*"); });
   }
-  return { identity, role, delegation, delegationPermits, intent, personPermits };
+  function isOwner(person: string) {
+    const holder = identity(person);
+    return holder?.kind === "person" && holder.active && holder.roles.some(id => role(id)?.permits.includes("*"));
+  }
+  return { identity, role, delegation, delegationPermits, intent, personPermits, isOwner };
 }

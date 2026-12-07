@@ -94,7 +94,10 @@ defineModule({
 
 *Settles: [How is a person's own approval proven at the gate?](https://github.com/labs-md/singularity-next-gen/issues/7)*
 
-- **Identities** (people, agents, code, connectors), **roles**, **delegations** (an agent acts for a person, within a cap) and **intents** are kernel streams, written through kernel commands and recorded as events.
+- **Identities** (people, agents, code, connectors), **roles**, **delegations** and **intents** are kernel streams, written through kernel commands and recorded as events.
+- **Authority comes from people.** Only a person acts on their own authority. Agents, code and connectors always act for a person, through a delegation from that person, and only inside both the delegation's cap and the person's current roles. A delegation stops counting when either side is deactivated.
+- **Only the principal delegates.** A person can grant or revoke delegations of their own authority, never someone else's, and never beyond their own roles.
+- **Owners.** A new space is set up once, on an empty log, with its first person holding the `owner` role, which permits every command type (`*`). Only an owner can create a role that permits everything. Holding `role.set` together with `identity.assign` is owner-level power, because it lets a person shape their own roles.
 - **Intents** have goal, why, how it is checked, owner and what would change it. `intent.set`, `intent.changed` and `intent.retired` give direction a history.
 - **Border-crossing commands** are held: the kernel records `gate.held` with the command and the stream versions it relied on, and returns `held`.
 - **Approval** is a kernel command, `gate.approve`, that only a person can issue, carrying an **approval proof**: a signature over the held command's hash made with a key registered to that person's device. Agents have no approval keys. In the first version the key is an Ed25519 key pair held by the person's client. A passkey can replace it later behind the same check.

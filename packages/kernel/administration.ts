@@ -105,7 +105,8 @@ export function administer(space: Space, command: AdministrationCommand) {
         observed[stream] = grant.version;
         return record(stream, "delegation.revoked", {});
       }
-      active(agent, "agent");
+      // The delegate is any non-person: an agent, code or a connector.
+      if (active(agent).kind === "person") throw new AdministrationRefusal("A person cannot be a delegate");
       const person = active(principal, "person");
       const cap = names(command.input.cap);
       // A principal can only delegate what their roles permit right now.
@@ -114,7 +115,7 @@ export function administer(space: Space, command: AdministrationCommand) {
         if (role) observed[roleStream(name)] = role.version;
       }
       for (const type of cap) {
-        if (!view.personPermits(principal, type)) throw new Error("Cap exceeds the principal's roles: " + type);
+        if (!view.personPermits(principal, type)) throw new AdministrationRefusal("Cap exceeds the principal's roles: " + type);
       }
       return record(stream, "delegation.granted", { agent, principal, cap });
     }

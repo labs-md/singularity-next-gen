@@ -1,7 +1,7 @@
 import type { Database } from "bun:sqlite";
 import type { Event } from "./space";
 
-export function subscriptions(db: Database) {
+export function subscriptions<T extends { seq: number }>(db: Database, present: (event: Event) => T) {
   db.run(`CREATE TABLE IF NOT EXISTS subscriptions (
     name TEXT PRIMARY KEY, filter TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0
   )`);
@@ -16,9 +16,9 @@ export function subscriptions(db: Database) {
       SELECT envelope FROM events, subscriptions
       WHERE name = ? AND seq > cursor AND json_extract(envelope, '$.type') IN (SELECT value FROM json_each(filter))
       ORDER BY seq LIMIT 1`);
-    function next(): Event | undefined {
+    function next(): T | undefined {
       const row = pending.get(name);
-      return row ? JSON.parse(row.envelope) : undefined;
+      return row ? present(JSON.parse(row.envelope)) : undefined;
     }
     const acknowledge = db.transaction((seq: number) => {
       if (next()?.seq !== seq) throw new Error("Expected the next matching event");

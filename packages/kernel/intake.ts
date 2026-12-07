@@ -48,11 +48,15 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
   const records = kernelRecords(space);
 
   function handle(command: Command): CommandResult {
+    if (!isObject(command) || !isObject(command.actor) || typeof command.type !== "string") {
+      return refuse("invalid_input", "Expected a command with an actor and a type.");
+    }
     const { actor, principal, type, expects } = command;
     const identity = actor && typeof actor.id === "string" && records.identity(actor.id);
     if (!identity || !identity.active || identity.kind !== actor.kind) return refuse("actor_unknown", "Expected an active actor of this kind.");
-    if (actor.kind === "agent") {
-      const delegation = principal && records.delegation(actor.id, principal);
+    // Agents, code and connectors never act on their own authority: they act for a person.
+    if (actor.kind !== "person") {
+      const delegation = typeof principal === "string" && records.delegation(actor.id, principal);
       if (!delegation) return refuse("not_delegated", "The agent has no delegation from this person.");
       if (!records.personPermits(principal!, type)) return refuse("outside_role", "The principal's roles do not permit this command.");
       if (!delegation.cap.includes(type)) return refuse("outside_cap", "The command exceeds the agent's delegation.");
@@ -62,6 +66,16 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       if (!records.personPermits(actor.id, type)) return refuse("outside_role", "The person's roles do not permit this command.");
     }
     const admin = isAdministration(type);
+    // Whoever holds the authority behind this command: the person, or the person an actor works for.
+    const authority = actor.kind === "person" ? actor.id : principal!;
+    if (admin && (type === "delegation.grant" || type === "delegation.revoke") &&
+        isObject(command.input) && command.input.principal !== authority) {
+      return refuse("not_delegated", "A person can only delegate their own authority.");
+    }
+    if (admin && type === "role.set" && isObject(command.input) && Array.isArray(command.input.permits) &&
+        command.input.permits.includes("*") && !records.isOwner(authority)) {
+      return refuse("outside_role", "Only an owner can grant every permission.");
+    }
     const intent = command.intent && records.intent(command.intent.id);
     if (!admin && !intent?.active) return refuse("intent_inactive", "The command needs an active intent.");
     if (!isObject(expects)) return refuse("invalid_input", "Expected a map of stream versions.");
@@ -98,5 +112,20 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     return { status: "accepted", events: space.appendBatch(events, expects) };
   }
 
-  return { space, intake(command: Command) { return space.transaction(() => handle(command)); } };
+  // Make a new space usable: its first person, holding the owner role. Only possible on an empty log.
+  function bootstrap(owner: string) {
+    return space.transaction(() => {
+      if (space.read({ throughSeq: 1 }).length) throw new Error("The space is already set up");
+      const actor = { kind: "kernel", id: "bootstrap" } as const;
+      const run = (action: Pick<AdministrationCommand, "type" | "input">, n: number) =>
+        administer(space, { ...action, id: "bootstrap-" + n, actor, principal: null } as AdministrationCommand);
+      return [
+        run({ type: "identity.register", input: { id: owner, kind: "person" } }, 1),
+        run({ type: "role.set", input: { id: "owner", permits: ["*"] } }, 2),
+        run({ type: "identity.assign", input: { id: owner, roles: ["owner"] } }, 3),
+      ];
+    });
+  }
+
+  return { space, bootstrap, intake(command: Command) { return space.transaction(() => handle(command)); } };
 }

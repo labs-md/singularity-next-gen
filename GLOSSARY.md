@@ -32,6 +32,8 @@
 
 **Owner.** The person or people who set a space's intents and hold its final approvals.
 
+**Delegation.** A person's grant that lets an agent, code or a connector act for them, inside a cap and inside the person's current roles.
+
 **Principal.** The person on whose behalf an actor works.
 
 **Projection.** A view of state rebuilt from the event log.

@@ -130,3 +130,63 @@ test("historical projections replay latest schemas through inclusive sequence an
   expect(rebuild(kernel.space, count)).toEqual([2, 3, 2]);
   expect(rebuild(kernel.space, facts.projections.total)).toBe(7);
 });
+
+test("code and connectors act only for a person, inside a delegation", () => {
+  for (const kind of ["code", "connector"] as const) {
+    setup({ type: "identity.register", input: { id: kind, kind } });
+    const as = { actor: { kind, id: kind } };
+    refused({ ...as, principal: null }, "not_delegated");
+    refused({ ...as, principal: null, type: "role.set", intent: null, input: { id: "all", permits: ["*"] } }, "not_delegated");
+    refused({ ...as, principal: null, type: "identity.register", intent: null, input: { id: "x", kind: "person" } }, "not_delegated");
+    refused({ ...as }, "not_delegated");
+    setup({ type: "delegation.grant", input: { agent: kind, principal: "p", cap: ["fact.add"] } });
+    expect(kernel.intake({ ...command, ...as, input: 1 })).toMatchObject({ status: "accepted" });
+    refused({ ...as, type: "fact.send", input: "" }, "outside_cap");
+  }
+});
+
+test("a person can only delegate their own authority", () => {
+  setup({ type: "identity.register", input: { id: "q", kind: "person" } });
+  setup({ type: "role.set", input: { id: "delegator", permits: ["delegation.grant", "delegation.revoke"] } });
+  setup({ type: "identity.assign", input: { id: "q", roles: ["delegator"] } });
+  const asQ = { actor: { kind: "person", id: "q" } as const, principal: null, intent: null };
+  refused({ ...asQ, type: "delegation.grant", input: { agent: "a", principal: "p", cap: ["fact.add"] } }, "not_delegated");
+  refused({ ...asQ, type: "delegation.revoke", input: { agent: "a", principal: "p" } }, "not_delegated");
+  // q may delegate only what q holds, and q holds no payment-like permission.
+  refused({ ...asQ, type: "delegation.grant", input: { agent: "a", principal: "q", cap: ["fact.add"] } }, "refused_by_module");
+  expect(kernel.intake({ ...command, ...asQ, type: "delegation.grant",
+    input: { agent: "a", principal: "q", cap: ["delegation.grant"] } })).toMatchObject({ status: "accepted" });
+});
+
+test("malformed commands are refused, not thrown", () => {
+  for (const bad of [null, 1, "x", {}, { actor: null, type: "fact.add" }]) {
+    expect(kernel.intake(bad as unknown as Command)).toMatchObject({ status: "refused", code: "invalid_input" });
+  }
+});
+
+test("a new space is set up once, by its owner, and only an owner can grant every permission", () => {
+  const fresh = openKernel(join(dir, "fresh.db"), [facts], { clock: () => new Date(0), idGenerator: () => crypto.randomUUID() });
+  try {
+    const admin = { id: "c", principal: null, intent: null, expects: {} };
+    expect(fresh.intake({ ...admin, actor: { kind: "person", id: "o" }, type: "role.set", input: { id: "r", permits: ["fact.add"] } }))
+      .toMatchObject({ status: "refused", code: "actor_unknown" });
+    expect(fresh.bootstrap("o")).toHaveLength(3);
+    expect(() => fresh.bootstrap("o")).toThrow("already set up");
+    const owner = { ...admin, actor: { kind: "person", id: "o" } as const };
+    expect(fresh.intake({ ...owner, type: "identity.register", input: { id: "m", kind: "person" } })).toMatchObject({ status: "accepted" });
+    expect(fresh.intake({ ...owner, type: "role.set", input: { id: "admin", permits: ["role.set", "identity.assign"] } })).toMatchObject({ status: "accepted" });
+    expect(fresh.intake({ ...owner, type: "identity.assign", input: { id: "m", roles: ["admin"] } })).toMatchObject({ status: "accepted" });
+    const manager = { ...admin, actor: { kind: "person", id: "m" } as const };
+    expect(fresh.intake({ ...manager, type: "role.set", input: { id: "all", permits: ["*"] } }))
+      .toMatchObject({ status: "refused", code: "outside_role" });
+    expect(fresh.intake({ ...owner, type: "role.set", input: { id: "all", permits: ["*"] } })).toMatchObject({ status: "accepted" });
+    expect(fresh.space.verifyLog()).toEqual({ ok: true });
+  } finally { fresh.space.close(); }
+});
+
+test("subscribers receive events at their latest version", () => {
+  kernel.space.append({ ...command, type: "fact.added", v: 1, data: "2", command: "previous",
+    stream: "fact:a", intent: { id: "i", v: 1 } });
+  const event = kernel.space.subscribe("totals", ["fact.added"]).next();
+  expect(event).toMatchObject({ type: "fact.added", v: 2, data: 2 });
+});
