@@ -58,13 +58,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     return false;
   }
 
-  const now = options.clock ?? (() => new Date());
-  type Verified = Awaited<ReturnType<typeof verifyApproval>>;
-  function handle(command: Command, verified?: Verified, approved = false): CommandResult {
-    if (!isObject(command) || !isObject(command.actor) || typeof command.type !== "string") {
-      return refuse("invalid_input", "Expected a command with an actor and a type.");
-    }
-    const { actor, principal, type, expects } = command;
+  function checkPermission(actor: Command["actor"], principal: string | null, type: string) {
     const identity = actor && typeof actor.id === "string" && records.identity(actor.id);
     if (!identity || !identity.active || identity.kind !== actor.kind) return refuse("actor_unknown", "Expected an active actor of this kind.");
     if (type === "gate.approve" && actor.kind !== "person") return refuse("approval_invalid", "Only a person may approve.");
@@ -79,6 +73,17 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       if (principal !== null && principal !== actor.id) return refuse("not_delegated", "A person must act as themselves.");
       if (!records.personPermits(actor.id, type)) return refuse("outside_role", "The person's roles do not permit this command.");
     }
+  }
+
+  const now = options.clock ?? (() => new Date());
+  type Verified = Awaited<ReturnType<typeof verifyApproval>>;
+  function handle(command: Command, verified?: Verified, approved = false): CommandResult {
+    if (!isObject(command) || !isObject(command.actor) || typeof command.type !== "string") {
+      return refuse("invalid_input", "Expected a command with an actor and a type.");
+    }
+    const { actor, principal, type, expects } = command;
+    const denied = checkPermission(actor, principal, type);
+    if (denied) return denied;
     const admin = isAdministration(type);
     // Whoever holds the authority behind this command: the person, or the person an actor works for.
     const authority = actor.kind === "person" ? actor.id : principal!;
@@ -109,7 +114,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     }
     const owned = routes.get(type);
     if (!owned && !admin && type !== "gate.approve") return refuse("module_unknown", "No module owns this command.");
-    const schema: Schema = admin ? { type: "object", properties: administration[type] } : type === "gate.approve" ? approvalSchema : owned!.route.schema;
+    const schema = commands.get(type)!;
     if (typeof command.id !== "string" || !command.id.trim()) return refuse("invalid_input", "Expected a command id.");
     try { validate(schema, command.input, "input"); }
     catch (error) {
@@ -120,7 +125,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       const proof = command.input as ApprovalProof;
       const held = pending(space, proof.held);
       if (!held) return refuse("gate_closed", "Expected a pending command.");
-      const key = identity.approvalKeys.find(k => k.device === proof.device);
+      const key = records.identity(actor.id)!.approvalKeys.find(k => k.device === proof.device);
       const principalId = held.command.principal ?? (held.command.actor.kind === "person" ? held.command.actor.id : null);
       if (!verified || verified.eventHash !== held.event.hash || verified.publicKey !== key?.publicKey ||
           (principalId !== null && principalId !== actor.id)) {
@@ -208,7 +213,11 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     return space.transaction(() => handle(command, verified));
   }
 
-  return { space, bootstrap, intake(command: Command) {
+  const commands = new Map<string, Schema>();
+  for (const [name, properties] of Object.entries(administration)) commands.set(name, { type: "object", properties });
+  commands.set("gate.approve", approvalSchema);
+  for (const [name, { route }] of routes) commands.set(name, route.schema);
+  return { space, modules, commands, checkPermission, bootstrap, intake(command: Command) {
     return isObject(command) && command.type === "gate.approve" ? approve(command) : space.transaction(() => handle(command));
   } };
 }

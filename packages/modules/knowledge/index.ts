@@ -45,6 +45,9 @@ const pages: Projection<Map<string, Page>> = {
 export const knowledge = defineModule({
   name: "knowledge",
   projections: { pages },
+  queries: { pages: { name: "page.read", permission: "page.read", schema: object({ id: string }),
+    run: (space, input, actor, principal) => readPage(space, input.id as string, actor, principal) ?? null,
+  } },
   events: {
     "page.created": { v: 1, schema: creation }, "page.revised": { v: 1, schema: revision },
     "page.linked": { v: 1, schema: link }, "page.permissionsset": { v: 1, schema: permissions },

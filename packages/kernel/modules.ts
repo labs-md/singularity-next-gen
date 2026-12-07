@@ -44,7 +44,14 @@ export interface ModuleRoute {
   run(space: Space, command: Command, approved?: boolean): Outcome;
 }
 
+export interface ProjectionQuery {
+  schema: Schema;
+  permission: string;
+  run(space: Space, input: Record<string, unknown>, actor: Actor, principal: string | null): unknown;
+}
+
 export interface KernelModule {
+  queries?: ReadonlyMap<string, ProjectionQuery>;
   name: string;
   events: Record<string, EventSchema | readonly EventSchema[]>;
   routes: ReadonlyMap<string, ModuleRoute>;
@@ -54,6 +61,7 @@ export function defineModule<State, const Schemas extends Record<string, Schema>
   name: string;
   events: KernelModule["events"];
   projections: { [K in keyof State]: Projection<State[K]> };
+  queries?: Partial<Record<keyof NoInfer<State>, ProjectionQuery & { name: string }>>;
   commands: { [K in keyof Schemas]: {
     schema: Schemas[K];
     border?: boolean | ((state: Readonly<State>, command: Command<Input<Schemas[K]>>) => boolean);
@@ -77,5 +85,23 @@ export function defineModule<State, const Schemas extends Record<string, Schema>
       return handler.decide(state, checked);
     } });
   }
-  return { name: definition.name, events: definition.events, projections: definition.projections, routes } satisfies KernelModule & { projections: typeof definition.projections };
+  const queries = new Map<string, ProjectionQuery>();
+  for (const key in definition.projections) {
+    const custom = definition.queries?.[key];
+    const name = custom?.name ?? definition.name + "." + key;
+    if (queries.has(name)) throw new Error("Duplicate projection query " + name);
+    queries.set(name, custom ?? {
+      permission: name,
+      schema: { type: "object", properties: { throughSeq: { type: "number" }, throughTime: { type: "string" } },
+        optional: ["throughSeq", "throughTime"] },
+      run(space, input) {
+        const throughSeq = input.throughSeq as number | undefined;
+        const throughTime = input.throughTime === undefined ? undefined : new Date(input.throughTime as string);
+        if (throughSeq !== undefined && (!Number.isSafeInteger(throughSeq) || throughSeq < 0)) throw new TypeError("Invalid sequence.");
+        if (throughTime && !Number.isFinite(throughTime.getTime())) throw new TypeError("Invalid time.");
+        return reduce(key, space.readLatest({ throughSeq, throughTime }));
+      },
+    });
+  }
+  return { name: definition.name, events: definition.events, queries, projections: definition.projections, routes } satisfies KernelModule & { projections: typeof definition.projections };
 }
