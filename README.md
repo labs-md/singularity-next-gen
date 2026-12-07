@@ -74,6 +74,17 @@ A summary. The full description is in [docs/architecture.md](docs/architecture.m
 
 The repository is a TypeScript monorepo. Packages arrive as the plan clears. The intended layout is described in [docs/architecture.md](docs/architecture.md#repository-layout).
 
+## Development
+
+Install Bun 1.3 or later. This repository pins Bun 1.4.5. From the repository root, run:
+
+```sh
+bun install
+bun run verify
+```
+
+Verification type-checks the workspaces, runs their tests and checks tracked files for private content. Run `bun run typecheck` or `bun run test` to run either check on its own.
+
 ## Contributing
 
 Pull requests are limited to collaborators for now. Issues and discussions are welcome: bug reports, questions and ideas. See [CONTRIBUTING.md](CONTRIBUTING.md).
