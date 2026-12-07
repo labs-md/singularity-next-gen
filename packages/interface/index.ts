@@ -109,7 +109,8 @@ export function operations(kernel: Kernel, currentIntent?: (caller: Caller) => s
       if (event.type === "gate.held") held.set(event.stream, { space: event.space, spaceId: kernel.space.id, command: (event.data as { command: Command }).command });
       else if (event.type.startsWith("gate.")) held.delete(event.stream);
     }
-    const now = kernel.space.clock();
+    // The same time the kernel uses for its own deadline checks.
+    const now = kernel.space.now();
     return Array.from(held.values()).filter(entry => !expired(entry.command, now));
   });
 

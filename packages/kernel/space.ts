@@ -113,7 +113,7 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
     // event it appends carry the same time. It is never earlier than the last event.
     let pinned: string | undefined;
     function now(): string {
-      if (pinned !== undefined) return pinned;
+      if (pinned !== undefined && db.inTransaction) return pinned;
       const time = clock().toISOString();
       const last = db.query<{ at: string }, []>("SELECT at FROM events ORDER BY seq DESC LIMIT 1").get()?.at ?? "";
       const at = time < last ? last : time;
