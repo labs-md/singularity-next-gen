@@ -38,7 +38,7 @@ type Input<S> = S extends { type: "string" } ? string
 
 type ProposedEvent = Pick<EventInput, "type" | "stream" | "v" | "data">;
 export type Decision = { events: readonly ProposedEvent[] } | { refusal: string };
-type Outcome = Decision | { held: true };
+type Outcome = Decision | { held: true; events: readonly ProposedEvent[] };
 type EventSchema = Pick<EventDefinition, "v" | "schema" | "upcast"> & Partial<Pick<EventDefinition, "consumers" | "owner">>;
 
 export interface ModuleRoute {
@@ -87,7 +87,7 @@ export function defineModule<State, const Schemas extends Record<string, Schema>
       const checked = command as Command<Input<Schemas[typeof type]>>;
       const decision = handler.decide(state, checked);
       if ("refusal" in decision) return decision;
-      if (!approved && (typeof handler.border === "function" ? handler.border(state, checked) : handler.border)) return { held: true };
+      if (!approved && (typeof handler.border === "function" ? handler.border(state, checked) : handler.border)) return { held: true, events: decision.events };
       return decision;
     } });
   }

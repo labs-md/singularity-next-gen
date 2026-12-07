@@ -277,7 +277,29 @@ test("a matching border proposal counts only after signed execution and activate
   kernel = open();
   expect(await kernel.intake(activate)).toHaveProperty("status", "accepted");
   expect(await kernel.intake({ ...activate, id: "other-task", input: { id: "desk", task: "fact.send" } })).toHaveProperty("code", "insufficient_evidence");
-  expect(await kernel.intake({ ...command, id: "live", input: 11 })).toEqual({ status: "held" });
+  const live = { ...command, id: "live", input: 11, task: { ...task, caseId: "live" } };
+  expect(await kernel.intake(live)).toEqual({ status: "held" });
+  const changed = { ...live, id: "changed-mode" };
+  expect(await kernel.intake(changed)).toHaveProperty("status", "held");
+  expect(await kernel.intake({ ...live, id: "other-hold" })).toEqual({ status: "held" });
+  expect(await kernel.intake({ ...await approval(key, live), id: "release-live" })).toHaveProperty("status", "accepted");
+  expect(await kernel.intake({ ...await approval(key, { ...live, id: "other-hold" }), id: "release-other" })).toHaveProperty("code", "budget_exhausted");
+  setup({ type: "role.set", input: { id: "writer", permits: [...permits, "seat.shadow"] } });
+  expect(await kernel.intake({ ...activate, id: "reset", type: "seat.shadow" })).toHaveProperty("status", "accepted");
+  expect(await kernel.intake({ ...await approval(key, changed), id: "release-changed" })).toHaveProperty("code", "task_restricted");
+});
+
+test("approval rechecks owned streams across the entire batch", async () => {
+  setup({ type: "role.set", input: { id: "writer", permits: [...permits, "seat.create"] } });
+  const key = await registerDevice();
+  expect(await kernel.intake(held)).toHaveProperty("status", "held");
+  expect(await kernel.intake({ ...command, actor: person, type: "seat.create", input: {
+    id: "desk", holder: "a", area: "facts", intents: ["i"], budget: 1,
+    tasks: [{ type: "fact.send", mode: "shadow", streams: ["fact:b"] }],
+  } })).toHaveProperty("status", "accepted");
+  expect(await kernel.intake(await approval(key))).toHaveProperty("code", "task_restricted");
+  expect(kernel.space.streamVersion("fact:a")).toBe(0);
+  expect(kernel.space.streamVersion("fact:b")).toBe(0);
 });
 
 test("approval survives reopening and executes the held command once under concurrent requests", async () => {

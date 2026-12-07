@@ -102,7 +102,7 @@ export function operations(kernel: Kernel, currentIntent?: (caller: Caller) => s
     () => kernel.space.verifyLog());
   read("kernel.catalog", "kernel.catalog", "List the registered event schemas.", empty, list,
     () => kernel.space.catalog.entries().map(({ upcast, ...entry }) => entry));
-  read("seat.usage", "seat.usage", "Read each seat\u0027s daily budget and usage.", empty, list, () => seatUsage(kernel.space));
+  read("seat.usage", "seat.usage", "Read the daily budget and usage for each seat.", empty, list, () => seatUsage(kernel.space));
   read("gate.held", "gate.held", "List commands still waiting for approval.", empty, list, () => {
     const held = new Map<string, { space: string; spaceId: string; command: Command }>();
     for (const event of kernel.space.read()) {

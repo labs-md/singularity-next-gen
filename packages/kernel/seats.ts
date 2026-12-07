@@ -9,7 +9,7 @@ const number = { type: "number" } as const;
 const flag = { type: "boolean" } as const;
 const json = { type: "json" } as const;
 const strings = { type: "array", items: string } as const;
-const task = { type: "object", properties: { type: string, mode: { type: "enum", values: ["manual", "shadow"] } } } as const;
+const task = { type: "object", properties: { type: string, mode: { type: "enum", values: ["manual", "shadow"] }, streams: strings, alternatives: strings }, optional: ["streams", "alternatives"] } as const;
 const definition = { id: string, area: string, intents: strings, budget: number, holder: string,
   tasks: { type: "array", items: task }, minCases: number, minAgreement: number } as const;
 const selection = { id: string, task: string };
@@ -25,16 +25,24 @@ export const seatFields = {
   "shadow.compared": { task: string, caseId: string, matched: flag, differences: json, wrongBorder: flag },
 };
 type Definition = { id: string; area: string; holder: string; intents: string[]; budget: number;
-  tasks: { type: string; mode: "manual" | "shadow" }[]; minCases: number; minAgreement: number };
+  tasks: { type: string; alternatives?: string[]; streams?: string[]; mode: "manual" | "shadow" }[]; minCases: number; minAgreement: number };
+function commandTypes(task: Definition["tasks"][number]) {
+  return [task.type, ...(task.alternatives ?? [])];
+}
 type SeatInput = Omit<Definition, "minCases" | "minAgreement"> & { minCases?: number; minAgreement?: number };
 type Case = { caseId: string };
 const binding = (holder: string, task: string) => "seat-binding:" + JSON.stringify([holder, task]);
 function invalid(message: string): CommandResult { return { status: "refused", code: "invalid_input", message }; }
+function budgetPeriod(space: Space) {
+  const today = space.clock().toISOString().slice(0, 10);
+  const latest = space.read({ afterSeq: Math.max(0, space.head() - 1) })[0]?.at.slice(0, 10);
+  return latest && latest > today ? latest : today;
+}
 function usage(events: Event[], period: string) {
   return events.filter(e => (e.type === "shadow.proposed" || e.type === "seat.used") && e.at.slice(0, 10) === period).length;
 }
 export function seatUsage(space: Space) {
-  const period = space.clock().toISOString().slice(0, 10);
+  const period = budgetPeriod(space);
   return space.eventsOfType("seat.created").map(event => {
     const { id, budget } = event.data as Definition;
     return { id, budget, period, used: usage(space.read({ stream: event.stream }), period) };
@@ -57,10 +65,12 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
       if (!holder?.active || !["person", "agent"].includes(holder.kind)) return invalid("Expected an active person or agent.");
       if (!seat.intents.includes(command.intent!.id) || !seat.intents.every(i => records.intent(i)?.active)) return invalid("Expected active seat intents.");
       if (!Number.isSafeInteger(seat.minCases) || seat.minCases < 1 || seat.minAgreement < 0 || seat.minAgreement > 1) return invalid("Invalid evidence thresholds.");
-      if (!seat.tasks.length || new Set(seat.tasks.map(t => t.type)).size !== seat.tasks.length ||
-          seat.tasks.some(t => !routes.has(t.type) || space.streamVersion(binding(seat.holder, t.type)))) return invalid("Unknown or conflicting seat task.");
-      return { status: "accepted", events: [record(stream, "seat.created", seat), ...seat.tasks.map(t =>
-        record(binding(seat.holder, t.type), "seat.bound", { id, task: t.type }))] };
+      const types = seat.tasks.flatMap(commandTypes);
+      if (!types.length || new Set(types).size !== types.length ||
+          types.some(type => !routes.has(type) || space.streamVersion(binding(seat.holder, type))) ||
+          seat.tasks.some(t => t.streams?.some(stream => !stream.trim()))) return invalid("Unknown or conflicting seat task.");
+      return { status: "accepted", events: [record(stream, "seat.created", seat), ...types.map(task =>
+        record(binding(seat.holder, task), "seat.bound", { id, task }))] };
     }
     const state = taskState(id, task);
     if (!state || !state.definition.intents.includes(command.intent!.id)) return invalid("Unknown task for this intent.");
@@ -90,11 +100,12 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     }
     return { status: "accepted", events: [record(stream, "seat.activated", { id, task })] };
   }
-  function taskState(id: string, type: string) {
+  function taskState(id: string, name: string, byCommand = false) {
     const events = space.read({ stream: "seat:" + id });
     const definition = events[0]?.data as Definition | undefined;
-    const initial = definition?.tasks.find(t => t.type === type);
+    const initial = definition?.tasks.find(t => byCommand ? commandTypes(t).includes(name) : t.type === name);
     if (!definition || !initial) return;
+    const type = initial.type;
     const history = events.filter(e => (e.data as { task?: string }).task === type);
     const change = history.findLast(e => ["seat.activated", "seat.shadowed"].includes(e.type));
     const mode = change ? (change.type === "seat.activated" ? "live" : "shadow") : initial.mode;
@@ -104,14 +115,14 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     const shadowed = history.findLast(e => e.type === "seat.shadowed")?.seq ?? events[0].seq;
     const start = definition.intents.reduce((seq, intent) =>
       Math.max(seq, space.read({ stream: intentStream(intent) }).findLast(e => e.actor.kind === "person")?.seq ?? 0), shadowed);
-    return { definition, mode, events, history, window: history.filter(e => e.seq > start), evidence: history.filter(e => e.seq > shadowed) };
+    return { definition, task: initial, mode, events, history, window: history.filter(e => e.seq > start), evidence: history.filter(e => e.seq > shadowed) };
   }
   function openForPerson(events: Event[]) {
     const [prior] = events;
     return events.length === 1 && prior.type === "shadow.proposed" && prior.principal === actor.id &&
       prior.intent?.id === command.intent!.id && prior.intent.v === version;
   }
-  function decide(route: ModuleRoute): CommandResult | (() => Event) | undefined {
+  function decide(route: ModuleRoute, approved: boolean): CommandResult | (() => Event) | undefined {
     const ref = command.task;
     if (!ref && actor.kind === "person") return;
     const bound = space.read({ stream: binding(actor.id, command.type) })[0]?.data as { id: string } | undefined;
@@ -122,21 +133,22 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
       return;
     }
     const id = ref?.seat ?? bound!.id;
-    const type = ref?.type ?? command.type;
-    const state = taskState(id, type);
+    const state = taskState(id, ref?.type ?? command.type, !ref);
     if (!state || !state.definition.intents.includes(command.intent!.id)) return invalid("Unknown task for this intent.");
-    if (actor.kind !== "person" && (bound?.id !== id || type !== command.type || state.definition.holder !== actor.id)) return restricted("Wrong task holder.");
-    if (type !== command.type) return invalid("Task reference has a different command type.");
+    const type = state.task.type;
+    const allowed = commandTypes(state.task).includes(command.type);
+    if (actor.kind !== "person" && (bound?.id !== id || !allowed || state.definition.holder !== actor.id)) return restricted("Wrong task holder.");
+    if (!allowed) return invalid("Task reference has a different command type.");
     if (actor.kind !== "person") {
-      if (state.mode === "manual" || (state.mode === "shadow" && !ref)) return restricted("This task requires a person.");
+      if (state.mode === "manual" || (state.mode === "shadow" && (!ref || approved))) return restricted("This task requires a person.");
       if (state.mode === "live" && space.eventsOfType("seat.bound").some(e => {
         const other = e.data as { task: string; id: string };
-        return other.task === type && other.id !== id;
+        return other.task === command.type && other.id !== id;
       })) return restricted("Another seat also binds this task.");
     }
     const events = ref ? state.history.filter(e => (e.data as Case).caseId === ref.caseId) : [];
     const prior = events.find(e => e.type === "shadow.proposed");
-    if (actor.kind !== "person" && usage(state.events, space.clock().toISOString().slice(0, 10)) >= Math.floor(state.definition.budget)) {
+    if (actor.kind !== "person" && usage(state.events, budgetPeriod(space)) >= Math.floor(state.definition.budget)) {
       return { status: "refused", code: "budget_exhausted", message: "The seat has spent its daily budget." };
     }
     if (state.mode !== "shadow" && !prior) {
@@ -164,5 +176,18 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     const matched = Object.keys(differences).length === 0;
     return () => record("seat:" + ref.seat, "shadow.compared", { task: ref.type, caseId: ref.caseId, matched, differences, wrongBorder: border && !matched });
   }
-  return { manage, decide };
+  function restrictEffects(events: readonly { stream: string }[]): CommandResult | undefined {
+    if (actor.kind === "person") return;
+    const writes = new Set(events.map(e => e.stream));
+    for (const event of space.eventsOfType("seat.created")) {
+      const seat = event.data as Definition;
+      for (const task of seat.tasks) {
+        if (!task.streams?.some(stream => writes.has(stream))) continue;
+        if (seat.holder !== actor.id || !commandTypes(task).includes(command.type) || taskState(seat.id, task.type)?.mode !== "live") {
+          return { status: "refused", code: "task_restricted", message: "A seat owns this stream." };
+        }
+      }
+    }
+  }
+  return { manage, decide, restrictEffects };
 }

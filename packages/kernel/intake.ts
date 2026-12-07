@@ -174,16 +174,18 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     }
     if (command.task !== undefined && (!isObject(command.task) || Object.keys(command.task).length !== 3 || typeof command.task.seat !== "string" ||
         typeof command.task.type !== "string" || typeof command.task.caseId !== "string")) return refuse("invalid_input", "Invalid task reference.");
-    const taskDecision = seats.decide(owned!.route);
+    const taskDecision = seats.decide(owned!.route, approved);
     if (taskDecision && typeof taskDecision !== "function") return taskDecision;
     const outcome = owned!.route.run(space, command, approved);
+    if ("refusal" in outcome) return refuse("refused_by_module", outcome.refusal);
+    const restriction = seats.restrictEffects(outcome.events);
+    if (restriction) return restriction;
     if ("held" in outcome) {
       if (approved) throw new Error("Approved command was held again");
       space.append({ type: "gate.held", stream, v: 1, actor, principal, intent: { id: command.intent!.id, v: intent!.version },
         command: command.id, data: { command } }, { [stream]: 0 });
       return { status: "held" };
     }
-    if ("refusal" in outcome) return refuse("refused_by_module", outcome.refusal);
     const events = outcome.events.map(event => {
       if (!Object.hasOwn(owned!.module.events, event.type)) throw new Error("Module does not own event " + event.type);
       if (/^(identity|role|delegation|intent|gate|credential|seat|seat-binding):/.test(event.stream)) throw new Error("Reserved kernel stream");

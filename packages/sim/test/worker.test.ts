@@ -23,14 +23,18 @@ test("a worker without delegated boot access cannot propose or submit a command"
 
 test("a worker submits its proposals in order with separate case references", async () => {
   const ids: string[] = [];
+  const deadline = "2027-01-02T00:00:00.000Z";
   const ctx = { caller: { actor: { id: "script" }, principal: "owner" },
     call: async () => ({ value: { who: "script", principal: "owner", space: "test", entries: [] } }),
-    command: async (_type: string, _input: unknown, options: { task: { caseId: string } }) => {
+    command: async (_type: string, _input: unknown, options: { expiresAt?: string; task: { caseId: string; type: string } }) => {
+      expect(_type).toBe("fact.other");
+      expect(options.task.type).toBe("fact.change");
+      expect(options.expiresAt).toBe(deadline);
       ids.push(options.task.caseId);
       return options.task.caseId;
     } } as unknown as Context;
   const task = { seat: "desk", type: "fact.change", caseId: "batch", intent: "measure", input: 1 };
-  expect(await runWorker(ctx, task, () => ["first", "second"].map(caseId => ({ caseId, input: 1, expects: {} }))))
+  expect(await runWorker(ctx, task, () => ["first", "second"].map(caseId => ({ caseId, type: "fact.other", expiresAt: deadline, input: 1, expects: {} }))))
     .toEqual(["first", "second"]);
   expect(ids).toEqual(["first", "second"]);
 });

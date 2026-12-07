@@ -2,7 +2,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { defineModule, openKernel, type Command } from "./index";
+import { defineModule, openKernel, seatUsage, type Command } from "./index";
 
 const facts = defineModule({ name: "facts", projections: {},
   events: { "fact.changed": { v: 1, schema: { type: "number" } } },
@@ -53,7 +53,7 @@ test("a manual seat stores its definition and only a person can perform its task
 });
 test("creation refuses live mode and invalid thresholds", async () => {
   for (const overrides of [{ tasks: [{ type: selection.task, mode: "live" }] }, { minCases: 0 }, { minCases: 1.5 },
-    { minAgreement: -1 }, { minAgreement: 1.1 }, { holder: "absent" }]) {
+    { minAgreement: -1 }, { minAgreement: 1.1 }, { holder: "absent" }, { budget: 0.5 }, { budget: -1 }]) {
     expect(await send("seat.create", { ...definition, ...overrides })).toHaveProperty("code", "invalid_input");
   }
   expect(kernel.space.streamVersion("seat:desk")).toBe(0);
@@ -226,6 +226,42 @@ test("daily usage survives mode changes and retries and resets at midnight UTC",
   expect(await kernel.intake(live)).toHaveProperty("status", "accepted");
   expect(await change(1, worker)).toHaveProperty("code", "budget_exhausted");
   expect(kernel.space.eventsOfType("seat.used")).toHaveLength(1);
+  day = -1;
+  expect(await change(1, worker)).toHaveProperty("code", "budget_exhausted");
+  expect(seatUsage(kernel.space)).toEqual([{ id: "desk", budget: 1, used: 1, period: "1970-01-02" }]);
+});
+
+test("stream ownership also checks other routes and retries before a hold", async () => {
+  const other = { id: "other", kind: "code" } as const;
+  await send("identity.register", other);
+  await send("delegation.grant", { agent: other.id, principal: person.id, cap: ["fact.change"] });
+  expect(await send("seat.create", { ...definition, tasks: [{ type: "fact.other", mode: "manual", streams: ["fact:a"] }] })).toHaveProperty("status", "accepted");
+  for (const mode of ["manual", "shadow"]) {
+    if (mode === "shadow") await send("seat.shadow", { id: "desk", task: "fact.other" });
+    for (const input of [1, 11]) {
+      const command = { id: "retry-" + input, actor: other, principal: person.id, type: "fact.change", input, expects: {}, intent: { id: "i" } };
+      expect(await kernel.intake(command)).toHaveProperty("code", "task_restricted");
+    }
+  }
+  expect(kernel.space.streamVersion("fact:a")).toBe(0);
+  expect(kernel.space.eventsOfType("gate.held")).toHaveLength(0);
+  expect(await change(1, person)).toHaveProperty("status", "accepted");
+});
+
+test("alternative commands share the original task's cases and evidence", async () => {
+  await shadow({ tasks: [{ type: selection.task, mode: "shadow", alternatives: ["fact.other"] }], minCases: 1 });
+  expect(await send("fact.other", "fact:a", worker)).toHaveProperty("code", "task_restricted");
+  expect(await send("fact.other", "fact:a", worker, "case")).toHaveProperty("status", "accepted");
+  expect(await change(1, worker, "case")).toHaveProperty("code", "invalid_input");
+  expect(await change(1, person, "case")).toMatchObject({ events: [expect.anything(), { data: { matched: false,
+    differences: { type: { proposed: "fact.other", actual: selection.task } } } }] });
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  await send("seat.shadow", selection);
+  await send("fact.other", "fact:a", worker, "next");
+  await send("fact.other", "fact:a", person, "next");
+  expect(await activate()).toHaveProperty("status", "accepted");
+  expect(await send("fact.other", "fact:a", worker, "case")).toHaveProperty("code", "invalid_input");
+  expect(await send("fact.other", "fact:a", worker)).toHaveProperty("status", "accepted");
 });
 
 test("modules cannot append to seat or binding streams", () => {
