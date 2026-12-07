@@ -56,6 +56,9 @@ export function serveHttp(api: Operations, authenticate: (request: Request) => C
   return Bun.serve({ hostname: "localhost", port, maxRequestBodySize: Number.MAX_SAFE_INTEGER,
     error: () => failure(500, "Internal error."),
     async fetch(request, server) {
+      if (request.method === "GET" && new URL(request.url).pathname === "/health") {
+        return new Response(null, { status: 204 });
+      }
       if (!allowAddress(server.requestIP(request)?.address ?? "local")) return failure(429, "Address rate limit exceeded.");
       if (!authenticate(request)) return failure(401, "Unknown caller.");
       const key = createHash("sha256").update(request.headers.get("Authorization") ?? "").digest("hex");

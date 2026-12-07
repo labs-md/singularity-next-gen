@@ -45,6 +45,13 @@
         "@singularity/kernel": "workspace:*",
       },
     },
+    "packages/server": {
+      "name": "@singularity/server",
+      "dependencies": {
+        "@singularity/interface": "workspace:*",
+        "@singularity/kernel": "workspace:*",
+      },
+    },
     "packages/sim": {
       "name": "@singularity/sim",
       "bin": {
@@ -66,6 +73,8 @@
     "@singularity/kernel": ["@singularity/kernel@workspace:packages/kernel"],
 
     "@singularity/modules": ["@singularity/modules@workspace:packages/modules"],
+
+    "@singularity/server": ["@singularity/server@workspace:packages/server"],
 
     "@singularity/sim": ["@singularity/sim@workspace:packages/sim"],
 

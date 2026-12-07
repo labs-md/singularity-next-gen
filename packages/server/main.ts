@@ -1,0 +1,70 @@
+import { join } from "node:path";
+import { runtime } from "../interface/runtime";
+import { serveHttp } from "../interface/http";
+import { accessSpace, backup, checkIdentity, expectedId, initialize, lockSpace, restore } from "./storage";
+
+async function serve(dir: string) {
+  const lock = lockSpace(dir);
+  try {
+    const path = join(dir, "space.db");
+    checkIdentity(path, expectedId(lock));
+    const app = runtime(path);
+    try {
+      const gates = app.kernel.space.subscribe("server.gates", ["gate.held"]);
+      const server = serveHttp(app.api, request => {
+        const auth = request.headers.get("Authorization");
+        return auth?.startsWith("Bearer ") ? app.authenticate(auth.slice(7)) : null;
+      }, Number(process.env.SNG_PORT ?? 3000));
+      console.log("Listening on " + server.url);
+      // Deliver a durable notification for each command awaiting approval.
+      // The sequence lets a log consumer deduplicate after a restart.
+      let running = true;
+      const stop = () => { running = false; };
+      process.once("SIGTERM", stop);
+      process.once("SIGINT", stop);
+      try {
+        while (running) {
+          const next = gates.next();
+          if (next) {
+            await new Promise<void>((resolve, reject) => process.stdout.write(
+              JSON.stringify({ type: next.type, seq: next.seq }) + "\n", err => err ? reject(err) : resolve()));
+            gates.acknowledge(next.seq);
+          } else {
+            await Bun.sleep(100);
+          }
+        }
+      } finally {
+        process.off("SIGTERM", stop);
+        process.off("SIGINT", stop);
+        await server.stop();
+      }
+    } finally { app.close(); }
+  } finally { lock.close(); }
+}
+
+async function main() {
+  process.umask(0o077);
+  const [command, dir, arg, ...extra] = process.argv.slice(2);
+  if (dir && !extra.length) {
+    if (command === "serve" && !arg) return serve(dir);
+    if (command === "init" && !arg) return initialize(dir);
+    if (command === "backup" && arg) return backup(dir, arg);
+    if (command === "restore" && arg) return restore(dir, arg);
+    if (command === "bootstrap" && arg) {
+      const path = join(dir, "space.db");
+      const guard = accessSpace(dir);
+      try {
+        const app = runtime(path);
+        try { app.kernel.bootstrap(arg); } finally { app.close(); }
+      } finally { guard.close(); }
+      return;
+    }
+  }
+  throw new Error("Usage: service init|serve DIR, bootstrap DIR OWNER, or backup|restore DIR BACKUP");
+}
+if (import.meta.main) {
+  try { await main(); } catch (error) {
+    console.error(error instanceof Error ? error.message : "Service failed.");
+    process.exitCode = 1;
+  }
+}

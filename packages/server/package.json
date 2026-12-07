@@ -1,0 +1,9 @@
+{
+  "name": "@singularity/server",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@singularity/interface": "workspace:*",
+    "@singularity/kernel": "workspace:*"
+  }
+}

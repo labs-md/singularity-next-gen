@@ -13,5 +13,5 @@ export function configuredCaller(): Caller {
 export function runtime(path = Bun.env.SNG_SPACE) {
   if (!path) throw new Error("Set SNG_SPACE to the space database path.");
   const kernel = openKernel(path, [crm, erp, knowledge, work]);
-  return { api: operations(kernel), authenticate: kernel.authenticate, close: () => kernel.space.close() };
+  return { kernel, api: operations(kernel), authenticate: kernel.authenticate, close: () => kernel.space.close() };
 }
