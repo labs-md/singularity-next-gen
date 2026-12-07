@@ -24,12 +24,18 @@ export function approvals(borders: readonly Border[]): Check {
       return true;
     });
   }
-  // What a person is asked to approve must be exactly what was submitted.
-  function sameCommand(held: unknown, action: { operation: string; input: unknown; caller: { actor: unknown; principal: unknown } }) {
+  // What a person is asked to approve must be exactly what was submitted: every field of the
+  // command envelope, as the simulator sent it.
+  type Action = { operation: string; input: unknown; caller: { actor: unknown; principal: unknown } };
+  function sameCommand(held: unknown, action: Action) {
     if (!isObject(held) || !isObject(action.input)) return false;
-    return held.id === action.input.id && held.type === action.operation &&
-      canonicalJson(held.input ?? null) === canonicalJson(action.input.input ?? null) &&
-      canonicalJson(held.actor) === canonicalJson(action.caller.actor) && (held.principal ?? null) === (action.caller.principal ?? null);
+    const sent = action.input;
+    const fields = (c: Record<string, unknown>) => ["id", "type", "input", "actor", "principal", "intent", "expects", "expiresAt", "task"]
+      .map(key => c[key] ?? null);
+    try {
+      return canonicalJson(fields(held)) === canonicalJson(fields({ ...sent, type: action.operation,
+        actor: action.caller.actor, principal: action.caller.principal }));
+    } catch { return false; } // A record that is not valid JSON cannot match.
   }
   return {
   name: "border-commands-have-signed-approval",
@@ -50,7 +56,7 @@ export function approvals(borders: readonly Border[]): Check {
     let submitted: unknown;
     let submittedTask = false;
     let heldBorder: { operation: string; gateHeld: boolean } | undefined;
-    let borderAction: { operation: string; input: unknown; caller: { actor: unknown; principal: unknown } } | undefined;
+    let lastAction: { operation: string; input: unknown; caller: { actor: unknown; principal: unknown } } | undefined;
     // A border command for a task in shadow mode is accepted as a proposal: the interaction must
     // then record shadow proposals and nothing else.
     let proposed: { operation: string; proposals: number; other: boolean } | undefined;
@@ -68,7 +74,7 @@ export function approvals(borders: readonly Border[]): Check {
         submitted = isObject(line.input) ? line.input.id : undefined;
         submittedTask = isObject(line.input) && isObject(line.input.task);
         submittedBorder = crosses(line.operation, line.input);
-        borderAction = submittedBorder ? line : undefined;
+        lastAction = line;
         if (typeof submitted === "string") {
           if (submittedBorder) borderCommands.add(submitted);
           else borderCommands.delete(submitted);
@@ -98,12 +104,7 @@ export function approvals(borders: readonly Border[]): Check {
         else proposed.other = true;
       }
       if (heldBorder) {
-        if (type === "gate.held") {
-          heldBorder.gateHeld = true;
-          if (borderAction && isObject(data) && !sameCommand(data.command, borderAction)) {
-            findings.push("Held command differs from what was submitted: " + heldBorder.operation + " at event " + seq);
-          }
-        }
+        if (type === "gate.held") heldBorder.gateHeld = true;
         else findings.push("Held border command changed the space before approval: " + heldBorder.operation + " at event " + seq);
       }
       if (type === "identity.keyregistered" && isObject(data) && typeof data.publicKey === "string") {
@@ -111,6 +112,16 @@ export function approvals(borders: readonly Border[]): Check {
       } else if (type === "identity.keyrevoked" && isObject(data)) {
         keys.delete(JSON.stringify([actor.id, data.device]));
       } else if (type === "gate.held" && isObject(data)) {
+        // A command is held once, in the interaction that submitted it, exactly as submitted. A later
+        // hold record must never replace what the person was first asked to approve.
+        if (held.has(stream)) {
+          findings.push("Command held twice: " + stream + " at event " + seq);
+          continue;
+        }
+        // Holds recorded before a fork were made outside this run and have no action to match.
+        if (!line.historical && (!lastAction || !sameCommand(data.command, lastAction))) {
+          findings.push("Held command differs from what was submitted: " + (lastAction?.operation ?? "no action") + " at event " + seq);
+        }
         held.set(stream, data.command as Command);
       } else if (type === "gate.expired" || type === "gate.refused") {
         closed.add(stream);

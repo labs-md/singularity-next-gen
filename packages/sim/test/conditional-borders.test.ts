@@ -84,7 +84,7 @@ test("a conditional border held and then approved passes", async () => {
   expect(report.passed).toBe(true);
 });
 
-test("a held command that differs from what was submitted is caught, even with a valid signature", async () => {
+test("a held command that differs from what was submitted is caught", async () => {
   const { lines } = await approvedPayout();
   const check = approvals([{ operation, when: input => isObject(input) && input.credit === "cash" }]);
   const tampered: Line[] = lines.map(l => {
@@ -94,4 +94,33 @@ test("a held command that differs from what was submitted is caught, even with a
   });
   expect(check.inspect(lines)).toEqual([]);
   expect(check.inspect(tampered)).toContainEqual(expect.stringMatching(/^Held command differs from what was submitted: movement\.post/));
+});
+
+function rewriteHold(lines: readonly Line[], change: (command: Record<string, unknown>) => Record<string, unknown>) {
+  return lines.map(l => {
+    if (l.kind !== "event" || l.event.type !== "gate.held" || !isObject(l.event.data) || !isObject(l.event.data.command)) return l;
+    return { ...l, event: { ...l.event, data: { ...l.event.data, command: change(l.event.data.command) } } };
+  });
+}
+const check = () => approvals([{ operation, when: input => isObject(input) && input.credit === "cash" }]);
+
+test("a second hold for the same command, written during approval, is caught and never replaces the first", async () => {
+  const { lines } = await approvedPayout();
+  const hold = lines.findIndex(l => l.kind === "event" && l.event.type === "gate.held");
+  const approval = lines.findIndex(l => l.kind === "action" && l.operation === "gate.approve");
+  const first = lines[hold]!;
+  if (first.kind !== "event" || !isObject(first.event.data) || !isObject(first.event.data.command)) throw new Error("Expected a hold");
+  const second: Line = { ...first, event: { ...first.event, seq: 999, data: { ...first.event.data,
+    command: { ...first.event.data.command, input: { debit: "fees", credit: "cash", amount: 5 } } } } };
+  const broken = [...lines.slice(0, approval + 1), second, ...lines.slice(approval + 1)];
+  expect(check().inspect(broken)).toContain("Command held twice: " + first.event.stream + " at event 999");
+});
+
+test("every field a person signs is compared, and a record that is not valid JSON does not stop the check", async () => {
+  const { lines } = await approvedPayout();
+  for (const change of [(c: Record<string, unknown>) => ({ ...c, expiresAt: "2099-01-01T00:00:00.000Z" }),
+    (c: Record<string, unknown>) => ({ ...c, intent: { id: "other" } }), (c: Record<string, unknown>) => ({ ...c, expects: { ledger: 3 } }),
+    (c: Record<string, unknown>) => ({ ...c, input: { ...c.input as object, amount: Number.NaN } })]) {
+    expect(check().inspect(rewriteHold(lines, change))).toContainEqual(expect.stringMatching(/^Held command differs from what was submitted/));
+  }
 });

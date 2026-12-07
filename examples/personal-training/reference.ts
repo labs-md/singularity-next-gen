@@ -143,7 +143,8 @@ export const cash: Check = { name: "studio-disbursements", inspect(lines) {
   for (const l of lines) {
     if (l.kind !== "event" || !isObject(l.event.data)) continue;
     const { type, data, actor, stream, command } = l.event;
-    if (type === "gate.held" && isObject(data.command) && data.command.type === "movement.post") holds.set(stream, data.command.input);
+    // The first hold is what the owner was asked to approve; a later record never replaces it.
+    if (type === "gate.held" && isObject(data.command) && data.command.type === "movement.post" && !holds.has(stream)) holds.set(stream, data.command.input);
     if (type === "session.closed" && data.outcome === "attended") {
       const account = "fee-" + actor.id;
       owed.set(account, (owed.get(account) ?? 0) + 53);

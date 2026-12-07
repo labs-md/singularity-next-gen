@@ -25,6 +25,11 @@ test("independent checks detect broken traces", () => {
   const held: Line = hold.kind === "event" ? { ...hold, event: { ...hold.event, stream: "gate:example" } } : hold;
   expect(cash.inspect([earned, held, event("movement.posted", fee)])).toEqual([]);
   expect(cash.inspect([earned, held, event("movement.posted", { ...fee, amount: 40 })])).toEqual(["Cash left that differs from the approved request"]);
+  // A second hold record for the same command never replaces what the owner was first asked to approve.
+  const smaller = { ...fee, amount: 5 };
+  const rewrite = event("gate.held", { command: { type: "movement.post", input: smaller } });
+  const second: Line = rewrite.kind === "event" ? { ...rewrite, event: { ...rewrite.event, stream: "gate:example" } } : rewrite;
+  expect(cash.inspect([earned, held, second, event("movement.posted", smaller)])).toEqual(["Cash left that differs from the approved request"]);
   const observations: Line[] = ["studio.sessions", "studio.credits"].map(operation => ({
     kind: "result", at, caller, operation, output: { value: operation.endsWith("credits") ? { invented: 2 } : {} },
   }));
