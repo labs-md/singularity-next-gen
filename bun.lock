@@ -20,6 +20,9 @@
     },
     "packages/modules": {
       "name": "@singularity/modules",
+      "dependencies": {
+        "@singularity/kernel": "workspace:*",
+      },
     },
     "packages/sim": {
       "name": "@singularity/sim",
