@@ -30,6 +30,6 @@ export function commandInput(schema: Schema) {
   return object({
     id: string, intent: { anyOf: [object({ id: string }), { type: "null" }] },
     expects: { type: "object", additionalProperties: { type: "integer", minimum: 0 } },
-    expiresAt: string, input: jsonSchema(schema),
+    task: object({ seat: string, type: string, caseId: string }), expiresAt: string, input: jsonSchema(schema),
   }, ["id", "intent", "expects", "input"]);
 }

@@ -11,6 +11,7 @@ export interface Command<Input = unknown> {
   expects: Readonly<Record<string, number>>;
   /** Optional deadline for approving a held command, in ISO UTC format. */
   expiresAt?: string;
+  task?: { seat: string; type: string; caseId: string };
   input: Input;
 }
 

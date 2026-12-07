@@ -38,12 +38,12 @@ export function operations(kernel: Kernel) {
   for (const [name, schema] of kernel.commands) {
     add({ name, permission: name, description: "Submit the " + name + " command to the kernel.",
       inputSchema: commandInput(schema), outputSchema: name === "credential.issue" ? credentialResult : commandResult }, (args, caller) => {
-      const { id, intent, expects, expiresAt, input, ...extra } = args;
+      const { id, intent, expects, expiresAt, task, input, ...extra } = args;
       if (Object.keys(extra).length || typeof id !== "string" || !isObject(expects) ||
           (intent !== null && (!isObject(intent) || typeof intent.id !== "string" || Object.keys(intent).length !== 1)) ||
           (expiresAt !== undefined && typeof expiresAt !== "string")) return invalid("Invalid command envelope.");
       return kernel.intake({ id, intent: intent as Command["intent"], expects: expects as Command["expects"],
-        ...(expiresAt === undefined ? {} : { expiresAt }), input, type: name, actor: caller.actor, principal: caller.principal });
+        ...(task === undefined ? {} : { task: task as Command["task"] }), ...(expiresAt === undefined ? {} : { expiresAt }), input, type: name, actor: caller.actor, principal: caller.principal });
     });
   }
 

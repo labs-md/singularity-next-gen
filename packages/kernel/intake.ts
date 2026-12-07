@@ -1,3 +1,4 @@
+import { seatCommands, seatControl } from "./seats";
 import { administer, AdministrationRefusal, type AdministrationCommand } from "./administration";
 import { EventCatalog } from "./catalog";
 import { authenticateCredential, credentialCommands, manageCredential } from "./credentials";
@@ -8,7 +9,7 @@ import { kernelRecords, registerKernelRecords } from "./records";
 import { openSpace, StreamConflict, type Event, type SpaceOptions } from "./space";
 
 export type RefusalCode = "actor_unknown" | "not_delegated" | "outside_role" | "outside_cap" |
-  "approval_invalid" | "gate_closed" | "intent_inactive" | "stale" | "module_unknown" | "invalid_input" | "refused_by_module";
+  "insufficient_evidence" | "approval_invalid" | "gate_closed" | "intent_inactive" | "stale" | "module_unknown" | "invalid_input" | "refused_by_module";
 export type CommandResult = { status: "accepted"; events: Event[]; token?: string } | { status: "held" } |
   { status: "refused"; code: RefusalCode; message: string };
 
@@ -43,7 +44,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       }
     }
     for (const [type, route] of module.routes) {
-      if (routes.has(type) || isAdministration(type) || credentialCommands.has(type) || type === "gate.approve") throw new Error("Duplicate command type " + type);
+      if (routes.has(type) || seatCommands.has(type) || isAdministration(type) || credentialCommands.has(type) || type === "gate.approve") throw new Error("Duplicate command type " + type);
       routes.set(type, { module, route });
     }
   }
@@ -114,7 +115,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       if (actual !== expected) return refuse("stale", new StreamConflict(stream, expected, actual).message);
     }
     const owned = routes.get(type);
-    if (!owned && !admin && type !== "gate.approve") return refuse("module_unknown", "No module owns this command.");
+    if (!owned && !seatCommands.has(type) && !admin && type !== "gate.approve") return refuse("module_unknown", "No module owns this command.");
     const schema = commands.get(type)!;
     if (typeof command.id !== "string" || !command.id.trim()) return refuse("invalid_input", "Expected a command id.");
     try { validate(schema, command.input, "input"); }
@@ -157,6 +158,8 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
         throw error;
       }
     }
+    const seats = seatControl(space, records, command, intent!.version);
+    if (seatCommands.has(type)) return seats.manage(routes);
     const stream = gateStream(command.id);
     if (!approved && space.streamVersion(stream) > 0) {
       const held = pending(space, command.id);
@@ -169,6 +172,10 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
         return refuse("invalid_input", "Expected an ISO UTC approval deadline.");
       }
     }
+    if (command.task !== undefined && (!isObject(command.task) || Object.keys(command.task).length !== 3 || typeof command.task.seat !== "string" ||
+        typeof command.task.type !== "string" || typeof command.task.caseId !== "string")) return refuse("invalid_input", "Invalid task reference.");
+    const taskDecision = seats.decide(owned!.route);
+    if (taskDecision && typeof taskDecision !== "function") return taskDecision;
     const outcome = owned!.route.run(space, command, approved);
     if ("held" in outcome) {
       if (approved) throw new Error("Approved command was held again");
@@ -179,10 +186,12 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     if ("refusal" in outcome) return refuse("refused_by_module", outcome.refusal);
     const events = outcome.events.map(event => {
       if (!Object.hasOwn(owned!.module.events, event.type)) throw new Error("Module does not own event " + event.type);
-      if (/^(identity|role|delegation|intent|gate|credential):/.test(event.stream)) throw new Error("Reserved kernel stream");
+      if (/^(identity|role|delegation|intent|gate|credential|seat|seat-binding):/.test(event.stream)) throw new Error("Reserved kernel stream");
       return { ...event, actor, principal, intent: { id: command.intent!.id, v: intent!.version }, command: command.id };
     });
-    return { status: "accepted", events: space.appendBatch(events, expects) };
+    const committed = space.appendBatch(events, expects);
+    if (taskDecision) committed.push(taskDecision());
+    return { status: "accepted", events: committed };
   }
 
   // Make a new space usable: its first person, holding the owner role. Only possible on an empty log.
@@ -270,6 +279,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
   }
 
   const commands = new Map(credentialCommands);
+  for (const [name, schema] of seatCommands) commands.set(name, schema);
   for (const [name, properties] of Object.entries(administration)) commands.set(name, { type: "object", properties });
   commands.set("gate.approve", approvalSchema);
   for (const [name, { route }] of routes) commands.set(name, route.schema);

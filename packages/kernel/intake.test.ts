@@ -259,6 +259,26 @@ async function approval(key: CryptoKey, target = held, space = kernel.space.id) 
     input: { held: target.id, device: "device", signature: Buffer.from(bytes).toString("base64") } };
 }
 
+test("a matching border proposal counts only after signed execution and activates only its task", async () => {
+  setup({ type: "role.set", input: { id: "writer", permits: [...permits, "seat.create", "seat.activate"] } });
+  const key = await registerDevice();
+  const task = { seat: "desk", type: "fact.add", caseId: "first" };
+  const create = { ...command, actor: person, type: "seat.create", input: { id: "desk", holder: "a", area: "facts",
+    budget: 0, intents: ["i"], minCases: 1, tasks: ["fact.add", "fact.send"].map(type => ({ type, mode: "shadow" })) } };
+  expect(await kernel.intake(create)).toHaveProperty("status", "accepted");
+  expect(await kernel.intake({ ...held, task })).toMatchObject({ events: [{ type: "shadow.proposed", data: { border: true } }] });
+  const actual = { ...held, actor: person, id: "actual", task };
+  expect(await kernel.intake(actual)).toEqual({ status: "held" });
+  const activate = { ...command, actor: person, id: "switch", type: "seat.activate", input: { id: "desk", task: task.type } };
+  expect(await kernel.intake(activate)).toHaveProperty("code", "insufficient_evidence");
+  expect(await kernel.intake(await approval(key, actual))).toHaveProperty("status", "accepted");
+  kernel.space.close();
+  kernel = open();
+  expect(await kernel.intake(activate)).toHaveProperty("status", "accepted");
+  expect(await kernel.intake({ ...activate, id: "other-task", input: { id: "desk", task: "fact.send" } })).toHaveProperty("code", "insufficient_evidence");
+  expect(await kernel.intake({ ...command, id: "live", input: 11 })).toEqual({ status: "held" });
+});
+
 test("approval survives reopening and executes the held command once under concurrent requests", async () => {
   const key = await registerDevice();
   expect(kernel.intake(held)).toEqual({ status: "held" });

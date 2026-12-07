@@ -1,3 +1,4 @@
+import { seatFields } from "./seats";
 import type { EventCatalog } from "./catalog";
 import type { Schema } from "./json";
 import type { Actor, Space } from "./space";
@@ -30,6 +31,7 @@ const credentialIssued: Schema = { type: "object", properties: {
 const strings: Schema = { type: "array", items: string };
 const intentFields = { goal: string, why: string, check: string, owner: string, whatWouldChange: string };
 const fields = {
+  ...seatFields,
   "gate.held": { command: { type: "json" } },
   "gate.approved": { device: string, signature: string },
   "gate.refused": { code: string },

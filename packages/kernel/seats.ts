@@ -1,0 +1,115 @@
+import { canonicalJson, type Schema } from "./json";
+import type { Command, ModuleRoute } from "./modules";
+import type { CommandResult } from "./intake";
+import type { kernelRecords } from "./records";
+import type { Event, Space } from "./space";
+
+const string = { type: "string" } as const;
+const number = { type: "number" } as const;
+const flag = { type: "boolean" } as const;
+const json = { type: "json" } as const;
+const strings = { type: "array", items: string } as const;
+const task = { type: "object", properties: { type: string, mode: { type: "enum", values: ["manual", "shadow"] } } } as const;
+const definition = { id: string, area: string, intents: strings, budget: number, holder: string,
+  tasks: { type: "array", items: task }, minCases: number, minAgreement: number } as const;
+const selection = { id: string, task: string };
+export const seatCommands = new Map<string, Schema>([
+  ["seat.create", { type: "object", properties: definition, optional: ["minCases", "minAgreement"] }],
+  ...["seat.shadow", "seat.activate"].map((type): [string, Schema] => [type, { type: "object", properties: selection }]),
+]);
+export const seatFields = {
+  "seat.created": definition, "seat.bound": selection, "seat.shadowed": selection, "seat.activated": selection,
+  "shadow.proposed": { task: string, caseId: string, proposal: json, border: flag },
+  "shadow.compared": { task: string, caseId: string, matched: flag, differences: json, wrongBorder: flag },
+};
+type Definition = { id: string; area: string; holder: string; intents: string[]; budget: number;
+  tasks: { type: string; mode: "manual" | "shadow" }[]; minCases: number; minAgreement: number };
+type SeatInput = Omit<Definition, "minCases" | "minAgreement"> & { minCases?: number; minAgreement?: number };
+type Case = { caseId: string };
+const binding = (holder: string, task: string) => "seat-binding:" + JSON.stringify([holder, task]);
+function invalid(message: string): CommandResult { return { status: "refused", code: "invalid_input", message }; }
+export function seatControl(space: Space, records: ReturnType<typeof kernelRecords>, command: Command, version: number) {
+  const { actor, principal } = command;
+  function record(stream: string, type: string, data: unknown) {
+    return space.append({ stream, type, v: 1, data, actor, principal,
+      intent: { id: command.intent!.id, v: version }, command: command.id }, {});
+  }
+  function manage(routes: ReadonlyMap<string, unknown>): CommandResult {
+    if (actor.kind !== "person") return { status: "refused", code: "outside_role", message: "Only a person may manage seats." };
+    const { id, task } = command.input as { id: string; task: string };
+    const stream = "seat:" + id;
+    if (command.type === "seat.create") {
+      const seat = { minCases: 20, minAgreement: 0.95, ...command.input as SeatInput };
+      const holder = records.identity(seat.holder);
+      if (!id.trim() || !seat.area.trim() || space.streamVersion(stream) || seat.budget < 0) return invalid("Invalid or existing seat.");
+      if (!holder?.active || !["person", "agent"].includes(holder.kind)) return invalid("Expected an active person or agent.");
+      if (!seat.intents.includes(command.intent!.id) || !seat.intents.every(i => records.intent(i)?.active)) return invalid("Expected active seat intents.");
+      if (!Number.isSafeInteger(seat.minCases) || seat.minCases < 1 || seat.minAgreement < 0 || seat.minAgreement > 1) return invalid("Invalid evidence thresholds.");
+      if (!seat.tasks.length || new Set(seat.tasks.map(t => t.type)).size !== seat.tasks.length ||
+          seat.tasks.some(t => !routes.has(t.type) || space.streamVersion(binding(seat.holder, t.type)))) return invalid("Unknown or conflicting seat task.");
+      return { status: "accepted", events: [record(stream, "seat.created", seat), ...seat.tasks.map(t =>
+        record(binding(seat.holder, t.type), "seat.bound", { id, task: t.type }))] };
+    }
+    const state = taskState(id, task);
+    if (!state || !state.definition.intents.includes(command.intent!.id)) return invalid("Unknown task for this intent.");
+    if (command.type === "seat.shadow" && state.mode === "manual") {
+      return { status: "accepted", events: [record(stream, "seat.shadowed", { id, task })] };
+    }
+    if (command.type !== "seat.activate" || state.mode !== "shadow") return invalid("Unexpected task mode.");
+    const comparisons = state.history.filter(e => e.type === "shadow.compared").map(e => e.data as { caseId: string; matched: boolean; wrongBorder: boolean });
+    const { minCases, minAgreement } = state.definition;
+    const compared = new Set(comparisons.map(c => c.caseId));
+    if (comparisons.length < minCases || comparisons.filter(c => c.matched).length / comparisons.length < minAgreement ||
+        comparisons.some(c => c.wrongBorder) || state.history.some(e => e.type === "shadow.proposed" &&
+          (e.data as { border: boolean }).border && !compared.has((e.data as Case).caseId))) {
+      return { status: "refused", code: "insufficient_evidence", message: "Shadow evidence does not meet this seat's thresholds." };
+    }
+    return { status: "accepted", events: [record(stream, "seat.activated", { id, task })] };
+  }
+  function taskState(id: string, type: string) {
+    const events = space.read({ stream: "seat:" + id });
+    const definition = events[0]?.data as Definition | undefined;
+    const initial = definition?.tasks.find(t => t.type === type);
+    if (!definition || !initial) return;
+    const history = events.filter(e => (e.data as { task?: string }).task === type);
+    const change = history.findLast(e => ["seat.activated", "seat.shadowed"].includes(e.type));
+    const mode = change ? (change.type === "seat.activated" ? "live" : "shadow") : initial.mode;
+    return { definition, mode, history };
+  }
+  function decide(route: ModuleRoute): CommandResult | (() => Event) | undefined {
+    const ref = command.task;
+    if (!ref && actor.kind === "person") return;
+    const bound = space.read({ stream: binding(actor.id, command.type) })[0]?.data as { id: string } | undefined;
+    if (!ref && !bound) return;
+    const id = ref?.seat ?? bound!.id;
+    const type = ref?.type ?? command.type;
+    const state = taskState(id, type);
+    if (!state || !state.definition.intents.includes(command.intent!.id)) return invalid("Unknown task for this intent.");
+    if (actor.kind !== "person" && (bound?.id !== id || type !== command.type || state.definition.holder !== actor.id)) return invalid("Wrong task holder.");
+    if (actor.kind !== "person" && state.mode === "manual") return invalid("This task requires a person.");
+    const events = ref ? state.history.filter(e => (e.data as Case).caseId === ref.caseId) : [];
+    const prior = events.find(e => e.type === "shadow.proposed");
+    if (state.mode !== "shadow" && !prior) return;
+    if (state.mode === "live" && prior && actor.kind !== "person") return invalid("This case already has a proposal.");
+    if (!ref?.caseId.trim()) return invalid("A shadow task needs a case id.");
+    const fields = { task: type, caseId: ref.caseId };
+    const stream = "seat:" + id;
+    const proposal = { type: command.type, input: command.input, expects: command.expects, expiresAt: command.expiresAt ?? null };
+    if (actor.kind !== "person") {
+      if (events.length) return invalid("This case already has a proposal.");
+      const outcome = route.run(space, command);
+      return { status: "accepted", events: [record(stream, "shadow.proposed", { ...fields, proposal, border: "held" in outcome })] };
+    }
+    if (!prior || events.length !== 1 || prior.intent?.id !== command.intent!.id || prior.principal !== actor.id) {
+      return invalid("Expected an open proposal for this person and intent.");
+    }
+    const { proposal: expected, border } = prior.data as { proposal: Record<string, unknown>; border: boolean };
+    const differences: Record<string, { proposed: unknown; actual: unknown }> = {};
+    for (const [key, actual] of Object.entries(proposal)) {
+      if (canonicalJson(expected[key]) !== canonicalJson(actual)) differences[key] = { proposed: expected[key], actual };
+    }
+    const matched = Object.keys(differences).length === 0;
+    return () => record("seat:" + ref.seat, "shadow.compared", { task: ref.type, caseId: ref.caseId, matched, differences, wrongBorder: border && !matched });
+  }
+  return { manage, decide };
+}
