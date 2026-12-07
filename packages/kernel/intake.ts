@@ -246,7 +246,11 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       // Only a decision that changed the space is final, including a refusal that closed a held
       // command. A refusal that changed nothing is not stored: a retry is decided again against the
       // facts at that moment, and unknown callers write nothing.
-      if (result.status !== "refused" || space.head() !== before) space.saveCommandReceipt(command.id, content, JSON.stringify(result));
+      if (result.status !== "refused" || space.head() !== before) {
+        // A credential's secret is returned once and never stored, not even in the retry receipt.
+        const { token: _secret, ...kept } = result as CommandResult & { token?: string };
+        space.saveCommandReceipt(command.id, content, JSON.stringify(kept));
+      }
       return result;
     });
   }

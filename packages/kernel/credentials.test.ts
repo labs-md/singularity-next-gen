@@ -61,3 +61,24 @@ test("credentials follow the holder, delegation, expiry and revocation", async (
     rmSync(dir, { recursive: true });
   }
 });
+
+test("a credential's secret never reaches the space files, and a retry does not return it", async () => {
+  const { readdirSync, readFileSync } = await import("node:fs");
+  const dir = mkdtempSync(join(tmpdir(), "sng-secret-"));
+  const kernel = openKernel(join(dir, "test.db"), []);
+  try {
+    kernel.bootstrap("owner");
+    const issue = { id: "issue-1", type: "credential.issue", input: { id: "mine", identity: "owner" },
+      actor: { kind: "person", id: "owner" } as const, principal: null, intent: null, expects: {} };
+    const first = await kernel.intake(issue);
+    if (first.status !== "accepted" || !first.token) throw new Error("Expected a token");
+    const secret = Buffer.from(first.token.split(".")[1]!);
+    const retry = await kernel.intake(issue);
+    expect(retry).toMatchObject({ status: "accepted" });
+    expect(JSON.stringify(retry)).not.toContain(first.token);
+    kernel.space.close();
+    for (const file of readdirSync(dir)) expect(readFileSync(join(dir, file)).includes(secret)).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
