@@ -101,7 +101,7 @@ export class SpaceContext implements ContextSource {
 
   subscribe(types: readonly string[], receive: (event: SourceEvent) => void | Promise<void>) {
     if (!types.length) return () => {};
-    const cursor = this.kernel.space.subscribe("context:" + crypto.randomUUID(), types, true);
+    const cursor = this.kernel.space.subscribeLive(crypto.randomUUID(), types, true);
     let active = true;
     let pending: Promise<void> | undefined;
     async function deliver() {
@@ -120,11 +120,13 @@ export class SpaceContext implements ContextSource {
     const stop = () => {
       if (!active) return;
       active = false;
+      detach();
       this.stops.delete(stop);
       clearInterval(timer);
       this.deliveries.delete(drain);
       cursor.remove();
     };
+    const detach = this.kernel.space.onClose(stop);
     this.stops.add(stop);
     return stop;
   }

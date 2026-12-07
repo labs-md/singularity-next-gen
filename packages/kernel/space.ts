@@ -188,6 +188,8 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
       return { journalMode: journal_mode, synchronous: (["off", "normal", "full", "extra"] as const)[synchronous] };
     }
 
+    const closeListeners = new Set<() => void>();
+
     function latest({ hash, prev, ...event }: Event) {
       return { ...event, ...catalog.latest(event.type, event.v, event.data) };
     }
@@ -218,7 +220,12 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
         db.run("INSERT INTO command_receipts VALUES (?, ?, ?)", [id, content, result]);
       },
       // Subscribers, like projections, see every event at its latest version.
-      subscribe: subscriptions(db, event => latest(event)),
+      subscribe: subscriptions(db, latest),
+      subscribeLive: subscriptions(db, latest, true),
+      onClose(listener: () => void) {
+        closeListeners.add(listener);
+        return () => closeListeners.delete(listener);
+      },
       // Keep intake checks and the resulting append on the same writable snapshot.
       transaction<T>(run: () => T): T { return db.transaction(run).immediate(); },
       append(input: EventInput, expects: Readonly<Record<string, number>> = {}) {
@@ -229,7 +236,11 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
       },
       // Projection events have upcast data. Hashes belong only to stored envelopes.
       readLatest(range?: Parameters<typeof read>[0]) { return read(range).map(latest); },
-      close() { db.close(); },
+      close() {
+        for (const listener of closeListeners) listener();
+        closeListeners.clear();
+        db.close();
+      },
     };
   } catch (error) {
     db.close();
