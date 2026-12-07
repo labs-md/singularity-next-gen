@@ -55,13 +55,17 @@ const pages: Projection<Map<string, Page>> = {
   },
 };
 
+// One answer for a missing page, a page the caller cannot read and a move that would nest a page
+// inside itself, so placing pages reveals nothing about pages the caller cannot see.
+const placementRefusal = "Cannot place the page there.";
+
 function createPage(index: Map<string, Page>, input: { id: string; title: string; body: string; readRoles: string[]; parent?: string }) {
   if (!input.id.trim() || !input.title.trim()) return { refusal: "Expected a page id and title." };
   if (index.has(input.id)) return { refusal: "Page already exists." };
   const { parent, ...data } = input;
   const result = record("page.created", "page:" + input.id, data);
   if (parent !== undefined) {
-    if (!index.has(parent)) return { refusal: "Unknown parent." };
+    if (!index.has(parent)) return { refusal: placementRefusal };
     result.events.push(...record("page.moved", "page:" + input.id, { id: input.id, parent }).events);
   }
   return result;
@@ -89,10 +93,10 @@ export const knowledge = defineModule({
     } },
     "page.move": { schema: location, decide({ pages }, { input }) {
       const { id, parent } = input;
-      if (!pages.has(id)) return { refusal: "Unknown page." };
-      if (parent !== undefined && !pages.has(parent)) return { refusal: "Unknown parent." };
+      if (!pages.has(id)) return { refusal: placementRefusal };
+      if (parent !== undefined && !pages.has(parent)) return { refusal: placementRefusal };
       for (let ancestor = parent; ancestor !== undefined; ancestor = pages.get(ancestor)!.parent) {
-        if (ancestor === id) return { refusal: "A page cannot contain itself." };
+        if (ancestor === id) return { refusal: placementRefusal };
       }
       if (pages.get(id)!.parent === parent) return { refusal: "Page already has that location." };
       return record("page.moved", "page:" + id, input);
@@ -148,6 +152,23 @@ export function readPage(space: Space, id: string, actor: Actor, principal: stri
   });
 }
 
+// Placing a page needs read access to the page and to its new parent; the module's decision runs
+// only when both are readable, so a hidden page answers exactly like a missing one.
+function readable(space: Space, command: { actor: Actor; principal: string | null }, ids: readonly (string | undefined)[]) {
+  const permits = pageVisibility(space, command.actor, command.principal);
+  const index = rebuild(space, pages);
+  return ids.every(id => id === undefined || (!!permits && !!index.get(id) && permits(index.get(id)!.readRoles)));
+}
+for (const name of ["page.move", "page.create"] as const) {
+  const route = knowledge.routes.get(name)!;
+  knowledge.routes.set(name, { ...route, run(space, command, approved) {
+    const input = command.input as { id: string; parent?: string };
+    const ids = name === "page.move" ? [input.id, input.parent] : [input.parent];
+    if (!readable(space, command, ids)) return { refusal: placementRefusal };
+    return route.run(space, command, approved);
+  } });
+}
+
 // Intake holds the write lock while the route checks access and copies the revision.
 const copyInput = { ...object({ id: string, template: string, readRoles: strings, parent: string }), optional: ["parent"] } as const;
 knowledge.routes.set("page.fromtemplate", {
@@ -157,6 +178,7 @@ knowledge.routes.set("page.fromtemplate", {
     const index = rebuild(space, pages);
     const page = index.get(template);
     if (!page || !pageVisibility(space, command.actor, command.principal)?.(page.readRoles)) return { refusal: "Template unavailable." };
+    if (!readable(space, command, [destination.parent])) return { refusal: placementRefusal };
     const { title, body, version } = page.history.at(-1)!;
     const created = createPage(index, { ...destination, title, body });
     if ("refusal" in created) return created;
@@ -197,9 +219,16 @@ knowledge.queries.set("page.search", {
         const text = body.toLowerCase();
         let score = 0;
         for (const term of terms) score += Number(heading.includes(term)) * 2 + Number(text.includes(term));
-        if (score) hits.push({ id, title, score, snippet: body.slice(0, 160) });
+        if (score) hits.push({ id, title, score, snippet: snippet(body, text, terms) });
       }
       return hits.sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1));
     });
   },
 });
+
+// The text around the first matching word, cut on whole characters.
+function snippet(body: string, text: string, terms: readonly string[]) {
+  const found = terms.map(term => text.indexOf(term)).filter(at => at >= 0);
+  const start = Math.max(0, (found.length ? Math.min(...found) : 0) - 40);
+  return Array.from(body).slice(start, start + 160).join("");
+}

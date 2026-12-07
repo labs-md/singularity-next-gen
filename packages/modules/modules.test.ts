@@ -377,6 +377,35 @@ test("copies one readable template revision and filters references to it", async
   expect(browse({ parent: page.id })).toEqual([]);
 });
 
+test("placing pages reveals nothing about pages the caller cannot read", async () => {
+  const actor = { kind: "person", id: "placer" } as const;
+  await accept("identity.register", actor);
+  await accept("role.set", { id: "staff", permits: ["page.read", "page.create", "page.move", "page.fromtemplate"] });
+  await accept("identity.assign", { id: actor.id, roles: ["staff"] });
+  await accept("page.create", { ...page, id: "shared", readRoles: ["staff"] });
+  await accept("page.create", { ...page, id: "hidden", readRoles: ["owner"] });
+  await accept("page.create", { ...page, id: "inner", readRoles: ["owner"], parent: "hidden" });
+  const refusal = async (type: string, input: object) => {
+    const before = kernel.space.read().length;
+    const result = await send(type, input, { actor });
+    expect(kernel.space.read()).toHaveLength(before);
+    return result.status === "refused" ? result.message : "accepted";
+  };
+  const answers = [
+    await refusal("page.move", { id: "hidden", parent: "shared" }),
+    await refusal("page.move", { id: "shared", parent: "hidden" }),
+    await refusal("page.move", { id: "shared", parent: "missing" }),
+    await refusal("page.move", { id: "missing" }),
+    await refusal("page.create", { ...page, id: "under-hidden", readRoles: ["staff"], parent: "hidden" }),
+    await refusal("page.fromtemplate", { id: "copy", template: "shared", readRoles: ["staff"], parent: "hidden" }),
+  ];
+  // A hidden page answers exactly like a missing one, and no event is written.
+  expect(new Set(answers)).toEqual(new Set(["Cannot place the page there."]));
+  // A loop among readable pages gets the same answer as everything else.
+  await accept("page.create", { ...page, id: "child", readRoles: ["staff"], parent: "shared" }, { actor });
+  expect(await refusal("page.move", { id: "shared", parent: "child" })).toBe("Cannot place the page there.");
+});
+
 test("search scores distinct terms and breaks ties by page id", async () => {
   const body = "reset " + "x".repeat(200);
   for (const id of ["z", "a"]) await accept("page.create", { ...page, id, title: "Reset Guide", body });
