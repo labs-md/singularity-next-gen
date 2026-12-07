@@ -187,8 +187,9 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
       const outcome = route.run(space, command);
       const wouldHold = "held" in outcome;
       // An alternative has its own input schema. Never run it through the original route.
-      const border = wouldHold || (command.type !== type && routes.get(type)?.route.mayHold !== false);
-      return { status: "accepted", events: [record(stream, "shadow.proposed", { ...fields, proposal: { ...proposal, wouldHold }, border })] };
+      const border = wouldHold || route.mayHold !== false || routes.get(type)?.route.mayHold !== false;
+      const refused = "refusal" in outcome;
+      return { status: "accepted", events: [record(stream, "shadow.proposed", { ...fields, proposal: { ...proposal, wouldHold, refused }, border })] };
     }
     if (!prior || !openForPerson(events) || !state.window.includes(prior)) {
       return invalid("Expected an open proposal for this person and intent.");
@@ -196,9 +197,10 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     const { proposal: expected, border } = prior.data as { proposal: Record<string, unknown>; border: boolean };
     const differences: Record<string, { proposed: unknown; actual: unknown }> = {};
     for (const [key, actual] of Object.entries(proposal)) {
-      if (key === "expiresAt" && !(approved && (expected.wouldHold ?? border))) continue;
+      if (key === "expiresAt" && !approved) continue;
       if (canonicalJson(expected[key]) !== canonicalJson(actual)) differences[key] = { proposed: expected[key], actual };
     }
+    if (border && expected.refused === true) differences.outcome = { proposed: "refused", actual: "executed" };
     const matched = Object.keys(differences).length === 0;
     return () => record("seat:" + ref.seat, "shadow.compared", { task: ref.type, caseId: ref.caseId, matched, differences, wrongBorder: (border || approved) && !matched });
   }

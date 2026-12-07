@@ -4,11 +4,11 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { defineModule, openKernel, seatUsage, type Command } from "./index";
 
-const facts = defineModule({ name: "facts", projections: {},
+const facts = defineModule({ name: "facts", projections: { ready: { init: () => false, apply: (ready: boolean, event) => ready || event.type === "fact.changed" } },
   events: { "fact.changed": { v: 1, schema: { type: "number" } } },
   commands: { "fact.other": { schema: { type: "string" }, decide: (_, cmd) => ({
     events: [{ stream: cmd.input, type: "fact.changed", v: 1, data: 1 }] }) }, "fact.change": { schema: { type: "number" }, border: (_, cmd) => cmd.input > 10,
-    decide: (_, cmd) => cmd.input < 0 ? { refusal: "Negative fact." } :
+    decide: (state, cmd) => cmd.input < 0 && !state.ready ? { refusal: "Negative fact." } :
       { events: [{ stream: "fact:a", type: "fact.changed", v: 1, data: cmd.input }] } } },
 });
 const person = { id: "owner", kind: "person" } as const;
@@ -20,9 +20,9 @@ let kernel: ReturnType<typeof openKernel>;
 let serial: number;
 let day: number;
 let dir: string;
-function send(type: string, input: unknown, actor: Command["actor"] = person, caseId?: string) {
+function send(type: string, input: unknown, actor: Command["actor"] = person, caseId?: string, taskType = selection.task) {
   return kernel.intake({ id: String(++serial), type, input, actor, principal: actor.kind === "person" ? null : person.id,
-    expects: {}, intent: { id: "i" }, ...(caseId ? { task: { seat: "desk", type: selection.task, caseId } } : {}) });
+    expects: {}, intent: { id: "i" }, ...(caseId ? { task: { seat: "desk", type: taskType, caseId } } : {}) });
 }
 function change(value: number, actor: Command["actor"], id?: string) { return send(selection.task, value, actor, id); }
 function activate() { return send("seat.activate", selection); }
@@ -68,21 +68,22 @@ test("shadow proposals are case-specific and only completed personal commands su
   expect(kernel.space.streamVersion("fact:a")).toBe(0);
   expect(await change(2, person, "a")).toMatchObject({ status: "accepted", events: [expect.anything(), expect.objectContaining({
     type: "shadow.compared", data: { task: selection.task, caseId: "a", matched: false,
-      differences: { input: { proposed: 1, actual: 2 } }, wrongBorder: false } })] });
+      differences: { input: { proposed: 1, actual: 2 } }, wrongBorder: true } })] });
   expect(await change(2, person, "a")).toHaveProperty("code", "invalid_input");
   await send("delegation.revoke", { agent: "worker", principal: "owner" });
   expect(await change(1, worker, "b")).toHaveProperty("code", "not_delegated");
 });
 test("default activation needs twenty compared cases and at least 95 percent agreement", async () => {
-  await shadow();
+  await shadow({ tasks: [{ type: "fact.other", mode: "shadow" }, ...definition.tasks] });
+  const promote = () => send("seat.activate", { ...selection, task: "fact.other" });
   for (let i = 1; i <= 20; i++) {
-    await change(1, worker, String(i));
-    await change(i === 1 ? 2 : 1, person, String(i));
-    if (i === 19) expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+    await send("fact.other", "fact:a", worker, String(i), "fact.other");
+    await send("fact.other", i === 1 ? "fact:b" : "fact:a", person, String(i), "fact.other");
+    if (i === 19) expect(await promote()).toHaveProperty("code", "insufficient_evidence");
   }
   expect(await send("seat.activate", selection, worker)).toHaveProperty("code", "outside_role");
-  expect(await activate()).toHaveProperty("status", "accepted");
-  expect(await change(12, worker, "live")).toHaveProperty("status", "held");
+  expect(await promote()).toHaveProperty("status", "accepted");
+  expect(await send("fact.other", "fact:a", worker)).toHaveProperty("status", "accepted");
   expect(kernel.space.streamVersion("fact:a")).toBe(20);
 });
 test("a mismatch below the agreement threshold prevents activation", async () => {
@@ -126,6 +127,7 @@ test("an explicitly closed border proposal blocks activation until a new window"
   expect(await send("seat.shadow", selection)).toMatchObject({ events: [{ type: "seat.shadowed" }] });
   expect(await activate()).toHaveProperty("code", "insufficient_evidence");
   await change(1, worker, "new");
+  await change(1, person, "new");
   expect(await activate()).toHaveProperty("status", "accepted");
 });
 
@@ -161,26 +163,28 @@ test("an intent change never erases a wrong border proposal; only a person's sea
 });
 
 test("an agent's intent edit cannot restart the agreement count", async () => {
-  await send("delegation.grant", { agent: "worker", principal: "owner", cap: [selection.task, "seat.activate", "intent.change"] });
-  await shadow({ minCases: 2, minAgreement: 0.6 });
+  await send("delegation.grant", { agent: "worker", principal: "owner", cap: ["fact.other", selection.task, "seat.activate", "intent.change"] });
+  await shadow({ minCases: 2, minAgreement: 0.6, tasks: [{ type: "fact.other", mode: "shadow" }, ...definition.tasks] });
+  const sample = (value: number, actor: Command["actor"], id: string) => send("fact.other", "fact:" + value, actor, id, "fact.other");
+  const promote = () => send("seat.activate", { ...selection, task: "fact.other" });
   for (const caseId of ["x", "y", "z"]) {
-    await change(1, worker, caseId);
-    await change(2, person, caseId);
+    await sample(1, worker, caseId);
+    await sample(2, person, caseId);
   }
   const intent = { id: "i", goal: "Measure", why: "Check", check: "Count", owner: "owner", whatWouldChange: "Evidence" };
   expect(await send("intent.change", intent, worker)).toHaveProperty("status", "accepted");
   for (const caseId of ["a", "b"]) {
-    await change(1, worker, caseId);
-    await change(1, person, caseId);
+    await sample(1, worker, caseId);
+    await sample(1, person, caseId);
   }
-  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  expect(await promote()).toHaveProperty("code", "insufficient_evidence");
   // A person's edit does restart it.
   expect(await send("intent.change", { ...intent, goal: "Measure again" })).toHaveProperty("status", "accepted");
   for (const caseId of ["c", "d"]) {
-    await change(1, worker, caseId);
-    await change(1, person, caseId);
+    await sample(1, worker, caseId);
+    await sample(1, person, caseId);
   }
-  expect(await activate()).toHaveProperty("status", "accepted");
+  expect(await promote()).toHaveProperty("status", "accepted");
 });
 
 test("a historical comparison cannot supply a match for a different window", async () => {
@@ -345,4 +349,24 @@ test("an alternative for a task with a border rule needs an exact personal match
   expect(await activate()).toHaveProperty("code", "insufficient_evidence");
   expect(await change(1, person, "case")).toMatchObject({ events: [expect.anything(), { data: { matched: false, wrongBorder: true } }] });
   expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+});
+
+test("a refused border stays unmatched even if the same input later succeeds", async () => {
+  await shadow({ minCases: 1, minAgreement: 0 });
+  expect(await change(-1, worker, "refused")).toMatchObject({ events: [{ data: { border: true } }] });
+  expect(kernel.space.streamVersion("fact:a")).toBe(0);
+  await change(1, person);
+  expect(await change(-1, person, "refused")).toMatchObject({ events: [expect.anything(), { data: { matched: false, wrongBorder: true } }] });
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  await send("seat.shadow", selection);
+  await change(1, worker, "fresh");
+  await change(1, person, "fresh");
+  expect(await activate()).toHaveProperty("status", "accepted");
+});
+
+test.each(["fact.other", "fact.change"])("a conditional route counts as a border under task %s", async type => {
+  await send("seat.create", { ...definition, tasks: [{ type, alternatives: [type === "fact.change" ? "fact.other" : "fact.change"], mode: "shadow" }] });
+  const proposal = { id: "sample", type: "fact.change", input: 1, actor: worker, principal: person.id,
+    expects: {}, intent: { id: "i" }, task: { seat: "desk", type, caseId: "sample" } };
+  expect(await kernel.intake(proposal)).toMatchObject({ events: [{ data: { border: true } }] });
 });
