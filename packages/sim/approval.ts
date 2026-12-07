@@ -21,21 +21,30 @@ export function approvals(borders: readonly string[]): Check {
     const closed = new Set<string>();
     const executed = new Set<string>();
     const findings: string[] = [];
+    // What the simulator saw itself, independent of the ids the system writes: when a border
+    // command is answered "held", that interaction must record a hold and nothing else.
+    let heldBorder: { operation: string; gateHeld: boolean } | undefined;
     function endInteraction() {
       for (const id of executed) findings.push("Held command executed without approval: " + id);
       executed.clear();
+      if (heldBorder && !heldBorder.gateHeld) findings.push("Border command answered held without a hold event: " + heldBorder.operation);
+      heldBorder = undefined;
     }
     for (const line of lines) {
       if (line.kind === "action") {
         endInteraction();
         if (isObject(line.input) && typeof line.input.id === "string") operationOf.set(line.input.id, line.operation);
       }
-      if (line.kind === "result" && crosses.has(line.operation) &&
-          isObject(line.output) && line.output.status === "accepted") {
-        findings.push("Border command accepted without a hold: " + line.operation);
+      if (line.kind === "result" && crosses.has(line.operation) && isObject(line.output)) {
+        if (line.output.status === "accepted") findings.push("Border command accepted without a hold: " + line.operation);
+        if (line.output.status === "held") heldBorder = { operation: line.operation, gateHeld: false };
       }
       if (line.kind !== "event") continue;
       const { type, stream, actor, data, command, spaceId, seq } = line.event;
+      if (heldBorder) {
+        if (type === "gate.held") heldBorder.gateHeld = true;
+        else findings.push("Held border command changed the space before approval: " + heldBorder.operation + " at event " + seq);
+      }
       if (type === "identity.keyregistered" && isObject(data) && typeof data.publicKey === "string") {
         keys.set(JSON.stringify([actor.id, data.device]), data.publicKey);
       } else if (type === "identity.keyrevoked" && isObject(data)) {

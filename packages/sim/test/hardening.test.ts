@@ -18,6 +18,37 @@ test("a border acceptance fails even if the system erases or rewrites event comm
   }
 });
 
+test("a held border command fails even if the system erases or rewrites the ids of what it ran", async () => {
+  const { lines } = await run(world, scenarios[0]);
+  const held = lines.findIndex(l => l.kind === "result" && l.operation === "signal.send");
+  const sent = lines.find(l => l.kind === "event" && l.event.type === "signal.sent");
+  if (held < 0 || sent?.kind !== "event") throw new Error("The scenario must hold signal.send and later send it");
+  for (const command of [null, "different"]) {
+    for (const keepHold of [true, false]) {
+      // The system answers "held" but runs the command in the same interaction, under another id.
+      const leaked: Line = { ...sent, event: { ...sent.event, command } };
+      const broken = lines.filter(l => l !== sent && (keepHold || l.kind !== "event" || l.event.type !== "gate.held"));
+      broken.splice(broken.indexOf(lines[held]!) + 1, 0, leaked);
+      expect(approvals(world.borders).inspect(broken)).toContain(
+        "Held border command changed the space before approval: signal.send at event " + sent.event.seq);
+    }
+  }
+});
+
+test("a runaway actor cannot starve the process after the run closes", async () => {
+  let spins = 0;
+  let stop = false;
+  const result = await run({ ...quiet, stepLimits: { realMs: 50 } }, { ...empty, steps: [{
+    actor: "owner", run(ctx) { void (async () => { while (!stop) { spins++; await ctx.call("gate.held", {}); } })(); },
+  }] });
+  expect(result.report.passed).toBe(false);
+  // A timer still fires after the run, so the command line can print its report and exit.
+  const before = spins;
+  await new Promise(resolve => setTimeout(resolve, 20));
+  stop = true;
+  expect(spins).toBeGreaterThan(before);
+});
+
 test("detached call chains finish before the next step and keep their reactions", async () => {
   const seen: string[] = [];
   const result = await run({ ...quiet, actors: [actor("observer", {
@@ -25,6 +56,8 @@ test("detached call chains finish before the next step and keep their reactions"
   })] }, { ...empty, steps: [
     { actor: "owner", run(ctx) {
       void (async () => {
+        // Start late, after several promise turns, so only draining the chain can catch it.
+        for (let turn = 0; turn < 5; turn++) await Promise.resolve();
         for (const id of ["one", "two", "three"]) {
           await ctx.command("role.set", { id, permits: [] });
         }

@@ -44,7 +44,8 @@ export function port(api: Operations, observer: Caller, record: (item: Item) => 
     },
     call(caller: Caller, operation: string, input: unknown) {
       const refused = { status: "refused", code: "run_closed" };
-      if (closed) return Promise.resolve(refused);
+      // A late call still yields to the event loop, so a runaway actor cannot starve the process.
+      if (closed) return new Promise(resolve => setImmediate(() => resolve(refused)));
       ++outstanding;
       ++started;
       const interaction = pending.then(async () => {

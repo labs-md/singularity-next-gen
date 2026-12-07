@@ -61,7 +61,10 @@ test("repeat a scenario including a refusal and a signed approval", async () => 
     // A kernel that let the border command skip the gate entirely: no held, no approval.
     const skippedGate = first.lines.filter(l => l.kind !== "event" || !l.event.type.startsWith("gate."));
     expect(signedRelease.inspect(skippedGate)).toEqual([]);
-    expect(approvals(["signal.send"]).inspect(skippedGate)).toHaveLength(1);
+    expect(approvals(["signal.send"]).inspect(skippedGate)).toEqual([
+      "Border command answered held without a hold event: signal.send",
+      expect.stringMatching(/^Border command ran without a signed approval: /),
+    ]);
     expect(approvals(["signal.send"]).inspect(first.lines)).toEqual([]);
     const broken: Line[] = [{ kind: "event", at: event.at, event: { ...event, intent: null } }];
     expect(eventIntent.inspect(broken)).toEqual(["Missing intent on event " + event.seq]);
