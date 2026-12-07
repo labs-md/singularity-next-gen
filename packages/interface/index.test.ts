@@ -139,6 +139,12 @@ async function session(transport: "cli" | "http" | "mcp") {
     await command("identity.assign", { id: "reader", roles: ["reader"] });
     expect((await call("page.read", { id: "notes" }, reader)).value).toBeNull();
     expect((await call("erp.ledger", {}, reader)).code).toBe("outside_role");
+    for (const name of ["work.mine", "work.project", "work.overdue", "work.duesoon"]) {
+      const args = name === "work.project" ? { id: "dispatch" } : {};
+      expect((await call(name, args, reader)).code).toBe("outside_role");
+      expect((await call(name, args)).value).toEqual(name === "work.project"
+        ? { open: [], inProgress: [], done: [], cancelled: [] } : []);
+    }
 
     // Derive a repeatable test key from a public seed.
     const seed = new Bun.CryptoHasher("sha256").update("public interface parity fixture").digest();

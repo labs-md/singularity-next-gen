@@ -36,6 +36,10 @@
 
 **Principal.** The person on whose behalf an actor works.
 
+**Project.** A group of tasks that serve one intent.
+
+**Checklist.** An ordered list of steps an assignee can tick while doing a task.
+
 **Projection.** A view of state rebuilt from the event log.
 
 **Role.** A set of permissions and work, held by people. Agents, code and connectors act through delegations, never through roles of their own.

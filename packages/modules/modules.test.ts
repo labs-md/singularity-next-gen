@@ -194,6 +194,82 @@ for (const assignee of [owner, agent]) {
   });
 }
 
+test("project tasks share an intent and have valid schedules and distinct checklist steps", async () => {
+  const project = { id: "dispatch", title: "Dispatch" };
+  await refuse("task.create", { ...task, project: project.id });
+  await refuse("project.create", { ...project, id: " " });
+  await refuse("project.create", { ...project, title: "" });
+  await accept("project.create", project);
+  await refuse("project.create", project);
+  await accept("intent.set", { id: "other", goal: "Inspect", why: "Maintain", check: "Report", owner: owner.id,
+    whatWouldChange: "New evidence" }, { intent: null });
+  await refuse("task.create", { ...task, project: project.id }, { intent: { id: "other" } });
+  for (const checklist of [[""], ["inspect", "inspect"]]) await refuse("task.create", { ...task, checklist });
+  const dueAt = "1970-01-01T00:00:00Z";
+  for (const dates of [{ dueAt: "yesterday" }, { plannedStart: "1970-02-30T12:00:00Z" },
+    { dueAt, plannedStart: "1970-01-02T00:00:00Z" }]) await refuse("task.create", { ...task, ...dates });
+  await refuse("task.schedule", { id: task.id, dueAt });
+  await accept("task.create", { ...task, project: project.id, plannedStart: dueAt, dueAt });
+  await refuse("task.schedule", { id: task.id, dueAt: "invalid" });
+  const view = (name: string, input = {}) => work.queries.get("work." + name)!.run(kernel.space, input, owner, null);
+  expect(view("overdue")).toEqual([]);
+  expect(view("duesoon")).toMatchObject([{ id: task.id }]);
+  await accept("task.schedule", { id: task.id, dueAt: "1970-01-08T00:00:00.001Z" });
+  expect(view("duesoon")).toEqual([]);
+  await accept("task.schedule", { id: task.id, dueAt: "1969-12-31T23:59:59Z" });
+  expect(view("overdue")).toMatchObject([{ id: task.id }]);
+  expect(view("project", { id: project.id })).toMatchObject({ open: [{ id: task.id }] });
+  await accept("task.schedule", { id: task.id });
+  expect(view("overdue")).toEqual([]);
+  expect(rebuild(kernel.space, work.projections.tasks).get(task.id)).toEqual({
+    ...task, project: project.id, proofs: [], intent: { id: "goal", v: 1 },
+  });
+});
+
+test("only a working assignee ticks steps and their proof freezes checked steps in checklist order", async () => {
+  const checklist = ["inspect", "pack", "label"];
+  await accept("project.create", { id: "event", title: "Event" });
+  await accept("task.create", { ...task, project: "event", checklist, dueAt: "1969-01-01T00:00:00Z" });
+  const view = (name: string, input = {}, actor: Command["actor"] = owner) =>
+    work.queries.get("work." + name)!.run(kernel.space, input, actor, null);
+  const tick = { ...id, step: "label" };
+  await refuse("assignment.tick", tick);
+  await accept("assignment.propose", assignment);
+  await refuse("assignment.tick", tick);
+  await accept("assignment.cancel", id);
+  expect(view("project", { id: "event" })).toMatchObject({ cancelled: [{ id: task.id }] });
+  expect(view("overdue")).toEqual([]);
+  const next = { id: "second" };
+  await accept("assignment.propose", { ...assignment, ...next });
+  await accept("assignment.confirm", next);
+  await accept("assignment.start", next);
+  await accept("task.create", { ...task, id: "later" });
+  await accept("assignment.propose", { ...assignment, task: "later", id: "later" });
+  expect(view("mine")).toMatchObject([{ id: task.id }, { id: "later" }]);
+  expect(view("mine", {}, agent)).toEqual([]);
+  expect(view("project", { id: "event" })).toMatchObject({ inProgress: [{ id: task.id }] });
+  await accept("delegation.grant", { agent: agent.id, principal: owner.id, cap: ["assignment.tick"] });
+  await refuse("assignment.tick", { ...next, step: "label" }, { actor: agent, principal: owner.id });
+  await refuse("assignment.tick", { ...next, step: "other" });
+  await accept("assignment.tick", { ...next, step: "label" });
+  await refuse("assignment.tick", { ...next, step: "label" });
+  await accept("assignment.tick", { ...next, step: "inspect" });
+  await accept("assignment.complete", { ...next, proof: "notes" });
+  expect(kernel.space.read().slice(-2).map(e => e.data)).toEqual([next.id, task.id].map(id =>
+    ({ id, proof: "notes", checked: ["inspect", "label"] })));
+  expect(view("mine")).toMatchObject([{ id: "later" }]);
+  expect(view("overdue")).toEqual([]);
+  expect(view("project", { id: "event" })).toMatchObject({ done: [{ id: task.id }] });
+  await refuse("assignment.tick", { ...next, step: "pack" });
+});
+
+test("version one task and proof events still read with their original fields", () => {
+  for (const [type, data] of [["task.created", task], ["assignment.completed", { ...id, proof: "notes" }],
+    ["task.proved", { id: task.id, proof: "notes" }]] as const) {
+    expect(kernel.space.catalog.latest(type, 1, data)).toEqual({ v: 2, data });
+  }
+});
+
 test("refuses incomplete tasks and invalid assignments", async () => {
   await refuse("task.create", { ...task, definitionOfDone: "  " });
   await refuse("task.create", task, { intent: null });

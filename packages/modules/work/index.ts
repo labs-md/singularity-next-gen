@@ -1,5 +1,6 @@
-import { defineModule, type Projection } from "@singularity/kernel";
-import { object, record, string } from "../schema";
+import { defineModule, rebuild, type Projection, type ProjectionQuery, type Space } from "@singularity/kernel";
+import { object, record, string, strings } from "../schema";
+import { entries } from "../entries";
 
 type State = "proposed" | "confirmed" | "started" | "done" | "rejected" | "cancelled";
 interface Assignment {
@@ -8,18 +9,40 @@ interface Assignment {
   assignee: string;
   state: State;
   proof?: string;
+  checked?: string[];
 }
 interface Task {
   id: string;
   definitionOfDone: string;
   intent: { id: string; v: number };
   proofs: string[];
+  dueAt?: string;
+  plannedStart?: string;
+  project?: string;
+  checklist?: string[];
 }
 
 const taskInput = object({ id: string, definitionOfDone: string });
 const proposal = object({ id: string, task: string, assignee: string });
+const dates = { dueAt: string, plannedStart: string };
+const creation = { ...object({ ...taskInput.properties, ...dates, project: string, checklist: strings }),
+  optional: ["dueAt", "plannedStart", "project", "checklist"] } as const;
+const schedule = { ...object({ id: string, ...dates }), optional: ["dueAt", "plannedStart"] } as const;
+const projectInput = object({ id: string, title: string });
+const projects = entries<{ id: string; title: string; intent: string }>("project.created");
+const tick = object({ id: string, step: string });
 const idOnly = object({ id: string });
 const completion = object({ id: string, proof: string });
+const proof = { ...object({ ...completion.properties, checked: strings }), optional: ["checked"] } as const;
+const proofVersions = [{ v: 1, schema: completion }, { v: 2, schema: proof, upcast: (data: unknown) => data }];
+function validTime(value: string) {
+  const time = new Date(value);
+  return Number.isFinite(time.getTime()) && (value === time.toISOString() || value === time.toISOString().replace(".000Z", "Z"));
+}
+function validSchedule({ plannedStart, dueAt }: Pick<Task, "dueAt" | "plannedStart">) {
+  return [plannedStart, dueAt].every(time => time === undefined || validTime(time)) &&
+    (plannedStart === undefined || dueAt === undefined || Date.parse(plannedStart) <= Date.parse(dueAt));
+}
 const tasks: Projection<Map<string, Task>> = {
   outputSchema: { type: "object", additionalProperties: { type: "object" } },
   init: () => new Map(),
@@ -27,6 +50,11 @@ const tasks: Projection<Map<string, Task>> = {
     if (event.type === "task.created") {
       const data = event.data as Pick<Task, "id" | "definitionOfDone">;
       return new Map(state).set(data.id, { ...data, intent: event.intent!, proofs: [] });
+    }
+    if (event.type === "task.scheduled") {
+      const data = event.data as Pick<Task, "id" | "plannedStart" | "dueAt">;
+      const { plannedStart, dueAt, ...task } = state.get(data.id)!;
+      return new Map(state).set(data.id, { ...task, ...data });
     }
     if (event.type === "task.proved") {
       const { id, proof } = event.data as { id: string; proof: string };
@@ -44,6 +72,11 @@ const assignments: Projection<Map<string, Assignment>> = {
     if (event.type === "assignment.proposed") {
       const data = event.data as Pick<Assignment, "id" | "task" | "assignee">;
       return new Map(state).set(data.id, { ...data, state: "proposed" });
+    }
+    if (event.type === "assignment.ticked") {
+      const { id, step } = event.data as { id: string; step: string };
+      const assignment = state.get(id)!;
+      return new Map(state).set(id, { ...assignment, checked: [...assignment.checked ?? [], step] });
     }
     const next = transitions.get(event.type);
     if (!next) return state;
@@ -83,20 +116,44 @@ function transition(type: string, byAssignee: boolean, ...from: State[]) {
   };
 }
 
-export const work = defineModule({
+const module = defineModule({
   name: "work",
-  projections: { tasks, assignments, activeIdentities },
+  projections: { tasks, assignments, activeIdentities, projects },
   events: {
-    "task.created": { v: 1, schema: taskInput }, "task.proved": { v: 1, schema: completion },
-    "assignment.proposed": { v: 1, schema: proposal }, "assignment.completed": { v: 1, schema: completion },
+    "task.created": [{ v: 1, schema: taskInput }, { v: 2, schema: creation, upcast: data => data }],
+    "project.created": { v: 1, schema: object({ ...projectInput.properties, intent: string }) },
+    "task.scheduled": { v: 1, schema: schedule }, "assignment.ticked": { v: 1, schema: tick },
+    "task.proved": proofVersions, "assignment.completed": proofVersions,
+    "assignment.proposed": { v: 1, schema: proposal },
     "assignment.confirmed": { v: 1, schema: idOnly }, "assignment.started": { v: 1, schema: idOnly },
     "assignment.rejected": { v: 1, schema: idOnly }, "assignment.cancelled": { v: 1, schema: idOnly },
   },
   commands: {
-    "task.create": { schema: taskInput, decide({ tasks }, { input }) {
+    "project.create": { schema: projectInput, decide({ projects }, { input, intent }) {
+      if (!input.id.trim() || !input.title.trim() || projects.has(input.id)) return { refusal: "Expected a new project id and title." };
+      return record("project.created", "project:" + input.id, { ...input, intent: intent!.id });
+    } },
+    "task.schedule": { schema: schedule, decide({ tasks }, { input }) {
+      if (!tasks.has(input.id)) return { refusal: "Unknown task." };
+      if (!validSchedule(input)) return { refusal: "Invalid task schedule." };
+      return record("task.scheduled", "task:" + input.id, input);
+    } },
+    "assignment.tick": { schema: tick, decide({ tasks, assignments }, { input, actor }) {
+      const assignment = assignments.get(input.id);
+      if (assignment?.state !== "started" || assignment.assignee !== actor.id) return { refusal: "Expected the working assignee." };
+      if (!tasks.get(assignment.task)?.checklist?.includes(input.step) || assignment.checked?.includes(input.step)) {
+        return { refusal: "Expected an unchecked step from the task checklist." };
+      }
+      return record("assignment.ticked", "assignment:" + input.id, input);
+    } },
+    "task.create": { schema: creation, decide({ tasks, projects }, { input, intent }) {
       if (!input.id.trim() || !input.definitionOfDone.trim()) return { refusal: "Expected a task id and definition of done." };
       if (tasks.has(input.id)) return { refusal: "Task already exists." };
-      return record("task.created", "task:" + input.id, input);
+      if (!validSchedule(input)) return { refusal: "Invalid task schedule." };
+      if (input.project !== undefined && projects.get(input.project)?.intent !== intent!.id) return { refusal: "Expected a project for this intent." };
+      const steps = input.checklist ?? [];
+      if (steps.some(step => !step.trim()) || new Set(steps).size !== steps.length) return { refusal: "Expected distinct named steps." };
+      return { events: [{ type: "task.created", stream: "task:" + input.id, v: 2, data: input }] };
     } },
     "assignment.propose": { schema: proposal, decide({ tasks, assignments, activeIdentities }, { input }) {
       if (!input.id.trim() || assignments.has(input.id)) return { refusal: "Expected a new assignment id." };
@@ -108,15 +165,60 @@ export const work = defineModule({
     "assignment.start": transition("assignment.started", true, "confirmed"),
     "assignment.reject": transition("assignment.rejected", true, "proposed"),
     "assignment.cancel": transition("assignment.cancelled", false, "proposed", "confirmed", "started"),
-    "assignment.complete": { schema: completion, decide({ assignments }, { input, actor }) {
+    "assignment.complete": { schema: completion, decide({ assignments, tasks }, { input, actor }) {
       const assignment = assignments.get(input.id);
       if (assignment?.state !== "started") return { refusal: "Expected a started assignment." };
       if (actor.id !== assignment.assignee) return { refusal: "Only the assignee can do this." };
       if (!input.proof.trim()) return { refusal: "Expected proof of completion." };
+      const checklist = tasks.get(assignment.task)!.checklist;
+      const data = checklist ? { ...input, checked: checklist.filter(step => assignment.checked?.includes(step)) } : input;
       return { events: [
-        { type: "assignment.completed", v: 1, stream: "assignment:" + input.id, data: input },
-        { type: "task.proved", v: 1, stream: "task:" + assignment.task, data: { id: assignment.task, proof: input.proof } },
+        { type: "assignment.completed", v: 2, stream: "assignment:" + input.id, data },
+        { type: "task.proved", v: 2, stream: "task:" + assignment.task, data: { ...data, id: assignment.task } },
       ] };
     } },
   },
 });
+
+function taskRows(space: Space, actor: string) {
+  const byTask = new Map<string, Assignment[]>();
+  for (const assignment of rebuild(space, assignments).values()) {
+    const group = byTask.get(assignment.task) ?? [];
+    group.push(assignment);
+    byTask.set(assignment.task, group);
+  }
+  return Array.from(rebuild(space, tasks).values(), task => {
+    const group = byTask.get(task.id) ?? [];
+    const active = group.filter(a => ["confirmed", "started", "proposed"].includes(a.state));
+    const status = task.proofs.length ? "done" : active.some(a => a.state === "started") ? "inProgress" :
+      !active.length && group.some(a => a.state === "cancelled") ? "cancelled" : "open";
+    return { task: { ...task, status }, mine: active.some(a => a.assignee === actor) };
+  }).sort((a, b) => {
+    const due = (task: Task) => task.dueAt ? Date.parse(task.dueAt) : Infinity;
+    return due(a.task) - due(b.task) || a.task.id.localeCompare(b.task.id);
+  });
+}
+
+const list = { type: "array", items: { type: "object" } };
+const empty = object({});
+const views: Record<string, ProjectionQuery> = {
+  "work.mine": { schema: empty, outputSchema: list, permission: "work.mine",
+    run: (space, _, actor) => taskRows(space, actor.id).filter(r => r.mine && r.task.status !== "done").map(r => r.task) },
+  "work.project": { schema: idOnly, permission: "work.project", outputSchema: { type: "object" },
+    run(space, { id }, actor) {
+      const groups: Record<string, Task[]> = { open: [], inProgress: [], done: [], cancelled: [] };
+      for (const { task } of taskRows(space, actor.id)) if (task.project === id) groups[task.status]!.push(task);
+      return groups;
+    } },
+};
+for (const name of ["work.overdue", "work.duesoon"]) {
+  views[name] = { schema: empty, outputSchema: list, permission: name, run(space, _, actor) {
+    const now = space.now().getTime();
+    return taskRows(space, actor.id).map(r => r.task).filter(task => {
+      if (!task.dueAt || task.status === "done" || task.status === "cancelled") return false;
+      const remaining = Date.parse(task.dueAt) - now;
+      return name === "work.overdue" ? remaining < 0 : remaining >= 0 && remaining <= 7 * 86_400_000;
+    });
+  } };
+}
+export const work = { ...module, queries: new Map([...module.queries, ...Object.entries(views)]) };

@@ -130,6 +130,22 @@ defineModule({
 - On approval the kernel re-runs intake and `decide` against the current facts. If a fact moved since the command was held, the approval fails and the command must be prepared again.
 - Every event records both the actor and the principal.
 
+### Work module
+
+A project groups tasks under one intent. A task can name one project at creation.
+A task may have a planned start and a due time in UTC. The start may equal or precede the due time.
+`task.schedule` replaces both times. Omit a time to clear it.
+
+A checklist names distinct steps in order. Only the assignee of a started assignment can tick its steps.
+Completion records the steps that assignee checked, in checklist order, alongside their proof.
+
+Each Work view requires the permission of the same name. `work.mine` lists unfinished tasks with a current
+assignment to the caller, earliest due first and undated last. `work.project` groups a project's tasks by status.
+Proof makes a task done. A started assignment makes it in progress. A task with a cancelled assignment
+and no current assignments is cancelled. Other tasks are open.
+`work.overdue` lists open and in-progress tasks due before the space clock.
+`work.duesoon` lists those due from now through seven days ahead, inclusive.
+
 ## 5. The interface
 
 - One table of **operations**: every command type, every projection query, the gate operations and the simulator operations, each with an input schema, an output schema and a permission rule.
