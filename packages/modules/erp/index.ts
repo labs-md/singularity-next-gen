@@ -1,4 +1,5 @@
 import { defineModule, type Projection } from "@singularity/kernel";
+import { isPointer } from "../reference";
 import { entries } from "../entries";
 import { object, record, string } from "../schema";
 
@@ -90,10 +91,6 @@ function checkPosting({ ledger, movements }: Books, input: Movement) {
       !Number.isSafeInteger(ledger.payables + input.amount)) return "Payables exceed integer precision.";
 }
 
-// Proof is a reference to a file kept elsewhere, never the file itself: short, printable, and not inline data.
-function isPointer(value: string) {
-  return value.length <= 2048 && /^[A-Za-z0-9][\x21-\x7e]*$/.test(value) && !/^data:/i.test(value);
-}
 
 export const erp = defineModule({
   name: "erp",
