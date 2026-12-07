@@ -38,7 +38,8 @@ type Actor = { kind: "person" | "agent" | "code" | "connector" | "kernel"; id: s
 
 - **Naming:** event types are `<noun>.<past-tense verb>` in lower case. Command types are `<noun>.<imperative verb>`.
 - **Versioning:** a change to an event's data shape creates a new version. Old events are never rewritten. The catalog holds an upcaster from each version to the next, and projections only see the latest version.
-- **Integrity:** `prev` and `hash` chain every event. `verifyLog()` recomputes the chain and reports the first mismatch. Any alteration is detected.
+- **Integrity:** `prev` and `hash` chain every event. `verifyLog()` recomputes the chain and reports the first mismatch, so any alteration inside the log is detected. The chain has no outside anchor: someone who can rewrite the whole file can also recompute every hash. Backups therefore record the head hash outside the space file, and a restore is checked against it.
+- **Time:** event times never go backwards. If the clock does, the event takes the time of the previous event. Reading through a time always returns a prefix of the log.
 - **Facts carry versions:** `streamVersion` is the version of a fact. A command states the versions it relied on, and is refused if any of them has moved.
 
 ## 3. Commands, modules and projections

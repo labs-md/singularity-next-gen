@@ -120,3 +120,34 @@ for (const [change, seq] of [
     expect(open().verifyLog()).toEqual({ ok: false, seq });
   });
 }
+
+test("stores events durably in WAL mode with full synchronous writes", () => {
+  const space = fixture().open();
+  expect(space.storage()).toEqual({ journalMode: "wal", synchronous: "full" });
+});
+
+test("keeps event times monotonic when the clock goes backwards", () => {
+  const { path, catalog } = fixture();
+  const times = [5000, 1000, 3000];
+  let tick = 0;
+  let id = 0;
+  const space = openSpace(path, { space: "sample", catalog, clock: () => new Date(times[tick++]!),
+    idGenerator: () => "event-" + ++id });
+  cleanup.push(() => space.close());
+  for (let i = 0; i < 3; i++) space.append({ ...input, stream: "fact:" + i });
+  expect(space.read().map(event => event.at)).toEqual(Array(3).fill(new Date(5000).toISOString()));
+  expect(space.read({ throughTime: new Date(3000) })).toEqual([]);
+  expect(space.read({ throughTime: new Date(5000) }).map(event => event.seq)).toEqual([1, 2, 3]);
+  expect(space.verifyLog()).toEqual({ ok: true });
+});
+
+test("reading through a time returns a prefix of the log", () => {
+  const space = fixture().open();
+  for (let i = 0; i < 5; i++) space.append({ ...input, stream: "fact:" + i });
+  const all = space.read();
+  for (const event of all) {
+    const prefix = space.read({ throughTime: new Date(event.at) });
+    expect(prefix).toEqual(all.slice(0, prefix.length));
+    expect(prefix.at(-1)?.seq).toBeGreaterThanOrEqual(event.seq);
+  }
+});

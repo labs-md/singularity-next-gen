@@ -84,11 +84,12 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
         const actual = streamVersion(stream);
         if (actual !== expected) throw new StreamConflict(stream, expected, actual);
       }
-      const tail = db.query<{ seq: number; hash: string }, []>(
-        "SELECT seq, json_extract(envelope, '$.hash') AS hash FROM events ORDER BY seq DESC LIMIT 1",
+      const tail = db.query<{ seq: number; hash: string; at: string }, []>(
+        "SELECT seq, json_extract(envelope, '$.hash') AS hash, at FROM events ORDER BY seq DESC LIMIT 1",
       ).get();
       let seq = tail?.seq ?? 0;
       let prev = tail?.hash ?? "";
+      let last = tail?.at ?? "";
       const head = db.query<{ head: number }, []>("SELECT head FROM space").get()!.head;
       if (head !== seq) throw new Error("Event log head mismatch");
       const events: Event[] = [];
@@ -104,7 +105,11 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
         if (command !== null && typeof command !== "string") throw new Error("Invalid command");
         const id = idGenerator();
         if (typeof id !== "string" || !id) throw new Error("Invalid event id");
-        const fields = { space: name, seq: ++seq, id, at: clock().toISOString(), type, v, stream,
+        // Event times never go backwards, so reading through a time always returns a prefix of the log.
+        const now = clock().toISOString();
+        const at = now < last ? last : now;
+        last = at;
+        const fields = { space: name, seq: ++seq, id, at, type, v, stream,
           streamVersion: streamVersion(stream) + 1, actor, principal, intent, command, data, prev };
         const event = { ...fields, hash: hash(fields) };
         db.run("INSERT INTO events(seq, envelope) VALUES (?, ?)", [seq, canonicalJson(event)]);
@@ -129,12 +134,14 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
       return db.transaction(() => {
         let seq = 1;
         let prev = "";
+        let last = "";
         for (const row of db.query<Row, []>("SELECT seq, envelope FROM events ORDER BY seq").iterate()) {
           try {
             const { hash: stored, ...fields } = JSON.parse(row.envelope);
             if (row.seq !== seq || fields.seq !== seq || fields.space !== name || fields.prev !== prev ||
-                hash(fields) !== stored) return { ok: false as const, seq };
+                fields.at < last || hash(fields) !== stored) return { ok: false as const, seq };
             prev = stored;
+            last = fields.at;
           } catch { return { ok: false as const, seq }; }
           seq++;
         }
@@ -143,8 +150,14 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
       })();
     }
 
+    function storage() {
+      const { journal_mode } = db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()!;
+      const { synchronous } = db.query<{ synchronous: number }, []>("PRAGMA synchronous").get()!;
+      return { journalMode: journal_mode, synchronous: (["off", "normal", "full", "extra"] as const)[synchronous] };
+    }
+
     return {
-      name, catalog, streamVersion, read, verifyLog,
+      name, catalog, streamVersion, read, verifyLog, storage,
       append(input: EventInput, expects: Readonly<Record<string, number>> = {}) {
         return appendBatch.immediate([input], expects)[0];
       },
