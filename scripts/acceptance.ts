@@ -40,7 +40,7 @@ async function months() {
 const points: Partial<Record<FaultName, string[]>> = {
   doubleBooking: ["slot.conflict"], staffDeclines: ["assignment.declined", "coach.declined"],
   factChanges: ["approval.stale-refused", "client.changed-time"], wrongReference: ["payment.wrong-reference", "payment.unmatched"],
-  lateApproval: ["approval.stale-refused"],
+  lateApproval: ["approval.stale-refused"], lateMessage: ["payment.unfunded-booking"],
 };
 
 async function faults() {
@@ -48,14 +48,15 @@ async function faults() {
   for (const fault of faultNames) {
     let covered = false, found = false;
     for (const world of worlds) {
-      const scenario = world.scenarios.find(s => s.name === fault);
+      const name = world === studio && fault === "lateMessage" ? "latePayment" : fault;
+      const scenario = world.scenarios.find(s => s.name === name);
       if (!scenario) continue;
       found = true;
       const { report } = await run(world.default, scenario);
       if (!report.passed) throw new Error(world.default.name + "/" + fault + " failed");
       const hit = report.coverage.find(p => p.hit && (p.name === fault || points[fault]?.includes(p.name)));
       if (hit) {
-        evidence.push(fault + "=" + world.default.name + "/" + hit.name);
+        evidence.push(fault + "=" + world.default.name + "/" + name + "/" + hit.name);
         covered = true;
         break;
       }
@@ -92,7 +93,8 @@ try {
   parts.push(await measurePart("Replay, what-if and compare", copies));
   parts.push(await measurePart("Shadow to live", async () => {
     for (const name of ["shadow-to-live", "shadow-premature-switch"]) {
-      await sim(["run", "--world", rental.default.name, "--scenario", name]);
+      await command(["bun", "packages/sim/cli.ts", "run", "--world", rental.default.name,
+        "--scenario", name, "--out", scratch]);
     }
     return "Live work succeeded and premature activation was refused.";
   }));
