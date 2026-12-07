@@ -1,0 +1,167 @@
+import { Database } from "bun:sqlite";
+import { basename } from "node:path";
+import { EventCatalog } from "./catalog";
+import { canonicalJson, validate, type Schema } from "./json";
+
+export type Actor = { kind: "person" | "agent" | "code" | "connector" | "kernel"; id: string };
+
+export interface EventInput {
+  type: string;
+  v: number;
+  stream: string;
+  actor: Actor;
+  principal: string | null;
+  intent: { id: string; v: number } | null;
+  command: string | null;
+  data: unknown;
+}
+
+export interface Event extends EventInput {
+  space: string;
+  seq: number;
+  id: string;
+  at: string;
+  streamVersion: number;
+  prev: string;
+  hash: string;
+}
+
+export interface SpaceOptions {
+  space?: string;
+  clock?: () => Date;
+  idGenerator?: () => string;
+  catalog?: EventCatalog;
+}
+
+export class StreamConflict extends Error {
+  constructor(readonly stream: string, readonly expected: number, readonly actual: number) {
+    super("Stream " + stream + " is at version " + actual + ", expected " + expected);
+  }
+}
+
+const actorSchema: Schema = { type: "object", properties: {
+  id: { type: "string" },
+  kind: { type: "enum", values: ["person", "agent", "code", "connector", "kernel"] },
+} };
+const intentSchema: Schema = { type: "object", properties: { id: { type: "string" }, v: { type: "number" } } };
+
+function hash(fields: Omit<Event, "hash">): string {
+  return new Bun.CryptoHasher("sha256").update(canonicalJson(fields)).digest("hex");
+}
+
+export function openSpace(path: string, options: SpaceOptions = {}) {
+  const db = new Database(path, { create: true, strict: true });
+  const clock = options.clock ?? (() => new Date());
+  const idGenerator = options.idGenerator ?? (() => crypto.randomUUID());
+  const catalog = options.catalog ?? new EventCatalog();
+  try {
+    db.run("PRAGMA busy_timeout = 5000");
+    const mode = db.query<{ journal_mode: string }, []>("PRAGMA journal_mode=WAL").get();
+    if (mode?.journal_mode !== "wal") throw new Error("Space requires WAL storage");
+    db.run("PRAGMA synchronous=FULL");
+    db.run(`CREATE TABLE IF NOT EXISTS space (
+      singleton INTEGER PRIMARY KEY CHECK (singleton = 1), name TEXT NOT NULL, head INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS events (
+      seq INTEGER PRIMARY KEY, envelope TEXT NOT NULL,
+      id TEXT GENERATED ALWAYS AS (json_extract(envelope, '$.id')) UNIQUE,
+      stream TEXT GENERATED ALWAYS AS (json_extract(envelope, '$.stream')),
+      version INTEGER GENERATED ALWAYS AS (json_extract(envelope, '$.streamVersion')),
+      at TEXT GENERATED ALWAYS AS (json_extract(envelope, '$.at')),
+      UNIQUE (stream, version)
+    );
+    CREATE INDEX IF NOT EXISTS events_at ON events(at)`);
+    db.run("INSERT OR IGNORE INTO space VALUES (1, ?, 0)", [options.space ?? basename(path)]);
+    const { name } = db.query<{ name: string }, []>("SELECT name FROM space").get()!;
+    if (options.space !== undefined && options.space !== name) throw new Error("Space name mismatch");
+    const version = db.query<{ version: number }, [string]>(
+      "SELECT coalesce(max(version), 0) AS version FROM events WHERE stream = ?",
+    );
+    function streamVersion(stream: string) { return version.get(stream)!.version; }
+
+    const appendBatch = db.transaction((inputs: readonly EventInput[], expects: Readonly<Record<string, number>>) => {
+      for (const [stream, expected] of Object.entries(expects)) {
+        const actual = streamVersion(stream);
+        if (actual !== expected) throw new StreamConflict(stream, expected, actual);
+      }
+      const tail = db.query<{ seq: number; hash: string }, []>(
+        "SELECT seq, json_extract(envelope, '$.hash') AS hash FROM events ORDER BY seq DESC LIMIT 1",
+      ).get();
+      let seq = tail?.seq ?? 0;
+      let prev = tail?.hash ?? "";
+      const head = db.query<{ head: number }, []>("SELECT head FROM space").get()!.head;
+      if (head !== seq) throw new Error("Event log head mismatch");
+      const events: Event[] = [];
+      for (const { type, v, stream, actor, principal, intent, command, data } of inputs) {
+        catalog.validate(type, v, data);
+        validate(actorSchema, actor, "actor");
+        if (intent !== null) {
+          validate(intentSchema, intent, "intent");
+          if (!Number.isSafeInteger(intent.v) || intent.v < 1) throw new Error("Invalid intent version");
+        }
+        if (typeof stream !== "string" || !stream) throw new Error("Invalid stream");
+        if (principal !== null && typeof principal !== "string") throw new Error("Invalid principal");
+        if (command !== null && typeof command !== "string") throw new Error("Invalid command");
+        const id = idGenerator();
+        if (typeof id !== "string" || !id) throw new Error("Invalid event id");
+        const fields = { space: name, seq: ++seq, id, at: clock().toISOString(), type, v, stream,
+          streamVersion: streamVersion(stream) + 1, actor, principal, intent, command, data, prev };
+        const event = { ...fields, hash: hash(fields) };
+        db.run("INSERT INTO events(seq, envelope) VALUES (?, ?)", [seq, canonicalJson(event)]);
+        prev = event.hash;
+        events.push(event);
+      }
+      if (events.length) db.run("UPDATE space SET head = ? WHERE singleton = 1", [seq]);
+      return events;
+    });
+
+    type Row = { seq: number; envelope: string };
+    function read(range: { afterSeq?: number; throughSeq?: number; throughTime?: Date } = {}): Event[] {
+      const rows = db.query<Row, [number, number, string | null, string | null]>(
+        "SELECT seq, envelope FROM events WHERE seq > ? AND seq <= ? AND (? IS NULL OR at <= ?) ORDER BY seq",
+      );
+      const at = range.throughTime?.toISOString() ?? null;
+      return rows.all(range.afterSeq ?? 0, range.throughSeq ?? Number.MAX_SAFE_INTEGER, at, at)
+        .map(row => JSON.parse(row.envelope));
+    }
+
+    function verifyLog(): { ok: true } | { ok: false; seq: number } {
+      return db.transaction(() => {
+        let seq = 1;
+        let prev = "";
+        for (const row of db.query<Row, []>("SELECT seq, envelope FROM events ORDER BY seq").iterate()) {
+          try {
+            const { hash: stored, ...fields } = JSON.parse(row.envelope);
+            if (row.seq !== seq || fields.seq !== seq || fields.space !== name || fields.prev !== prev ||
+                hash(fields) !== stored) return { ok: false as const, seq };
+            prev = stored;
+          } catch { return { ok: false as const, seq }; }
+          seq++;
+        }
+        const head = db.query<{ head: number }, []>("SELECT head FROM space").get()!.head;
+        return head === seq - 1 ? { ok: true as const } : { ok: false as const, seq };
+      })();
+    }
+
+    return {
+      name, catalog, streamVersion, read, verifyLog,
+      append(input: EventInput, expects: Readonly<Record<string, number>> = {}) {
+        return appendBatch.immediate([input], expects)[0];
+      },
+      appendBatch(inputs: readonly EventInput[], expects: Readonly<Record<string, number>> = {}) {
+        return appendBatch.immediate(inputs, expects);
+      },
+      // Projection events have upcast data. Hashes belong only to stored envelopes.
+      readLatest(range?: Parameters<typeof read>[0]) {
+        return read(range).map(({ hash, prev, ...event }) =>
+          ({ ...event, ...catalog.latest(event.type, event.v, event.data) }));
+      },
+      close() { db.close(); },
+    };
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+export type Space = ReturnType<typeof openSpace>;
