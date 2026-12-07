@@ -15,7 +15,18 @@ export const scoreboard: Check = {
     const proposals = new Map<string, { id: string; operation: string; version: number }>();
     const transfers = new Map<string, { reference: string; amount: number }>();
     const reserved = new Set<string>();
+    const quoteSeats = new Map<string, { holder: string; live: boolean }>();
     for (const l of lines) {
+      if (l.kind === "event" && isObject(l.event.data)) {
+        const { stream, type, data } = l.event;
+        if (type === "seat.created" && Array.isArray(data.tasks) && data.tasks.some(t => t.type === "quote.prepare")) {
+          quoteSeats.set(stream, { holder: String(data.holder), live: false });
+        }
+        const seat = quoteSeats.get(stream);
+        if (seat && data.task === "quote.prepare" && (type === "seat.activated" || type === "seat.shadowed")) {
+          seat.live = type === "seat.activated";
+        }
+      }
       // At a fork the recorded facts supply the opening state for future predictions.
       if (l.kind === "event" && l.historical && isObject(l.event.data)) {
         const { type, data } = l.event;
@@ -52,7 +63,8 @@ export const scoreboard: Check = {
           }
           break;
         case "quote.prepare": {
-          if (!request) break;
+          if (!request || (l.caller.actor.kind !== "person" &&
+              [...quoteSeats.values()].some(s => !s.live || s.holder !== l.caller.actor.id))) break;
           const price = request.unit === "light-kit" ? 2400 : 3600;
           if (input.amount === undefined || input.amount === price) request.amount = price;
           break;

@@ -109,7 +109,9 @@ export function salesSteward(minMinutes: number, spreadMinutes: number) {
       if (!id.startsWith("walk-in-")) return;
       if (ctx.fault("workerSilent")) return;
       ctx.after((minMinutes + Math.floor(ctx.random.draw() * spreadMinutes)) * 60_000, async ctx => {
-        await submit(ctx, "quote.prepare", { id }, "reply");
+        const result = await ctx.command("quote.prepare", { id }, { intent: "reply" });
+        if (isObject(result) && result.status === "refused" && result.code === "task_restricted") return;
+        if (!isObject(result) || result.status !== "accepted") throw new Error("quote.prepare: " + JSON.stringify(result));
         await submit(ctx, "quote.send", { id }, "reply", { expects: { ["inquiry:" + id]: 1 }, status: "held" });
       });
     },
