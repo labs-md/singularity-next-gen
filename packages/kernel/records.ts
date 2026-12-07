@@ -1,5 +1,4 @@
 import type { EventCatalog } from "./catalog";
-
 import type { Schema } from "./json";
 import type { Actor, Space } from "./space";
 

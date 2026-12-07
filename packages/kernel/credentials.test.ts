@@ -76,8 +76,11 @@ test("a credential's secret never reaches the space files, and a retry does not 
     const retry = await kernel.intake(issue);
     expect(retry).toMatchObject({ status: "accepted" });
     expect(JSON.stringify(retry)).not.toContain(first.token);
+    // Scan while the database is open, when the write-ahead log still holds recent pages, and after closing.
+    const scan = () => { for (const file of readdirSync(dir)) expect(readFileSync(join(dir, file)).includes(secret)).toBe(false); };
+    scan();
     kernel.space.close();
-    for (const file of readdirSync(dir)) expect(readFileSync(join(dir, file)).includes(secret)).toBe(false);
+    scan();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
