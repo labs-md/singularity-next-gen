@@ -18,6 +18,7 @@ export interface World {
    * The command types that cross a border, from the world's own reference model. The simulator
    * checks that each one ran only after a person's signed approval, whether or not it was held.
    */
-  borders?: readonly string[];
+  borders: readonly string[];
+  stepLimits?: { simulatedMs?: number; realMs?: number };
 }
 export function world(definition: World): World { return definition; }

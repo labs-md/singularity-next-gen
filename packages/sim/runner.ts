@@ -9,7 +9,7 @@ import { scheduler } from "./schedule";
 import { personKey } from "./keys";
 import { actor, type Context } from "./actor";
 import { trace, type Item } from "./trace";
-import { eventIntent, logVerifies } from "./invariants";
+import { eventIntent, logVerifies, type Check } from "./invariants";
 import { approvals } from "./approval";
 import { port } from "./port";
 import type { World } from "./world";
@@ -33,7 +33,7 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
     if (!Number.isFinite(rate) || rate < 0 || rate > 1) throw new Error("Invalid fault rate");
   }
   const time = clock(world.calendar.start);
-  const schedule = scheduler(time);
+  const schedule = scheduler(time, world.stepLimits);
   const ids = random(seed, "event");
   const log = trace(time.now);
   const people = world.actors.flat();
@@ -46,11 +46,22 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
     const kernel = openKernel(join(dir, "space.db"), world.userspace,
       { clock: time.now, space: world.name, spaceIdGenerator: () => random(seed, "space", world.name).next().toString(16), idGenerator: () => ids.next().toString(16) });
     try {
+      const api = operations(kernel);
+      const names = new Set(api.list().map(op => op.name));
+      if (!Array.isArray(world.borders)) throw new Error("World must declare its borders");
+      for (const name of world.borders) {
+        if (!names.has(name) || !kernel.commands.has(name)) throw new Error("Unknown border command " + name);
+      }
+      for (const { operation } of world.observations ?? []) {
+        if (!names.has(operation) || kernel.commands.has(operation)) throw new Error("Unknown observation query " + operation);
+      }
+      // No interface operation can create the first authorized caller.
       kernel.bootstrap(owner);
-      const client = port(operations(kernel), observer, record);
+      const client = port(api, observer, record);
+      let actorsClosed = false;
       function record(item: Item) {
         log.record(item);
-        if (item.kind !== "event") return;
+        if (actorsClosed || item.kind !== "event") return;
         for (const a of people) {
           const react = a.on?.[item.event.type];
           if (react) schedule.after(0, a.name, () => react(contexts.get(a.name)!, structuredClone(item.event)));
@@ -66,7 +77,10 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
           fault: name => days !== undefined && faults.draw() < (world.faults?.[name] ?? 0),
           caller, now: time.now, random: random(seed, "actor", a.name),
           key: caller.actor.kind === "person" ? personKey(seed, a.name) : undefined,
-          after: (ms, task) => schedule.after(ms, a.name, () => task(ctx)),
+          after: (ms, task) => {
+            if (actorsClosed) throw new Error("Run closed");
+            schedule.after(ms, a.name, () => task(ctx));
+          },
           call: (op, input) => client.call(caller, op, input),
           command(op, input, { id, intent, expects = {}, expiresAt } = {}) {
             const commandId = JSON.stringify([a.name, id ?? ++serial]);
@@ -87,28 +101,47 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
         ctx.after(step.after ?? 0, async () => {
           try { await step.run(ctx); }
           catch (error) {
+            if (actorsClosed) return;
             // A failing step ends the scenario, but the run still produces its trace and report.
             log.record({ kind: "check", name: "scenario-step-" + (index + 1), findings: [String(error instanceof Error ? error.message : error)] });
             stepFailures.push("Step " + (index + 1) + " failed: " + (error instanceof Error ? error.message : String(error)));
             return;
           }
-          enqueueStep(index + 1);
+          if (!actorsClosed) {
+            completedSteps++;
+            enqueueStep(index + 1);
+          }
         });
       }
+      let completedSteps = 0;
       const stepFailures: string[] = [];
       enqueueStep(0);
-      await schedule.run(() => client.settled(), days === undefined ? undefined : time.now().getTime() + days * 86_400_000);
-      for (const read of world.observations ?? []) {
-        if (kernel.commands.has(read.operation)) throw new Error("Expected a final-state query");
-        await client.call(observer, read.operation, read.input);
+      const actorFailures: string[] = [];
+      try {
+        await schedule.run(() => client.settled(), days === undefined ? undefined : time.now().getTime() + days * 86_400_000);
+      } catch (error) {
+        actorFailures.push(String(error));
+      } finally {
+        actorsClosed = true;
+        const unfinished = client.close();
+        if (unfinished) actorFailures.push(unfinished + " actor call(s) still running");
       }
-      await client.call(observer, "kernel.verifyLog", {});
+      if (!stepFailures.length && completedSteps < scenario.steps.length) {
+        stepFailures.push("Step " + (completedSteps + 1) + " did not complete");
+      }
+      for (const read of world.observations ?? []) {
+        await client.observe(read.operation, read.input);
+      }
+      await client.observe("kernel.verifyLog", {});
       const checks = [];
-      const steps = { name: "scenario-steps-complete", inspect: () => stepFailures };
-      for (const rule of [steps, eventIntent, approvals(world.borders ?? []), logVerifies, ...world.invariants ?? [], ...scenario.expect ?? []]) {
+      const steps: Check = { name: "scenario-steps-complete", inspect: () => stepFailures, exercised: () => scenario.steps.length > 0 };
+      const actorWork: Check = { name: "actor-work-complete", inspect: () => actorFailures };
+      for (const rule of [actorWork, steps, eventIntent, approvals(world.borders), logVerifies, ...world.invariants ?? [], ...scenario.expect ?? []]) {
         const findings = rule.inspect(log.lines);
-        checks.push({ name: rule.name, findings });
-        log.record({ kind: "check", name: rule.name, findings });
+        const vacuous = !findings.length && rule.exercised && !rule.exercised(log.lines);
+        const check = { name: rule.name, findings, ...(vacuous ? { vacuous: true } : {}) };
+        checks.push(check);
+        log.record({ kind: "check", ...check });
       }
       const jsonl = log.jsonl();
       const report: Report = { world: world.name, scenario: scenario.name, seed, checks,

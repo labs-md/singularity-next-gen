@@ -38,13 +38,14 @@ packages/sim/
 - **Identifiers.** The kernel's event id generator is seeded from the same root. The simulator uses predictable command ids so runs repeat exactly. The command helper encodes the actor name and a per-actor sequence number as a JSON pair. An explicit retry id takes the place of the number as a string. This keeps ids distinct across actors and lets one actor repeat a request.
 - **Keys.** Each simulated person's Ed25519 key is derived from the seed and their name (the 32-byte private seed comes from the generator and is imported as PKCS#8), so approvals are signed deterministically.
 - **Scheduling.** A discrete-event scheduler orders actions by `(time, actor name, sequence)`. Ties never depend on object order or the wall clock.
-- **Check.** Every run produces a trace hash. The same seed, world, scenario and build must give the same hash. A test runs each scenario twice and compares.
+- **Check.** Every run produces a trace hash. The same seed, world, scenario and build must give the same hash. Tests repeat scenarios and add an unrelated actor that consumes its own random draws.
+- **Step limits.** A world can set `stepLimits.simulatedMs` to cap the virtual delay from scheduling a task to running it. The default allows any valid delay. Virtual time stands still while a handler runs. `stepLimits.realMs` bounds the handler and its outstanding calls in wall-clock milliseconds (default 5000). A timeout stops the schedule and produces a finding and a trace.
 
 ## 4. The port
 
 The simulator never imports module internals. It talks to the system through `port.ts`, an in-process client for the same operations table that the CLI, HTTP and MCP use. Each call carries the simulated actor and principal, as a real client would. Outside facts (a payment notification, a bank statement line, an incoming message) arrive as commands from a simulated connector identity, exactly as a real connector would send them.
 
-The port also exposes reads (projections, held commands, `verifyLog`) so that invariants and measurements can look inside, the way a chip testbench reads internal signals.
+The runner bootstraps the first owner directly because creating the first authorized caller has no interface operation. Actors perform all subsequent setup through the port. The port also exposes projections, held commands and log verification for invariants and measurements.
 
 ## 5. Worlds and actors
 
@@ -63,6 +64,8 @@ export default world({
   faults: { duplicateMessage: 0.02, wrongReference: 0.05, lateApproval: 0.1 },
 })
 ```
+
+Every world declares its reference list of border commands. Use an empty list for a world without borders. Before setup, the runner checks that each border names a command and each observation names a query in the operations table.
 
 An **actor** is a state machine with probabilities and delays. It reacts to time and to what the system does, and acts through the port:
 
@@ -124,7 +127,9 @@ Every fault is exercised by at least one scenario, and the system must handle it
 
 - **Trace.** One line per item, in order: actions (what an actor asked), results (what the system answered, including refusals), events (what the log recorded) and checks. Stored as JSON lines, hashed for determinism.
 - **Built-in checks.** Every run checks that every event names its intent, that the log verifies, that every scripted step completed, and that every command the world lists in `borders` ran only after a person's valid, signed approval through the gate. That last check uses the world's own list, so a system that skipped the gate for a border command is caught even though nothing was ever held.
-- **Scheduling.** After every task the runner waits for the calls the task started, so their consequences are scheduled before anything else happens. Delays belong in the scheduler (`after`), never in timers.
+- **Border results.** An accepted response to a listed command fails the check even if its events lack the original command id. Refusals are allowed. A successful submission must return held.
+- **Check coverage.** A passing built-in check with no applicable steps, events or border interactions is marked `vacuous` in JSON and “not exercised” in text. World checks can declare what exercises them.
+- **Scheduling.** After each task the runner drains calls and their promise continuations until no further calls start. Handler errors and unfinished calls at shutdown fail the run. Once actor work closes, later calls receive a `run_closed` refusal. Actors schedule delays with `after` and return promises for asynchronous work.
 - **Invariants.** Properties checked over the whole trace and the final state, for example: no resource is promised twice for the same day; no border command executes without a person's valid approval; every event names its intent; money balances; the log verifies. Each invariant ships with a small trace that breaks it, and a test that the invariant catches it.
 - **Reference model and scoreboard.** Each world states what the business should do in its own terms (for example, which dates should be booked given the accepted quotes and payments). The scoreboard compares the system's projections with the reference at the end of a run, and reports every difference.
 - **Coverage.** Named cover points (for example `quote.stale-refused`, `payment.wrong-reference`, `assignment.declined`) are hit when observed. The report shows which were hit and which were not.
