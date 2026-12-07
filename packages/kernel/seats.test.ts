@@ -370,3 +370,29 @@ test.each(["fact.other", "fact.change"])("a conditional route counts as a border
     expects: {}, intent: { id: "i" }, task: { seat: "desk", type, caseId: "sample" } };
   expect(await kernel.intake(proposal)).toMatchObject({ events: [{ data: { border: true } }] });
 });
+
+test("a person can narrow or release current claims without resetting evidence or bindings", async () => {
+  await shadow({ minCases: 1, minAgreement: 0, tasks: [{ type: selection.task, mode: "shadow", streamPrefixes: ["fact:"] }] });
+  await change(-1, worker, "blocked");
+  const narrow = (streams: string[], streamPrefixes: string[], actor: Command["actor"] = person) =>
+    send("seat.narrow", { ...selection, streams, streamPrefixes }, actor);
+  await send("delegation.grant", { agent: worker.id, principal: person.id, cap: ["seat.narrow", "fact.other", selection.task] });
+  expect(await narrow([], [], worker)).toHaveProperty("code", "outside_role");
+  for (const [streams, prefixes] of [[["fact:a"], ["fact:"]], [[], ["fact"]], [["other"], []]]) {
+    expect(await narrow(streams, prefixes)).toHaveProperty("code", "invalid_input");
+  }
+  expect(await narrow(["fact:a:"], ["fact:b:"])).toMatchObject({ events: [{ type: "seat.narrowed",
+    data: { ...selection, streams: ["fact:a:"], streamPrefixes: ["fact:b:"] } }] });
+  expect(await narrow([], ["fact:a:"])).toHaveProperty("code", "invalid_input");
+  expect(await send("fact.other", "fact:b:one", worker)).toHaveProperty("code", "task_restricted");
+  expect(await send("fact.other", "fact:c", worker)).toHaveProperty("status", "accepted");
+  const take = (stream: string) => send("seat.create", { ...definition, id: "second", holder: person.id,
+    tasks: [{ type: selection.task, mode: "manual", streams: [stream] }] });
+  expect(await take("fact:a:")).toHaveProperty("code", "invalid_input");
+  expect(await narrow([], [])).toHaveProperty("status", "accepted");
+  expect(await narrow(["fact:c"], [])).toHaveProperty("code", "invalid_input");
+  expect(await take("fact:a:")).toHaveProperty("status", "accepted");
+  expect(await send("fact.other", "fact:a:", worker)).toHaveProperty("code", "task_restricted");
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  expect(await change(1, worker)).toHaveProperty("code", "task_restricted");
+});

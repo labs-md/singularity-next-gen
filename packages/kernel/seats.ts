@@ -13,12 +13,15 @@ const task = { type: "object", properties: { type: string, mode: { type: "enum",
 const definition = { id: string, area: string, intents: strings, budget: number, holder: string,
   tasks: { type: "array", items: task }, minCases: number, minAgreement: number } as const;
 const selection = { id: string, task: string };
+const narrowing = { ...selection, streams: strings, streamPrefixes: strings };
 export const seatCommands = new Map<string, Schema>([
   ["seat.create", { type: "object", properties: definition, optional: ["minCases", "minAgreement"] }],
+  ["seat.narrow", { type: "object", properties: narrowing }],
   ["seat.close", { type: "object", properties: { ...selection, caseId: string, reason: string } }],
   ...["seat.shadow", "seat.activate"].map((type): [string, Schema] => [type, { type: "object", properties: selection }]),
 ]);
 export const seatFields = {
+  "seat.narrowed": narrowing,
   "seat.used": { task: string }, "seat.created": definition, "seat.bound": selection, "seat.shadowed": selection, "seat.activated": selection,
   "shadow.proposed": { task: string, caseId: string, proposal: json, border: flag },
   "shadow.closed": { ...selection, caseId: string, reason: string },
@@ -30,7 +33,8 @@ function commandTypes(task: Definition["tasks"][number]) {
   return [task.type, ...(task.alternatives ?? [])];
 }
 export const reservedStream = /^(identity|role|delegation|intent|gate|credential|seat|seat-binding):/;
-function claims(task: Definition["tasks"][number]) {
+type StreamClaims = { streams?: string[]; streamPrefixes?: string[] };
+function claims(task: StreamClaims) {
   return [
     ...(task.streams ?? []).map(name => ({ name, prefix: false })),
     ...(task.streamPrefixes ?? []).map(name => ({ name, prefix: true })),
@@ -39,6 +43,19 @@ function claims(task: Definition["tasks"][number]) {
 type Claim = ReturnType<typeof claims>[number];
 function covers(claim: Claim, stream: string) {
   return claim.prefix ? stream.startsWith(claim.name) : stream === claim.name;
+}
+function currentClaims(task: Definition["tasks"][number], changes: Event[]) {
+  const latest = changes.findLast(e => (e.data as { task: string }).task === task.type);
+  return claims(latest ? latest.data as StreamClaims : task);
+}
+function validateClaims(next: Claim[], existing: Claim[]) {
+  for (const claim of next) {
+    if (!claim.name.trim() || reservedStream.test(claim.name) || (claim.prefix && (!claim.name.endsWith(":") || !claim.name.slice(0, -1).trim()))) {
+      return invalid("Expected a module stream or a prefix ending in a colon.");
+    }
+    if (existing.some(other => covers(other, claim.name) || covers(claim, other.name))) return invalid("Stream ownership overlaps another claim.");
+    existing.push(claim);
+  }
 }
 type SeatInput = Omit<Definition, "minCases" | "minAgreement"> & { minCases?: number; minAgreement?: number };
 type Case = { caseId: string };
@@ -78,23 +95,28 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
       if (!Number.isSafeInteger(seat.minCases) || seat.minCases < 1 || seat.minAgreement < 0 || seat.minAgreement > 1) return invalid("Invalid evidence thresholds.");
       const types = seat.tasks.flatMap(commandTypes);
       if (!types.length || new Set(types).size !== types.length ||
-          types.some(type => !routes.has(type) || space.streamVersion(binding(seat.holder, type))) ||
-          seat.tasks.some(t => t.streams?.some(stream => !stream.trim()))) return invalid("Unknown or conflicting seat task.");
-      const existing = space.eventsOfType("seat.created").flatMap(e => (e.data as Definition).tasks.flatMap(claims));
-      for (const claim of seat.tasks.flatMap(claims)) {
-        if (reservedStream.test(claim.name) || (claim.prefix && (!claim.name.endsWith(":") || !claim.name.slice(0, -1).trim()))) {
-          return invalid("Expected a module stream or a prefix ending in a colon.");
-        }
-        if (existing.some(other => covers(other, claim.name) || covers(claim, other.name))) {
-          return invalid("Stream ownership overlaps another claim.");
-        }
-        existing.push(claim);
-      }
+          types.some(type => !routes.has(type) || space.streamVersion(binding(seat.holder, type)))) return invalid("Unknown or conflicting seat task.");
+      const existing = space.eventsOfType("seat.created").flatMap(e => {
+        const changes = space.read({ stream: e.stream }).filter(event => event.type === "seat.narrowed");
+        return (e.data as Definition).tasks.flatMap(task => currentClaims(task, changes));
+      });
+      const error = validateClaims(seat.tasks.flatMap(claims), existing);
+      if (error) return error;
       return { status: "accepted", events: [record(stream, "seat.created", seat), ...types.map(task =>
         record(binding(seat.holder, task), "seat.bound", { id, task }))] };
     }
     const state = taskState(id, task);
     if (!state || !state.definition.intents.includes(command.intent!.id)) return invalid("Unknown task for this intent.");
+    if (command.type === "seat.narrow") {
+      const next = claims(command.input as StreamClaims);
+      const error = validateClaims(next, []);
+      if (error) return error;
+      const current = currentClaims(state.task, state.history.filter(e => e.type === "seat.narrowed"));
+      if (!next.every(claim => current.some(other => (!claim.prefix || other.prefix) && covers(other, claim.name)))) {
+        return invalid("Replacement claims must stay within current claims.");
+      }
+      return { status: "accepted", events: [record(stream, "seat.narrowed", command.input)] };
+    }
     if (command.type === "seat.shadow") {
       return { status: "accepted", events: [record(stream, "seat.shadowed", { id, task })] };
     }
@@ -208,8 +230,9 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     if (actor.kind === "person") return;
     for (const event of space.eventsOfType("seat.created")) {
       const seat = event.data as Definition;
+      const changes = space.read({ stream: event.stream }).filter(e => e.type === "seat.narrowed");
       for (const task of seat.tasks) {
-        if (!claims(task).some(claim => events.some(event => covers(claim, event.stream)))) continue;
+        if (!currentClaims(task, changes).some(claim => events.some(event => covers(claim, event.stream)))) continue;
         if (seat.holder !== actor.id || !commandTypes(task).includes(command.type) || taskState(seat.id, task.type)?.mode !== "live") {
           return { status: "refused", code: "task_restricted", message: "A seat owns this stream." };
         }

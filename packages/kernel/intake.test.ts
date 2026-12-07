@@ -540,3 +540,21 @@ test.each([3, 11])("signed execution records border disagreements for proposal %
   expect(await kernel.intake({ ...manage, id: "activate", type: "seat.activate", input: { id: task.seat, task: task.type } }))
     .toHaveProperty("code", "insufficient_evidence");
 });
+
+test("approval uses the remaining claims after a person narrows a prefix", async () => {
+  setup({ type: "role.set", input: { id: "writer", permits: [...permits, "seat.create", "seat.narrow"] } });
+  const key = await registerDevice();
+  expect(await kernel.intake(held)).toHaveProperty("status", "held");
+  const manage = { ...command, actor: person, principal: null };
+  expect(await kernel.intake({ ...manage, type: "seat.create", input: {
+    id: "desk", holder: "a", area: "facts", intents: ["i"], budget: 1,
+    tasks: [{ type: "fact.send", mode: "shadow", streamPrefixes: ["fact:"] }],
+  } })).toHaveProperty("status", "accepted");
+  expect(await kernel.intake({ ...manage, id: "narrow", type: "seat.narrow", input: {
+    id: "desk", task: "fact.send", streams: ["fact:c"], streamPrefixes: [],
+  } })).toHaveProperty("status", "accepted");
+  kernel.space.close();
+  kernel = open();
+  expect(await kernel.intake(await approval(key))).toHaveProperty("status", "accepted");
+  expect(kernel.space.streamVersion("fact:b")).toBe(1);
+});
