@@ -2,7 +2,7 @@ import type { KernelModule } from "@singularity/kernel";
 import type { SimActor } from "./actor";
 import type { Check } from "./invariants";
 import type { CoverPoints } from "./coverage";
-import type { WorldMeasurements } from "./measure";
+import { validateMeasurements, type WorldMeasurements } from "./measure";
 
 export interface World {
   measurements?: WorldMeasurements;
@@ -37,5 +37,6 @@ export function validateFaults(definition: World) {
 
 export function world(definition: World): World {
   validateFaults(definition);
+  validateMeasurements(definition.measurements);
   return definition;
 }

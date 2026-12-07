@@ -71,3 +71,16 @@ test("a pooled rate weights each observed case equally", () => {
   const rows = [{ matches: 1, cases: 1 }, { matches: 1, cases: 3 }];
   expect(measurements(rows, { count: () => rows[0], ratios: { agreement: ["matches", "cases"] } }).agreement).toBe(0.5);
 });
+
+test("weekly owner time requires a full week in each run", () => {
+  const hour = { operatingOwnerMinutes: 3, simulatedWeeks: 1 / 168 };
+  expect(measurements([hour]).ownerMinutesPerWeek).toBeNull();
+  expect(measurements(Array(169).fill(hour)).ownerMinutesPerWeek).toBeNull();
+  expect(measurements([{ ...hour, simulatedWeeks: 1 }]).ownerMinutesPerWeek).toBe(3);
+});
+
+test("a quote recorded before its inquiry leaves a later valid reply measurable", () => {
+  const lines = [event("quote.sent", { id: "a" }), event("inquiry.received", { id: "a" }, 1),
+    event("quote.sent", { id: "a" }, 4)];
+  expect(measure(lines, "owner")).toMatchObject({ invalidResponses: 1, responses: 1, meanFirstResponseMinutes: 3 });
+});

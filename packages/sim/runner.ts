@@ -15,7 +15,7 @@ import { port } from "./port";
 import { isFaultName, validateFaults, type World } from "./world";
 import type { Scenario } from "./scenario";
 import type { Report } from "./report";
-import { measure, measurements } from "./measure";
+import { measure, measurements, validateMeasurements } from "./measure";
 import { coverage } from "./coverage";
 import { copySpace, snapshotSpace } from "./snapshot";
 
@@ -37,6 +37,7 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
   const { prefix } = options;
   if (scenario.world !== world.name) throw new Error("Scenario belongs to another world");
   validateFaults(world);
+  validateMeasurements(world.measurements);
   const time = clock(prefix?.at ?? world.calendar.start);
   const startTime = time.now().getTime();
   const schedule = scheduler(time, world.stepLimits);

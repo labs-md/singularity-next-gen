@@ -113,3 +113,10 @@ test("an unexpected population answer leaves its trace and all final checks", as
     expect(await Bun.file(join(dir, "trace.jsonl")).text()).toContain("unexpected answer");
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("world loading rejects ambiguous counts and missing rate inputs", () => {
+  expect(() => defineWorld({ ...world, measurements: { count: () => ({ approvals: 7 }) } })).toThrow("approvals");
+  expect(() => defineWorld({ ...world, measurements: {
+    count: () => ({ cases: 0 }), ratios: { share: ["missing", "cases"] },
+  } })).toThrow("missing");
+});

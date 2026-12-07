@@ -15,8 +15,9 @@ function count(lines: readonly Line[]) {
     if (type === "inquiry.received" && !inquiries.has(id)) inquiries.set(id, Date.parse(l.at));
     if (type === "inquiry.received" || type === "inquiry.rescheduled") dates.set("due:" + id, String(data.date));
     // First external quote per received inquiry. Unanswered inquiries have no response time.
-    if (type === "quote.sent" && inquiries.has(id) && !answered.has(id)) {
-      const minutes = (Date.parse(l.at) - inquiries.get(id)!) / 60_000;
+    if (type === "quote.sent" && !answered.has(id)) {
+      const received = inquiries.get(id);
+      const minutes = received === undefined ? NaN : (Date.parse(l.at) - received) / 60_000;
       if (!(minutes >= 0)) {
         sum.invalidResponses++;
         continue;
