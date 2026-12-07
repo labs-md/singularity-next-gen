@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { measure } from "../measure";
+import { measure, measurements } from "../measure";
 import type { Line } from "../trace";
 
 const actor = { kind: "person" as const, id: "owner" };
@@ -14,6 +14,13 @@ test("only the first sent quote sets response time and only received inquiries c
     ...["a", "a", "unknown"].map(id => event("booking.confirmed", { id }, 10))];
   expect(measure(lines, "owner")).toMatchObject({ meanFirstResponseMinutes: 3, responses: 1, conversion: 0.5 });
   expect(measure([], "owner")).toMatchObject({ meanFirstResponseMinutes: null, conversion: null });
+});
+test("worker agreement pools compared cases and excludes outstanding proposals", () => {
+  const empty = measure([event("shadow.proposed", {})], "owner");
+  expect(empty.workerAgreement).toBeNull();
+  const row = (matched: boolean) => event("shadow.compared", { matched });
+  expect(measurements([empty, measure([row(true), row(true)], "owner"), measure([row(false)], "owner")]))
+    .toMatchObject({ shadowCases: 3, shadowMatches: 2, workerAgreement: 2 / 3 });
 });
 test("personal command attempts consume owner attention", () => {
   const action = { kind: "action" as const, caller: { actor, principal: null }, input: { expects: {}, intent: null },

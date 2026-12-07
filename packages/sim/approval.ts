@@ -85,6 +85,9 @@ export function approvals(borders: readonly string[]): Check {
         }
       } else if (command && held.has("gate:" + command)) {
         executed.add(command);
+      } else if (type === "shadow.proposed") {
+        // A shadow proposal records an observation without executing the border command.
+        continue;
       } else if (command && crosses.has(operationOf.get(command) ?? "") && !approved.has(command)) {
         findings.push("Border command ran without a signed approval: " + command + " at event " + seq);
       }

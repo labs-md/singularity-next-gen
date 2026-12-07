@@ -1,5 +1,5 @@
 import type { Caller } from "@singularity/interface";
-import type { Event } from "@singularity/kernel";
+import type { Command, Event } from "@singularity/kernel";
 import type { personKey } from "./keys";
 import type { random } from "./random";
 
@@ -14,7 +14,7 @@ export interface Context {
   after(milliseconds: number, run: Behavior): void;
   call(operation: string, input: unknown): Promise<unknown>;
   command(operation: string, input: unknown, options?: {
-    id?: string; intent?: string; expects?: Record<string, number>; expiresAt?: string;
+    task?: Command["task"]; id?: string; intent?: string; expects?: Record<string, number>; expiresAt?: string;
   }): Promise<unknown>;
 }
 export type Behavior = (ctx: Context) => void | Promise<void>;

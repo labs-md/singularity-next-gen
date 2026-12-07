@@ -2,7 +2,7 @@ import { isObject } from "@singularity/kernel";
 import type { Line } from "./trace";
 
 function totals() {
-  return { inquiries: 0, responses: 0, responseMinutes: 0, bookings: 0, approvals: 0,
+  return { shadowCases: 0, shadowMatches: 0, inquiries: 0, responses: 0, responseMinutes: 0, bookings: 0, approvals: 0,
     otherOwnerActions: 0, owedMinorUnits: 0, overdueMinorUnits: 0, waitingHolds: 0 };
 }
 export type Totals = ReturnType<typeof totals>;
@@ -13,7 +13,7 @@ export function measurements(rows: readonly Totals[]) {
   for (const row of rows) {
     for (const key of Object.keys(sum) as (keyof Totals)[]) sum[key] += row[key];
   }
-  return { ...sum, meanFirstResponseMinutes: sum.responses ? sum.responseMinutes / sum.responses : null,
+  return { ...sum, workerAgreement: sum.shadowCases ? sum.shadowMatches / sum.shadowCases : null, meanFirstResponseMinutes: sum.responses ? sum.responseMinutes / sum.responses : null,
     conversion: sum.inquiries ? sum.bookings / sum.inquiries : null,
     estimatedOwnerMinutes: sum.approvals + 2 * sum.otherOwnerActions };
 }
@@ -36,6 +36,10 @@ export function measure(lines: readonly Line[], owner: string) {
     }
     if (l.kind !== "event" || !isObject(l.event.data)) continue;
     const { type, stream, data } = l.event;
+    if (type === "shadow.compared") {
+      sum.shadowCases++;
+      if (data.matched === true) sum.shadowMatches++;
+    }
     const id = String(data.id);
     // A hold waits until its own stream records a terminal decision.
     if (type === "gate.held") holds.add(stream);

@@ -98,9 +98,9 @@ async function execute(world: World, scenario: Scenario, seed: number, days?: nu
             schedule.after(ms, a.name, () => task(ctx));
           },
           call: (op, input) => client.call(caller, op, input),
-          command(op, input, { id, intent, expects = {}, expiresAt } = {}) {
+          command(op, input, { id, intent, expects = {}, expiresAt, task } = {}) {
             const commandId = namespace + JSON.stringify([a.name, id ?? ++serial]);
-            return ctx.call(op, { id: commandId, intent: intent ? { id: intent } : null, expects, input,
+            return ctx.call(op, { id: commandId, intent: intent ? { id: intent } : null, expects, input, ...(task ? { task } : {}),
               ...(expiresAt === undefined ? {} : { expiresAt }) });
           },
         };

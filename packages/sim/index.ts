@@ -1,4 +1,5 @@
 export * from "./actor";
+export * from "./worker";
 export * from "./world";
 export * from "./scenario";
 export * from "./runner";
