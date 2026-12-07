@@ -139,6 +139,18 @@ test("changing any seat intent discards both open and matched evidence", async (
   expect(await change(2, person, "open")).toHaveProperty("code", "invalid_input");
 });
 
+test("a historical comparison cannot supply a match for a different window", async () => {
+  await shadow({ minCases: 1 });
+  await change(1, worker, "old");
+  await send("intent.change", { id: "i", goal: "Recheck", why: "Check", check: "Count", owner: "owner", whatWouldChange: "Evidence" });
+  // Older kernels allowed a person to compare a proposal from before the edit.
+  kernel.space.append({ stream: "seat:desk", type: "shadow.compared", v: 1, actor: person, principal: null,
+    intent: { id: "i", v: 2 }, command: "historical", data: { task: selection.task, caseId: "old", matched: true,
+      wrongBorder: false, differences: {} } }, {});
+  await change(1, worker, "ignored");
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+});
+
 test("only the live holder can act directly, and shadow case ids cannot run live", async () => {
   const other = { id: "other", kind: "agent" } as const;
   await send("identity.register", other);

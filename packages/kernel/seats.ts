@@ -68,7 +68,8 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     const matches = new Set(state.window.filter(e => e.type === "shadow.compared" && (e.data as { matched: boolean }).matched)
       .map(e => (e.data as Case).caseId));
     const { minCases, minAgreement } = state.definition;
-    if (proposals.length < minCases || matches.size / proposals.length < minAgreement ||
+    const matchedCases = proposals.filter(e => matches.has((e.data as Case).caseId)).length;
+    if (proposals.length < minCases || matchedCases / proposals.length < minAgreement ||
         proposals.some(e => (e.data as { border: boolean }).border && !matches.has((e.data as Case).caseId))) {
       return { status: "refused", code: "insufficient_evidence", message: "Shadow evidence does not meet this seat's thresholds." };
     }
