@@ -736,6 +736,8 @@ module.routes.set("contact.reply", { ...replyRoute, run(space, command, approved
   if (approved && "events" in outcome && !("held" in outcome)) {
     // The person approved the preview they were shown; a different link at release needs a new approval.
     const held = space.read({ stream: "gate:" + command.id }).find(e => e.type === "gate.held");
+    if (held && command.actor.kind === "person" && space.read({ stream: "contact:" + (command.input as {id:string}).id, afterSeq: held.seq })
+      .some(e => ["contact.returned", "contact.taken", "contact.resolved"].includes(e.type))) return refuse("Conversation ownership changed.");
     const shown = (held?.data as { display?: { text: string } } | undefined)?.display?.text;
     const sent = (outcome.events.find(e => e.type === "contact.replied")?.data as { text?: string } | undefined)?.text;
     if (shown !== undefined && sent !== shown) return refuse("The checkout link changed since approval was requested.");

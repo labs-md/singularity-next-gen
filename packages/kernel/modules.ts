@@ -22,7 +22,44 @@ export interface Projection<S> {
   apply(state: S, event: ProjectionEvent): S;
 }
 
+// A long-lived host can checkpoint projections between turns. Decisions still replay the
+// transaction's own suffix. Never retain a decision's mutable state or uncommitted writes.
+type Prefix = { seq: number; state: unknown };
+const prefixes = new WeakMap<Space, Map<Projection<unknown>, Prefix>>();
+
+export function checkpointProjections(space: Space) {
+  if (space.inTransaction()) throw new Error("Checkpoint only between transactions.");
+  const projections = prefixes.get(space);
+  if (!projections) {
+    prefixes.set(space, new Map());
+    return;
+  }
+  if (!projections.size) return;
+  space.readTransaction(() => {
+    const afterSeq = Math.min(...Array.from(projections.values(), prefix => prefix.seq));
+    if (afterSeq === space.head()) return;
+    const events = space.readLatest({ afterSeq });
+    for (const [projection, prefix] of projections) {
+      for (const event of events) {
+        if (event.seq <= prefix.seq) continue;
+        prefix.state = projection.apply(prefix.state, event);
+        prefix.seq = event.seq;
+      }
+    }
+  });
+}
+
 export function rebuild<S>(space: Space, projection: Projection<S>, range: { throughSeq?: number; throughTime?: Date } = {}): S {
+  const entries = prefixes.get(space);
+  if (entries && range.throughSeq === undefined && range.throughTime === undefined) {
+    let prefix = entries.get(projection);
+    if (!prefix) {
+      prefix = { seq: 0, state: projection.init() };
+      entries.set(projection, prefix);
+    }
+    const state = structuredClone(prefix.state) as S;
+    return space.readLatest({ afterSeq: prefix.seq }).reduce((current, event) => projection.apply(current, event), state);
+  }
   return space.readLatest(range).reduce((state, event) => projection.apply(state, event), projection.init());
 }
 
@@ -101,9 +138,13 @@ export function defineModule<State, const Schemas extends Record<string, Schema>
     // A seatless command runs outside every seat, so it would also run outside the seat's mandate.
     if (handler.seatless && handler.border) throw new Error("Command " + type + " cannot be both seatless and a border");
     routes.set(type, { schema: handler.schema, seatless: handler.seatless, mayHold: Boolean(handler.border), run(space, command, approved = false) {
-      const events = space.readLatest();
       const state = Object.create(null) as State;
-      for (const key in definition.projections) state[key] = reduce(key, events);
+      if (prefixes.has(space)) {
+        for (const key in definition.projections) state[key] = rebuild(space, definition.projections[key]);
+      } else {
+        const events = space.readLatest();
+        for (const key in definition.projections) state[key] = reduce(key, events);
+      }
       // Intake validates input against this handler's schema before routing.
       const checked = command as Command<Input<Schemas[typeof type]>>;
       const decision = handler.decide(state, checked, { now: space.now() });

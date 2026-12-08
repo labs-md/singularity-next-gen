@@ -45,7 +45,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       }
     }
     for (const [type, route] of module.routes) {
-      if (routes.has(type) || mandateCommands.has(type) || seatCommands.has(type) || isAdministration(type) || credentialCommands.has(type) || type === "gate.approve") throw new Error("Duplicate command type " + type);
+      if (routes.has(type) || mandateCommands.has(type) || seatCommands.has(type) || isAdministration(type) || credentialCommands.has(type) || type === "gate.approve" || type === "gate.discard") throw new Error("Duplicate command type " + type);
       routes.set(type, { module, route });
     }
   }
@@ -116,13 +116,20 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       if (actual !== expected) return refuse("stale", new StreamConflict(stream, expected, actual).message);
     }
     const owned = routes.get(type);
-    if (!owned && !mandateCommands.has(type) && !seatCommands.has(type) && !admin && type !== "gate.approve") return refuse("module_unknown", "No module owns this command.");
+    if (!owned && !mandateCommands.has(type) && !seatCommands.has(type) && !admin && type !== "gate.approve" && type !== "gate.discard") return refuse("module_unknown", "No module owns this command.");
     const schema = commands.get(type)!;
     if (typeof command.id !== "string" || !command.id.trim()) return refuse("invalid_input", "Expected a command id.");
     try { validate(schema, command.input, "input"); }
     catch (error) {
       if (error instanceof TypeError) return refuse("invalid_input", error.message);
       throw error;
+    }
+    if (type === "gate.discard") {
+      const held = recordedHold(space, (command.input as { held: string }).held);
+      if (!held || actor.kind !== "person" || held.command.actor.kind !== "person" || held.command.actor.id !== actor.id)
+        return refuse("gate_closed", "Expected your own pending command.");
+      return { status: "accepted", events: [space.append({ type: "gate.refused", v: 1, stream: held.event.stream,
+        actor, principal, command: command.id, intent: held.event.intent, data: { code: "discarded" } }, { [held.event.stream]: 1 })] };
     }
     if (credentialCommands.has(type)) return manageCredential(space, command, now());
     if (type === "gate.approve") {
@@ -317,6 +324,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
   for (const [name, schema] of seatCommands) commands.set(name, schema);
   for (const [name, properties] of Object.entries(administration)) commands.set(name, { type: "object", properties });
   commands.set("gate.approve", approvalSchema);
+  commands.set("gate.discard", { type: "object", properties: { held: id } });
   for (const [name, { route }] of routes) commands.set(name, route.schema);
   return { space, modules, commands, checkPermission, bootstrap,
     authenticate: (token: string) => authenticateCredential(space, token, now()),

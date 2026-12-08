@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { isObject, openKernel, rebuild } from "@singularity/kernel";
+import { isObject, openKernel, checkpointProjections } from "@singularity/kernel";
 import { contact, erp } from "@singularity/modules";
 import { type Caller, operations } from "../../../packages/interface";
 import { channel, channelConversationId } from "../../../packages/connectors/channel";
@@ -10,8 +10,8 @@ import { contactGrader } from "../../../packages/server/contact-grader";
 import { contactDeadline } from "../../../packages/server/contact-deadline";
 import { customerTurn } from "../../../packages/sim/persona";
 import { referenceWorker } from "../rehearsal";
-import { generation, modules } from "./setup";
-import { visitor } from "./module";
+import { generation, modules, updateDeskRole } from "./setup";
+import { visitor, deskIndex } from "./module";
 import { prices } from "../rental";
 
 const simulator = { actor: { kind: "connector", id: "simulator" }, principal: "owner" } as const;
@@ -20,10 +20,14 @@ export async function openDesk(
   dir: string,
   now = () => new Date(),
   pace = Number(Bun.env.SNG_SANDBOX_PACE_MS ?? 900000),
+  folder = generation(dir),
+  origin = "https://checkout.invalid",
 ) {
   if (!Number.isSafeInteger(pace) || pace < 1) throw new Error("Expected a positive arrival interval.");
-  const kernel = openKernel(join(generation(dir), "space.db"), modules, { clock: now });
+  const kernel = openKernel(join(folder, "space.db"), modules, { clock: now });
   const { space } = kernel;
+  await updateDeskRole(kernel);
+  checkpointProjections(space);
   const api = operations(kernel);
   async function command(caller: Caller, type: string, input: object, opts: Record<string, unknown> = {}) {
     const result = await api.call(
@@ -52,7 +56,7 @@ export async function openDesk(
           credit: "sales",
           amount: request.amount,
         });
-      return "https://checkout.invalid/checkout/" + crypto.randomUUID();
+      return origin + "/checkout/" + crypto.randomUUID();
     },
     86400000,
   );
@@ -61,7 +65,7 @@ export async function openDesk(
     api,
     () => (Bun.env.SNG_CONTACT_WORKER ? configuredContactDriver(kernel.commands) : { worker: referenceWorker }),
     console.warn,
-    join(generation(dir), "worker-warning"),
+    join(folder, "worker-warning"),
   );
   const grader = contactGrader(kernel, api);
   let deadline!: () => Promise<void>;
@@ -85,34 +89,41 @@ export async function openDesk(
       });
       written.acknowledge(event.seq);
     }
-    let arrivals = space.eventsOfType("sandbox.arrived");
-    if (!arrivals.length || now().getTime() - Date.parse(arrivals.at(-1)!.at) >= pace) {
+    let index = deskIndex(space);
+    if (!index.arrivals || now().getTime() - index.lastArrival >= pace) {
       await command(simulator, "sandbox.arrive", {});
-      arrivals = space.eventsOfType("sandbox.arrived");
+      index = deskIndex(space);
     }
-    const rows = new Map(
-      [...rebuild(space, contact.projections.conversations).values()].map((row) => [row.sender, row]),
-    );
-    wakeAt = Date.parse(arrivals.at(-1)!.at) + pace;
-    const policy = rebuild(space, contact.projections.policy)!;
-    for (const row of rows.values()) {
+    wakeAt = index.lastArrival + pace;
+    const policy = index.policy!;
+    for (const id of index.guests) {
+      const row = index.rows.get(id)!;
       if (row.state !== "waiting" || !row.sender?.startsWith("Guest · ") || row.messages.at(-1)?.kind !== "answer")
         continue;
       const expires = row.updated + policy.quietMs;
       if (now().getTime() >= expires) await command(agent, "contact.resolve", { id: row.id, timeout: true });
       else wakeAt = Math.min(wakeAt, expires);
     }
-    for (const [index, arrival] of arrivals.entries()) {
-      const { persona: p, sender } = visitor(index);
-      const row = rows.get(sender);
-      if (row && ["with_person", "resolved"].includes(row.state)) continue;
-      const replies = row?.messages.filter((m) => m.direction === "out") ?? [];
-      const previous = replies.at(-1);
+    for (const [sender, arrival] of index.active) {
+      const p = visitor(arrival.index).persona;
+      const row = index.rows.get(index.bySender.get(sender) ?? "");
+      const messagesSoFar = row?.messages ?? [];
+      const lastIn = messagesSoFar.findLast((m) => m.direction === "in");
+      const lastTurn = Number(
+        String(lastIn?.message ?? "0")
+          .split(":")
+          .at(-1)
+          ?.split("-")[0],
+      );
+      const answered = messagesSoFar.at(-1)?.direction === "out";
+      const turn = answered ? lastTurn + 1 : Math.max(lastTurn, 1);
+      const previous = messagesSoFar.findLast((m) => m.direction === "out");
+      if (previous?.kind === "handover" || (row?.state === "with_person" && previous?.actorKind !== "person"))
+        continue;
       if (previous && now().getTime() - Date.parse(String(previous.at)) < 3000) {
         wakeAt = Math.min(wakeAt, Date.parse(String(previous.at)) + 3000);
         continue;
       }
-      const turn = replies.length + 1;
       const messages = customerTurn(p, turn, String(previous?.kind ?? ""), () => 0.25);
       if (!messages.length && previous?.kind === "answer" && row?.state === "waiting") {
         await command(agent, "contact.resolve", { id: row.id });
@@ -170,6 +181,7 @@ export async function openDesk(
     observedHead = space.head();
   }
   async function tick() {
+    checkpointProjections(space);
     await customers();
     await worker.tick();
     await port.next();
@@ -181,9 +193,8 @@ export async function openDesk(
     }
   }
   function checkout(path: string) {
-    return [...rebuild(space, erp.projections.requests).values()].find(
-      (r) => r.url === "https://checkout.invalid" + path,
-    );
+    const index = deskIndex(space);
+    return index.requests.get(index.checkouts.get(path) ?? "");
   }
   async function pay(path: string, status: "failed" | "succeeded") {
     const row = checkout(path);
@@ -193,7 +204,7 @@ export async function openDesk(
       delivery: path + status,
       payment: path,
       amount: row.attempt.amount,
-      currency: rebuild(space, erp.projections.currency),
+      currency: deskIndex(space).currency,
       status,
     });
   }
@@ -203,6 +214,9 @@ export async function openDesk(
     command,
     tick,
     payment,
+    get currency() {
+      return deskIndex(space).currency;
+    },
     checkout,
     pay,
     async close() {

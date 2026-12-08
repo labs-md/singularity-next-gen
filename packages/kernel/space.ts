@@ -217,7 +217,7 @@ export function openSpace(path: string, options: SpaceOptions = {}) {
     }
 
     return {
-      name, id: spaceId, clock, catalog, streamVersion, read, verifyLog, storage,
+      name, id: spaceId, clock, catalog, inTransaction: () => db.inTransaction, streamVersion, read, verifyLog, storage,
       eventsOfType(type: string): Event[] {
         return db.query<{ envelope: string }, [string]>(
           "SELECT envelope FROM events WHERE json_extract(envelope, '$.type') = ? ORDER BY seq").all(type)

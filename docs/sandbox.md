@@ -10,9 +10,11 @@ bun run sandbox init "$HOME/.local/share/lantern"
 bun run sandbox serve "$HOME/.local/share/lantern"
 ```
 
-Open one of the three sign-in links printed by init. Each link carries a kernel credential in its fragment. The app keeps it in that tab's session storage. The private data directory holds these credentials and local signing devices for the invented staff. To print current links again, use `bun run sandbox links <directory>`. Serving does not print credentials to the journal.
+Open one of the three sign-in links printed by init. Each link carries a kernel credential in its fragment. The app keeps it in local storage so new tabs stay signed in. Use Sign out to remove it from this browser. The private data directory holds these credentials and local signing devices for the invented staff. The server holds the staff signing keys. A leaked sign-in token can approve held actions. Use only invented people and transactions in this sandbox.
 
-The listener binds IPv4 loopback. For another machine, forward the port over SSH (`ssh -L 3000:localhost:3000 your-machine`) and use the localhost links. Alternatively use a trusted TLS reverse proxy restricted to your private network. Replace the origin in each sign-in link with that proxy's origin, keeping the fragment. Configure the proxy to preserve the public Host and scheme for checkout form submissions. Serve one instance per directory.
+To rotate one link, run `bun run sandbox links <directory> --rotate crew` (or `owner` or `relief`). To print current links again, use `bun run sandbox links <directory>`. Serving does not print credentials to the journal.
+
+The listener binds IPv4 loopback. For another machine, forward the port over SSH (`ssh -L 3000:localhost:3000 your-machine`) and use the localhost links. Alternatively use a trusted TLS reverse proxy restricted to your private network. Set `SNG_SANDBOX_ORIGIN` to the exact public HTTPS origin for both the CLI and service. Preserve its Host header at the proxy. The CLI and checkout provider use this origin for links. Serve one instance per directory.
 
 ## Work the desk
 

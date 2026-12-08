@@ -385,7 +385,12 @@ test("each message counts once and the threshold forces handover, routing and ex
   await accept("gate.approve", key.proof(kernel.space.id, command));
   expect(await read("contact.conversation", { id })).toMatchObject({ value: { state: "with_person",
     holder: "owner" } });
+  expect(await send("contact.reply", latest)).toMatchObject({status:"held"});
+  const { value: [pending] } = await read("gate.held") as {value:{command:Parameters<typeof key.proof>[1]}[]};
   await accept("contact.handback", { id });
+  const before = kernel.space.eventsOfType("contact.replied").length;
+  expect(await send("gate.approve",key.proof(kernel.space.id,pending.command))).toMatchObject({status:"refused"});
+  expect(kernel.space.eventsOfType("contact.replied")).toHaveLength(before);
   // After a hand-back the worker waits for the customer's next message.
   await reject("contact.reply", latest, worker);
   await accept("contact.receive", { ...message, message: "after" }, inbox);
