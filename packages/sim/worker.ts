@@ -1,17 +1,13 @@
-import { isObject, type Command } from "@singularity/kernel";
+import { isObject, type Worker, type WorkerCard, type WorkerTask } from "@singularity/kernel";
 import type { Context } from "./actor";
 
-type Task<Input> = NonNullable<Command["task"]> & { intent: string; input: Input };
-type Card = { who: string; principal: string; space: string; entries: unknown[] };
-function isWorkerCard(card: unknown): card is Card {
+export type { Worker } from "@singularity/kernel";
+
+function isWorkerCard(card: unknown): card is WorkerCard {
   return isObject(card) && typeof card.who === "string" && typeof card.principal === "string" &&
     typeof card.space === "string" && Array.isArray(card.entries);
 }
-type Proposal = Pick<Command, "input" | "expects"> & Partial<Pick<Command, "type" | "expiresAt">> & { caseId: string };
-export type Worker<Input> = (task: Task<Input>, card: Card) =>
-  readonly Proposal[] | Promise<readonly Proposal[]>;
-
-export async function runWorker<Input>(ctx: Context, task: Task<Input>, propose: Worker<Input>) {
+export async function runWorker<Input>(ctx: Context, task: WorkerTask<Input>, propose: Worker<Input>) {
   const response = await ctx.call("context.boot", { task: task.caseId });
   const card = isObject(response) && response.value;
   if (!isWorkerCard(card) || card.who !== ctx.caller.actor.id || card.principal !== ctx.caller.principal) {

@@ -7,3 +7,4 @@ export * from "./modules";
 export * from "./intake";
 export { seatUsage } from "./seats";
 export { approvalDigest, expired, gateStream, type ApprovalProof } from "./gate";
+export type * from "./worker";
