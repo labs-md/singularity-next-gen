@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { openKernel, type Actor } from "@singularity/kernel";
 import { operations } from "../../interface";
+import { contactDeadline } from "../../server/contact-deadline";
+import { deadlineActor, deadlineCap } from "./deadline";
 import { personKey } from "../../sim/keys";
 import { contact, crm, discussion, knowledge, work } from "../index";
 
@@ -49,6 +51,53 @@ beforeEach(async () => {
   await accept("conversation.open", { id, party: customer });
 });
 afterEach(() => kernel.space.close());
+
+test("scheduled checks route a silent conversation and drain before shutdown", async () => {
+  await accept("contact.configure", { ...policy, handoverMs: 25 });
+  await accept("identity.register", deadlineActor);
+  await accept("delegation.grant", { agent: deadlineActor.id, principal: owner.id, cap: deadlineCap });
+  const api = operations(kernel);
+  for (const interval of ["25", "26", "0", "invalid"]) {
+    expect(() => contactDeadline(kernel, api, interval)).toThrow("SNG_CONTACT_INTERVAL_MS");
+  }
+  let fire!: () => Promise<void>, reads = 0, cancelled = false;
+  const errors: unknown[] = [];
+  let barrier: Promise<void> | undefined;
+  const stop = contactDeadline(kernel, { ...api, async call(name, args, caller) {
+    if (name === "contact.queue") { reads++; await barrier; }
+    return api.call(name, args, caller);
+  } }, "10", (tick, ms) => {
+    expect(ms).toBe(10);
+    fire = tick;
+    return () => { cancelled = true; };
+  }, error => errors.push(error)).start();
+  const empty = kernel.space.head();
+  await fire();
+  expect(kernel.space.head()).toBe(empty);
+  clock = 2;
+  await accept("contact.receive", message, inbox);
+  const received = kernel.space.head();
+  for (clock of [10, 20]) await fire();
+  expect(kernel.space.head()).toBe(received);
+  clock = 30;
+  await fire();
+  expect(kernel.space.eventsOfType("task.routed")).toMatchObject([{ actor: deadlineActor, principal: owner.id }]);
+  expect(errors).toEqual([]);
+  let release!: () => void;
+  barrier = new Promise(resolve => { release = resolve; });
+  const active = fire();
+  await fire();
+  expect(reads).toBe(5);
+  let drained = false;
+  const stopping = stop().then(() => { drained = true; });
+  await Promise.resolve();
+  expect(cancelled).toBe(true);
+  expect(drained).toBe(false);
+  release();
+  await Promise.all([active, stopping]);
+  await fire();
+  expect(reads).toBe(5);
+});
 
 test("only connectors receive messages for the right CRM customer and channel", async () => {
   for (const invalid of [{ id: "absent" }, { customer: "other" }, { message: "" }, { text: " " }, { channel: "" }, { values: [] }]) {

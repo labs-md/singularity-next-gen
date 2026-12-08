@@ -1,4 +1,5 @@
 import { join } from "node:path";
+import { contactDeadline } from "./contact-deadline";
 import { runtime } from "../interface/runtime";
 import { serveHttp } from "../interface/http";
 import { accessSpace, backup, checkIdentity, expectedId, initialize, lockSpace, restore } from "./storage";
@@ -20,6 +21,7 @@ async function serve(dir: string) {
       const stopping = new AbortController();
       const gates = await space.writeWhenFree(() => space.subscribe("server.gates", ["gate.held"]),
         { timeoutMs: 30_000, signal: stopping.signal });
+      const deadline = contactDeadline(app.kernel, app.api, process.env.SNG_CONTACT_INTERVAL_MS);
       const server = serveHttp(app.api, request => {
         const auth = request.headers.get("Authorization");
         return auth?.startsWith("Bearer ") ? app.authenticate(auth.slice(7)) : null;
@@ -27,8 +29,9 @@ async function serve(dir: string) {
       console.log("Listening on " + server.url);
       // Deliver a durable notification for each command awaiting approval.
       // The sequence lets a log consumer deduplicate after a restart.
+      const stopDeadline = deadline.start();
       let running = true;
-      const stop = () => { running = false; stopping.abort(); };
+      const stop = () => { running = false; stopping.abort(); void stopDeadline(); };
       process.once("SIGTERM", stop);
       process.once("SIGINT", stop);
       try {
@@ -48,7 +51,7 @@ async function serve(dir: string) {
       } finally {
         process.off("SIGTERM", stop);
         process.off("SIGINT", stop);
-        await server.stop();
+        await Promise.all([stopDeadline(), server.stop()]);
       }
     } finally { app.close(); }
   } finally { lock.close(); }

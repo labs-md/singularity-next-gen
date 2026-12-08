@@ -1,6 +1,7 @@
 import { actor, world } from "@singularity/sim";
 import { isObject } from "@singularity/kernel";
 import space from "./space";
+import { deadlineConnector } from "./contact";
 import { bank, crew, customers, inbox, owner, relief, steward } from "./actors";
 import { bookingRules, disbursements, money, preparation, scoreboard } from "./reference";
 import { rentalMeasurements } from "./measurements";
@@ -9,7 +10,7 @@ export { scenarios } from "./scenarios";
 
 export default world({
   name: "event-services", userspace: space.modules, calendar: { start: "2027-01-04" },
-  people: { owner: "owner" }, actors: [actor("contact-worker", { kind: "agent", principal: "owner" }), customers, owner, inbox, bank, steward, actor("quote-worker", { kind: "agent", principal: "owner" }), crew, relief],
+  people: { owner: "owner" }, actors: [deadlineConnector, actor("contact-worker", { kind: "agent", principal: "owner" }), customers, owner, inbox, bank, steward, actor("quote-worker", { kind: "agent", principal: "owner" }), crew, relief],
   observations: ["rental.requests", "erp.ledger"].map(operation => ({ operation, input: {} })),
   faults: { duplicateMessage: 0.1, lateApproval: 0.1, workerSilent: 0.05, wrongAmount: 0.05,
     staffDeclines: 0.08, agentOverreach: 0.05, workerWrong: 0.05 },

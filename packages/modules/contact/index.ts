@@ -1,5 +1,6 @@
 import { defineModule, isObject, kernelRecords, rebuild, type Projection, type ProjectionQuery } from "@singularity/kernel";
 import { crm } from "../crm";
+import { notElapsed } from "./deadline";
 import { work } from "../work";
 import { readPage } from "../knowledge";
 import { object, record, string } from "../schema";
@@ -150,7 +151,7 @@ function routeHandover(row: Conversation, role: string, tasks: ReadonlyMap<strin
 }
 function sweep(row: Conversation, policy: Config, holds: Map<string, boolean>, tasks: ReadonlyMap<string, unknown>, id: string, now: Date) {
   const reason = pendingReason(row, policy, holds);
-  if (!reason || row.pendingSince === undefined || now.getTime() - row.pendingSince < policy.handoverMs) return refuse("Handover timeout has not elapsed.");
+  if (!reason || row.pendingSince === undefined || now.getTime() - row.pendingSince < policy.handoverMs) return refuse(notElapsed);
   return routeHandover(row, policy.role, tasks, id, { reason, timeout: true });
 }
 const settingsSchema = object({ ...config.properties, handoverMs: number });
