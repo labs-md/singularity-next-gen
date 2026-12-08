@@ -9,7 +9,7 @@ export { scenarios } from "./scenarios";
 
 export default world({
   name: "event-services", userspace: space.modules, calendar: { start: "2027-01-04" },
-  people: { owner: "owner" }, actors: [customers, owner, inbox, bank, steward, actor("quote-worker", { kind: "agent", principal: "owner" }), crew, relief],
+  people: { owner: "owner" }, actors: [actor("contact-worker", { kind: "agent", principal: "owner" }), customers, owner, inbox, bank, steward, actor("quote-worker", { kind: "agent", principal: "owner" }), crew, relief],
   observations: ["rental.requests", "erp.ledger"].map(operation => ({ operation, input: {} })),
   faults: { duplicateMessage: 0.1, lateApproval: 0.1, workerSilent: 0.05, wrongAmount: 0.05,
     staffDeclines: 0.08, agentOverreach: 0.05, workerWrong: 0.05 },
@@ -27,7 +27,7 @@ export default world({
       isObject(l.output) && l.output.message === "No receipt for this quote reference.",
   },
   invariants: [bookingRules, disbursements, money, preparation, scoreboard],
-  borders: ["quote.send", "booking.confirm",
+  borders: ["contact.reply", "quote.send", "booking.confirm",
     ...["movement.post", "purchase.record"].map(operation => ({
       operation, when: (input: unknown) => isObject(input) && input.credit === "cash",
     })),

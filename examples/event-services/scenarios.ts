@@ -2,6 +2,7 @@ import { inject, runWorker, refused, scenario, type Check, type Step } from "@si
 import { isObject } from "@singularity/kernel";
 import { approve, buySupply, day, hour, postDeposit, submit } from "./actors";
 
+import { contactScenarios } from "./contact";
 import { dispatchCheck } from "./reference";
 
 const date = "2027-02-14";
@@ -238,6 +239,7 @@ export const scenarios = [
   { name: "owner finds the inquiry waiting", inspect: lines => lines.some(l => l.kind === "result" && l.operation === "rental.requests" &&
     isObject(l.output) && isObject(l.output.value) && isObject(l.output.value["walk-in-waiting"]) && l.output.value["walk-in-waiting"].amount === undefined) ? [] : ["No unanswered inquiry at takeover"] },
   count("inquiry.received", 1, "walk-in-waiting"), count("quote.prepared", 1, "walk-in-waiting")),
+  ...contactScenarios,
   mandateScenario("mandate-release"),
   mandateScenario("mandate-outside", true),
   mandateScenario("mandate-spent", false, true),

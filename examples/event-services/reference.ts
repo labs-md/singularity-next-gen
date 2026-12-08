@@ -1,6 +1,38 @@
 import { canonicalJson, isObject } from "@singularity/kernel";
 import type { Check, Line } from "@singularity/sim";
 
+export const contactOutcome: Check = { name: "customer outcome", inspect(lines) {
+  const inputs = lines.filter(l => l.kind === "action" && l.operation === "contact.receive");
+  const messages = new Map<string, Record<string, unknown>>();
+  for (const line of inputs) {
+    if (line.kind !== "action" || !isObject(line.input) || !isObject(line.input.input) || !isObject(line.input.input.values)) return ["Missing declared values"];
+    messages.set(String(line.input.input.message), line.input.input.values);
+  }
+  const facts = [...messages.values()][0];
+  if (!facts) return ["Missing customer"];
+  const events = lines.flatMap(l => l.kind === "event" ? [l.event] : []);
+  const count = (type: string) => events.filter(e => e.type === type).length;
+  const reason = facts.asked && messages.size >= 2 ? "customer_asked" : facts.topic === "repairs" ? "no_answer" :
+    facts.wantsQuote ? "outside_mandate" : facts.hold ? "quality_hold" : facts.declined ? "declined" : undefined;
+  const escalations = events.filter(e => e.type === "contact.escalated");
+  if (messages.size !== (facts.reopen || facts.asked ? 2 : 1) || count("contact.received") !== messages.size ||
+      count("contact.replied") !== messages.size || count("contact.taken") !== Number(facts.takeover) ||
+      count("contact.resolved") !== (reason ? Number(facts.takeover) : messages.size) ||
+      count("task.routed") !== Number(!!reason) || escalations.length !== Number(!!reason)) return ["Incorrect conversation outcome"];
+  if (reason && (escalations[0]!.data as { reason: string }).reason !== reason) return ["Incorrect escalation reason"];
+  if (facts.wantsQuote && !lines.some(l => l.kind === "result" && l.operation === "quote.send" &&
+      isObject(l.output) && l.output.code === "outside_mandate")) return ["Expected a refusal outside the mandate"];
+  const outcomes = events.filter(e => e.type.startsWith("contact.") && !["contact.configured","contact.holdset"].includes(e.type));
+  const sequence = reason ? [...(facts.asked ? ["contact.received","contact.replied"] : []),
+    "contact.received","contact.replied","contact.escalated", ...(facts.takeover ? ["contact.taken","contact.resolved"] : [])] :
+    [...messages.keys()].flatMap(() => ["contact.received","contact.replied","contact.resolved"]);
+  if (!Bun.deepEquals(outcomes.map(e => e.type), sequence)) return ["Unexpected order of conversation events"];
+  if (reason && !events.some(e => e.type === "contact.replied" && isObject(e.data) && e.data.kind === "handover")) return ["Missing handover notice"];
+  if (!reason && events.some(e => e.type === "contact.replied" && (!isObject(e.data) || e.data.kind !== "answer" ||
+      !Array.isArray(e.data.sources) || e.data.sources[0]?.id !== "collection-guide"))) return ["Missing collection guidance"];
+  return [];
+} };
+
 function observation(lines: readonly Line[], name: string) {
   const last = lines.findLast(l => l.kind === "result" && l.operation === name);
   if (last?.kind === "result" && isObject(last.output) && isObject(last.output.value)) return last.output.value;
