@@ -72,8 +72,12 @@ export async function openDesk(
       { id: crypto.randomUUID(), intent: { id: "reply" }, expects: {}, ...opts, input },
       caller,
     );
-    if (!isObject(result) || !["accepted", "held"].includes(String(result.status)))
-      throw new Error(type + ": " + (isObject(result) ? result.message : "Operation refused"));
+    if (!isObject(result) || !["accepted", "held"].includes(String(result.status))) {
+      // A refusal's message is written for the person who acted; anything else stays in the log.
+      if (isObject(result) && result.status === "refused" && typeof result.message === "string")
+        throw new StaffNotice(result.message);
+      throw new Error(type + ": operation failed");
+    }
     return result;
   }
   const port = await channel(kernel, api, "inbox", async (item) => {
@@ -269,6 +273,15 @@ export const money = (n: number, currency: string) =>
   new Intl.NumberFormat("en", { style: "currency", currency, currencyDisplay: "code" }).format(n / 100);
 export const readable = (v: string, currency: string) =>
   v.replace(/(\d+) minor units/g, (_, n) => money(Number(n), currency));
+export class StaffNotice extends Error {}
+// The price sentence restates the catalog, so it is rebuilt from the catalog on save and can never disagree with it.
+function priceSentence(intro: string, currency: string, amounts: number[]) {
+  const head = "Quote prices in " + currency + ":";
+  if (!intro.startsWith(head)) return intro;
+  const end = intro.indexOf(". ", head.length);
+  const rest = end < 0 ? "" : intro.slice(end + 1);
+  return "Quote prices in minor units: " + amounts.map((n) => n + " minor units").join(", ") + "." + (rest || " ");
+}
 // The scripted worker reads the rehearsal catalog in integer units. Edit the same data as currency.
 export function catalogEditor(body: string, currency: string, saving = false) {
   const split = body.indexOf("{");
@@ -288,13 +301,10 @@ export function catalogEditor(body: string, currency: string, saving = false) {
   const intro = body.slice(0, split);
   return (
     (saving
-      ? intro
-          .replace("Quote prices in " + currency, "Quote prices in minor units")
-          .replace(/([:,]\s+)(?=\d)/g, (_, separator) => separator + currency + " ")
-          .replace(
-            new RegExp(currency + "\\s*(\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?)", "gi"),
-            (_, n) => Math.round(Number(n.replaceAll(",", "")) * 100) + " minor units",
-          )
+      ? priceSentence(intro, currency, Object.values(list) as number[]).replace(
+          new RegExp(currency + "\\s*(\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?)", "gi"),
+          (_, n) => Math.round(Number(n.replaceAll(",", "")) * 100) + " minor units",
+        )
       : readable(intro.replace("Quote prices in minor units", "Quote prices in " + currency), currency)) +
     JSON.stringify(list, null, saving ? 0 : 2)
   );

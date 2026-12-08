@@ -184,6 +184,14 @@ test("catalog amounts accept the space currency, whole units and tenths", () => 
   const edited = shown.replaceAll(/USD\s*24\.00/g, "USD 24").replace(/"USD\s*24\.50"/, '"24.5"');
   expect(catalogEditor(edited, "USD", true)).toBe(source);
 });
+test("a saved catalog restates its own prices and leaves other numbers alone", () => {
+  const source =
+    'Quote prices in minor units: 2400 minor units, 3600 minor units. Open 9 to 17 daily, deposit: 50 percent. {"one":2400,"two":3600}';
+  const edited = catalogEditor(source, "GTQ").replace(/"GTQ\s*24\.00"/, '"25.50"');
+  expect(catalogEditor(edited, "GTQ", true)).toBe(
+    'Quote prices in minor units: 2550 minor units, 3600 minor units. Open 9 to 17 daily, deposit: 50 percent. {"one":2550,"two":3600}',
+  );
+});
 test("warm inbox and customer scheduling only read new events across days", async () => {
   const dir = mkdtempSync(join(tmpdir(), "lantern-cost-"));
   let ms = Date.parse("2027-01-05");

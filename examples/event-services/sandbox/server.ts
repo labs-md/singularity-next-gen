@@ -5,10 +5,9 @@ import { signingDevice } from "../../../packages/sim/keys";
 import { isObject } from "@singularity/kernel";
 import type { Caller } from "../../../packages/interface";
 import { assessments, conversationTask, type ConversationRow } from "../../../packages/server/contact-turn";
-import { openDesk, catalogEditor, money, type Held } from "./desk";
+import { openDesk, catalogEditor, money, StaffNotice, type Held } from "./desk";
 import { generation, prepare, names } from "./setup";
 import { publicOrigin } from "./origin";
-class StaffNotice extends Error {}
 import { content, shell, style } from "./view";
 export async function serve(
   dir: string,
@@ -102,7 +101,7 @@ export async function serve(
           holder?: string;
         }
       >(who, "contact.conversation", { id });
-      if (!row) throw new Error("Unknown conversation.");
+      if (!row) throw new StaffNotice("Unknown conversation.");
       if (data.op === "take") {
         if (row.state !== "with_person" || row.holder || !row.task)
           throw new StaffNotice("This handover is no longer available. Refresh the inbox.");
@@ -134,9 +133,9 @@ export async function serve(
         if (result.status === "held") return { held: true };
       } else if (data.op === "payment") {
         if (who.actor.id !== row.holder || !/^\d+(\.\d{1,2})?$/.test(data.amount))
-          throw new Error("Take over and enter an amount.");
+          throw new StaffNotice("Take over and enter an amount.");
         const amount = Math.round(Number(data.amount) * 100);
-        if (!Number.isSafeInteger(amount) || amount < 1) throw new Error("Enter a positive amount.");
+        if (!Number.isSafeInteger(amount) || amount < 1) throw new StaffNotice("Enter a positive amount.");
         const request = crypto.randomUUID();
         await cmd("payment.request", {
           id: request,
