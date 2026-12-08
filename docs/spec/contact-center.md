@@ -41,8 +41,10 @@ open ──reply──▶ waiting on customer ──message──▶ open
   the mandate. A reply has a kind: `answer`, `question`, `handover` or `closing`. An `answer` names the playbook pages,
   with their versions, that it rests on. An answer without a current, readable playbook source is refused. The module
   accepts questions, closings and handover notices without citations or a prose check. The simulator checks their facts
-  against current playbook pages, the customer's messages so far and declared case facts. Quality sampling grades live
-  replies.
+  against current playbook pages, the customer's messages so far and declared case facts. A catalog price, or an amount
+  beside a catalog product, must be that product's price in every reply. A question may offer a count or a day ("for
+  one day?", "the 1st or the 2nd?") without evidence; dates, times, amounts and products in a question still need it.
+  A weekday is supported when it matches a supported date. Quality sampling grades live replies.
 - **Escalate.** `contact.escalate` hands the conversation to a person, with one reason: `no_answer`, `outside_mandate`, `customer_asked`, `declined` or `quality_hold`. The worker sends a handover reply telling the customer a person will follow up when the mandate and seat budget allow it. Once sent, this promise survives new inbound messages and blocks resolution and all replies except another handover until escalation. The kernel refuses to bind `contact.escalate` as a seat task or alternative. Existing seats and their stream claims cannot block an authorized escalation. It records the escalation and routes a task to the configured role in one command. If the notice was refused or never sent, the task instructs the person taking over to tell the customer.
 - **Asking for a person.** A reply or escalation records the worker’s `asked` classification for every pending inbound message. Simulator checks and quality sampling catch misclassification. The module counts these; at the second request (or the first if configured) the module itself requires escalation and refuses any other reply. Only a person handing back or explicitly resolving the conversation resets the request window. Worker resolution and quiet-time resolution preserve it. Lifetime request counts are kept.
 - **A person takes over.** The assignee replies through the same commands. The worker stays silent on that conversation until it is resolved or handed back.

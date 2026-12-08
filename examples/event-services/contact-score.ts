@@ -120,7 +120,26 @@ function quoteAmountsMatch(text: string, unit: string) {
   }
   return true;
 }
-function grounded(text: string, evidence: string[]) {
+// Amounts in catalog currency, or beside a catalog product, must be that product's price wherever they appear.
+function catalogAmountsMatch(text: string, unit: string) {
+  const prose = text.replace(/\b(?:date_\d{2}_\d{2}(?::\d{4})?|time_\d{2}_\d{2})\b/g, (m) => " ".repeat(m.length));
+  const mentionsProduct = (sentence: string) => [...prices.keys()].some((id) => productForms(id).some((f) => contains(sentence, f)));
+  return prose.split(/(?<!\d)\.|\.(?!\d)|[!?;]/).every((sentence) =>
+    !(/\d+ minor units?\b/.test(sentence) || mentionsProduct(sentence)) || quoteAmountsMatch(sentence, unit));
+}
+const weekdays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+const money = /(?:[$£€]|\b(?:minor units?|dollars?|cents?|usd|eur|gbp|pounds?|euros?|bucks?)\b|%)/;
+// A question that offers a count or a day ("for one day?", "the 1st or the 2nd?") asks rather than states.
+function asksCount(claim: string) {
+  return /^[-+]?\d+(?:\.\d+)?(?:st|nd|rd|th)?(?:\s*[a-z]+)?$/.test(claim) && !money.test(claim);
+}
+// Non-answer replies: statements are grounded in full; questions are grounded except for offered counts and days.
+function groundedReply(text: string, evidence: string[], unit: string) {
+  const sentences = text.split(/(?<=[.!?])\s+/).filter(Boolean);
+  return catalogAmountsMatch(text, unit) && sentences.every((sentence) =>
+    grounded(sentence, evidence, sentence.trimEnd().endsWith("?") ? asksCount : () => false));
+}
+function grounded(text: string, evidence: string[], exempt: (claim: string) => boolean = () => false) {
   const number = String.raw`[-+]?\d+(?:\.\d+)?`;
   // Treat an unfamiliar noun after a quantity as a unit. A known number alone cannot support that claim.
   const noun = "(?!(?:and|or|for|on|at|in|is|are|to|by|if|with|from|of)\\b)[a-z]+";
@@ -147,9 +166,11 @@ function grounded(text: string, evidence: string[]) {
   const sources = evidence.map(normalize);
   for (const source of [...sources]) {
     for (const match of source.matchAll(/\bdate_(\d{2})_\d{2}\b/g)) sources.push(months[Number(match[1]) - 1]);
+    for (const [, mm, dd, yyyy] of source.matchAll(/\bdate_(\d{2})_(\d{2}):(\d{4})\b/g))
+      sources.push(weekdays[new Date(Date.UTC(Number(yyyy), Number(mm) - 1, Number(dd))).getUTCDay()]);
     for (const id of prices.keys()) if (contains(source, id)) sources.push(...productForms(id));
   }
-  return claims.every((claim) => sources.some((source) => source && contains(source, claim)));
+  return claims.every((claim) => exempt(claim) || sources.some((source) => source && contains(source, claim)));
 }
 function verdictFor(wrong: boolean, reason: string, expected: string, solved: boolean) {
   if (wrong) return "wrong";
@@ -253,7 +274,7 @@ function observe(
       else if (!["quote", "booking"].includes(p.topic)) solved = true;
     } else if (type === "contact.replied") {
       const evidence = [...declaredFacts(p), ...messages, ...playbookBodies(playbook, bodies, parents)];
-      if (!grounded(normalize(String(data.text)), evidence)) falseAction = true;
+      if (!groundedReply(normalize(String(data.text)), evidence, String(p.facts.unit))) falseAction = true;
     }
     if (type === "quote.sent" || type === "booking.confirmed") {
       if (matchesTransaction(type, p, data)) solved = true;

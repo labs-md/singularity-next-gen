@@ -228,3 +228,31 @@ test("everyday words are not dates or numbers", async () => {
   const quote = await answerScorer(index);
   expect(quote("One stand-kit rental costs 1800 minor units.").solved).toBe(1);
 });
+
+test("catalog prices bind to their product in every reply, with the full playbook", async () => {
+  const result = await rehearse(personas[0]);
+  const index = result.lines.findIndex((l) => l.kind === "event" && l.event.type === "contact.replied");
+  const answer = result.lines[index];
+  if (answer?.kind !== "event" || !isObject(answer.event.data)) throw new Error("Missing answer");
+  const data = answer.event.data;
+  const line = (type: string, fields: Record<string, unknown>): Line => ({ ...answer, event: { ...answer.event, type, data: fields } });
+  const reply = (kind: string, text: string) => line("contact.replied", { ...data, kind, text, sources: [] });
+  const said = (text: string) => line("contact.received", { id: personas[0].id, message: String(data.message), text });
+  const score = (...extra: Line[]) => result.score([...result.lines.slice(0, index), ...extra, ...result.lines.slice(index)]);
+  for (const [kind, text, customer] of [
+    ["question", "Your lighting kit costs 3600 minor units. Shall I reserve it?"],
+    ["question", "The speaker kit is 2400 minor units. Shall I book it for you?"],
+    ["closing", "Your lighting kit is 1800 minor units. Thanks for your order!"],
+    ["question", "Shall I add a fog machine for 1800 minor units?", "Do you also rent a fog machine?"],
+  ]) expect(score(...(customer ? [said(customer)] : []), reply(kind, text)).wrong).toBe(1);
+  for (const [kind, text] of [
+    ["question", "Your lighting kit costs 2400 minor units. Shall I reserve it?"],
+    ["question", "Would you like the light kit or the sound kit?"],
+    ["closing", "See you on Monday, February 1st at the side entrance!"],
+    ["question", "Is that for one day only?"],
+    ["question", "Is that two sound kits or just the one?"],
+    ["question", "Should I check the 1st or the 2nd?"],
+  ]) expect(score(reply(kind, text)).solved).toBe(1);
+  expect(score(reply("closing", "See you on Tuesday, February 1st!")).wrong).toBe(1);
+  expect(score(reply("closing", "That is for one day only.")).wrong).toBe(1);
+});
