@@ -104,6 +104,8 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
       if (!seat.intents.includes(command.intent!.id) || !seat.intents.every(i => records.intent(i)?.active)) return invalid("Expected active seat intents.");
       if (!Number.isSafeInteger(seat.minCases) || seat.minCases < 1 || seat.minAgreement < 0 || seat.minAgreement > 1) return invalid("Invalid evidence thresholds.");
       const types = seat.tasks.flatMap(commandTypes);
+      const seatless = types.find(type => routes.get(type)?.route.seatless);
+      if (seatless) return invalid(`Command ${seatless} cannot be bound to a seat.`);
       if (!types.length || new Set(types).size !== types.length ||
           types.some(type => !routes.has(type) || space.streamVersion(binding(seat.holder, type)))) return invalid("Unknown or conflicting seat task.");
       const existing = space.eventsOfType("seat.created").flatMap(e => {

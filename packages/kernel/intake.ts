@@ -176,11 +176,12 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     }
     if (command.task !== undefined && (!isObject(command.task) || Object.keys(command.task).length !== 3 || typeof command.task.seat !== "string" ||
         typeof command.task.type !== "string" || typeof command.task.caseId !== "string")) return refuse("invalid_input", "Invalid task reference.");
-    const taskDecision = seats.decide(owned!.route, approved, routes);
+    const taskSeat = owned!.route.seatless ? undefined : seats;
+    const taskDecision = taskSeat?.decide(owned!.route, approved, routes);
     if (taskDecision && typeof taskDecision !== "function") return taskDecision;
     let outcome = owned!.route.run(space, command, approved);
     if ("refusal" in outcome) return refuse("refused_by_module", outcome.refusal);
-    const restriction = seats.restrictEffects(outcome.events);
+    const restriction = taskSeat?.restrictEffects(outcome.events);
     if (restriction) return restriction;
     let release: ReturnType<typeof coverage>;
     if ("held" in outcome) {
@@ -196,7 +197,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       outcome = owned!.route.run(space, command, true);
       if ("refusal" in outcome) return refuse("refused_by_module", outcome.refusal);
       if ("held" in outcome) throw new Error("Approved command was held again");
-      const denied = seats.restrictEffects(outcome.events);
+      const denied = taskSeat?.restrictEffects(outcome.events);
       if (denied) return denied;
     }
     const events = outcome.events.map(event => {

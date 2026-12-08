@@ -546,3 +546,21 @@ test("a new version shares the day's limits, and any permitted person can revoke
   day++;
   expect(await change(11, worker)).toHaveProperty("status", "held");
 });
+
+test("seatless routes refuse primary and alternative bindings and bypass historical claims", async () => {
+  // Install the old seat before upgrading the route declaration.
+  expect(await send("seat.create", { ...definition, tasks: [{ type: "fact.other", mode: "shadow", streams: ["fact:a"] }] })).toHaveProperty("status", "accepted");
+  const route = facts.routes.get("fact.other")!;
+  route.seatless = true;
+  try {
+    for (const task of [{ type: "fact.other" }, { type: selection.task, alternatives: ["fact.other"] }]) {
+      expect(await send("seat.create", { ...definition, id: "new", holder: person.id, tasks: [{ ...task, mode: "manual" }] }))
+        .toMatchObject({ code: "invalid_input", message: expect.stringContaining("fact.other") });
+    }
+    expect(await send("fact.other", "fact:a", worker)).toMatchObject({ status: "accepted" });
+    await send("delegation.revoke", { agent: worker.id, principal: person.id });
+    expect(await send("fact.other", "fact:a", worker)).toHaveProperty("code", "not_delegated");
+  } finally {
+    delete route.seatless;
+  }
+});

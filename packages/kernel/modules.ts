@@ -45,6 +45,7 @@ type EventSchema = Pick<EventDefinition, "v" | "schema" | "upcast"> & Partial<Pi
 export interface DecisionContext { readonly now: Date }
 
 export interface ModuleRoute {
+  seatless?: boolean;
   /** Whether this route can require personal approval. */
   mayHold?: boolean;
   schema: Schema;
@@ -79,6 +80,7 @@ export function defineModule<State, const Schemas extends Record<string, Schema>
   queries?: Partial<Record<keyof NoInfer<State>, ProjectionQuery & { name: string }>>;
   commands: { [K in keyof Schemas]: {
     schema: Schemas[K];
+    seatless?: boolean;
     border?: boolean | ((state: Readonly<State>, command: Command<Input<Schemas[K]>>) => boolean);
     /** `now` is the time the resulting events will carry; for a held command, the time it is released. */
     decide(state: Readonly<State>, command: Command<Input<Schemas[K]>>, context: DecisionContext): Decision;
@@ -91,7 +93,7 @@ export function defineModule<State, const Schemas extends Record<string, Schema>
   }
   for (const type in definition.commands) {
     const handler = definition.commands[type];
-    routes.set(type, { schema: handler.schema, mayHold: Boolean(handler.border), run(space, command, approved = false) {
+    routes.set(type, { schema: handler.schema, seatless: handler.seatless, mayHold: Boolean(handler.border), run(space, command, approved = false) {
       const events = space.readLatest();
       const state = Object.create(null) as State;
       for (const key in definition.projections) state[key] = reduce(key, events);
