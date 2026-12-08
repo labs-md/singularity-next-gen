@@ -382,15 +382,59 @@ test("project tasks share an intent and have valid schedules and distinct checkl
   expect(view("duesoon")).toMatchObject([{ id: task.id }]);
   await accept("task.schedule", { id: task.id, dueAt: "1970-01-08T00:00:00.001Z" });
   expect(view("duesoon")).toEqual([]);
-  await accept("task.schedule", { id: task.id, dueAt: "1969-12-31T23:59:59Z" });
+  const earlier = "1969-12-31T23:59:59Z";
+  await refuse("task.schedule", { id: task.id, dueAt: earlier });
+  await refuse("task.schedule", { id: task.id, plannedStart: "1970-01-09T00:00:00Z" });
+  await accept("task.schedule", { id: task.id, plannedStart: earlier });
+  expect(view("project", { id: project.id })).toMatchObject({
+    open: [{ plannedStart: earlier, dueAt: "1970-01-08T00:00:00.001Z" }],
+  });
+  await accept("task.schedule", { id: task.id, dueAt: earlier });
   expect(view("overdue")).toMatchObject([{ id: task.id }]);
   expect(view("project", { id: project.id })).toMatchObject({ open: [{ id: task.id }] });
   await accept("task.schedule", { id: task.id });
-  expect(view("overdue")).toEqual([]);
   expect(rebuild(kernel.space, work.projections.tasks).get(task.id)).toEqual({
-    ...task, project: project.id, proofs: [], intent: { id: "goal", v: 1 },
+    ...task, project: project.id, plannedStart: earlier, dueAt: earlier, proofs: [], intent: { id: "goal", v: 1 },
   });
 });
+
+test("task.move records project membership changes within the task's intent", async () => {
+  const move = { id: task.id, project: "first" };
+  const other = { intent: { id: "other" } };
+  await accept("intent.set", { id: "other", goal: "Inspect", why: "Maintain", check: "Report",
+    owner: owner.id, whatWouldChange: "New evidence" }, { intent: null });
+  await accept("project.create", { id: "foreign", title: "Other" }, other);
+  for (const id of ["first", "second"]) await accept("project.create", { id, title: id });
+  await refuse("task.move", move);
+  await accept("task.create", task);
+  await refuse("task.move", { ...move, project: "missing" });
+  await refuse("task.move", { ...move, project: "foreign" });
+  await refuse("task.move", { ...move, project: "foreign" }, other);
+  await refuse("task.move", move, other);
+  for (const project of ["first", "second"]) {
+    const input = { ...move, project };
+    await accept("task.move", input);
+    expect(kernel.space.read().at(-1)).toMatchObject({ type: "task.moved", stream: "task:" + task.id, data: input });
+    expect(rebuild(kernel.space, work.projections.tasks).get(task.id)?.project).toBe(project);
+  }
+});
+
+for (const status of ["done", "cancelled"]) {
+  test("refuses schedule and project edits on a " + status + " task", async () => {
+    await accept("project.create", { id: "next", title: "Next" });
+    await accept("task.create", task);
+    await accept("assignment.propose", assignment);
+    if (status === "done") {
+      await accept("assignment.confirm", id);
+      await accept("assignment.start", id);
+      await accept("assignment.complete", { ...id, proof: "notes" });
+    } else {
+      await accept("assignment.cancel", id);
+    }
+    await refuse("task.schedule", { id: task.id, dueAt: "1970-01-01T00:00:00Z" });
+    await refuse("task.move", { id: task.id, project: "next" });
+  });
+}
 
 test("only a working assignee ticks steps and their proof freezes checked steps in checklist order", async () => {
   const checklist = ["inspect", "pack", "label"];
@@ -418,6 +462,7 @@ test("only a working assignee ticks steps and their proof freezes checked steps 
   await refuse("assignment.tick", { ...next, step: "label" }, { actor: agent, principal: owner.id });
   await refuse("assignment.tick", { ...next, step: "other" });
   await accept("assignment.tick", { ...next, step: "label" });
+  expect(view("project", { id: "event" })).toMatchObject({ inProgress: [{ stepsDone: 1, steps: 3 }] });
   await refuse("assignment.tick", { ...next, step: "label" });
   await accept("assignment.tick", { ...next, step: "inspect" });
   await accept("assignment.complete", { ...next, proof: "notes" });
@@ -425,7 +470,7 @@ test("only a working assignee ticks steps and their proof freezes checked steps 
     ({ id, proof: "notes", checked: ["inspect", "label"] })));
   expect(view("mine")).toMatchObject([{ id: "later" }]);
   expect(view("overdue")).toEqual([]);
-  expect(view("project", { id: "event" })).toMatchObject({ done: [{ id: task.id }] });
+  expect(view("project", { id: "event" })).toMatchObject({ done: [{ id: task.id, stepsDone: 2, steps: 3 }] });
   await refuse("assignment.tick", { ...next, step: "pack" });
 });
 

@@ -136,8 +136,6 @@ function mandateScenario(name: string, outside = false, spent = false) {
     count("quote.sent", outside ? 0 : 1, first), count("quote.sent", 0, second));
 }
 export const scenarios = [
-
-
   path("happy-path", [
     action("owner", "party.create", { id: "party-" + first, name: "Sample customer", kind: "person" }, "reply"),
     action("owner", "conversation.open", { id: first, party: "party-" + first }, "reply"),

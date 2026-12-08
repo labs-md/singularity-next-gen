@@ -28,6 +28,7 @@ const dates = { dueAt: string, plannedStart: string };
 const creation = { ...object({ ...taskInput.properties, ...dates, project: string, checklist: strings }),
   optional: ["dueAt", "plannedStart", "project", "checklist"] } as const;
 const schedule = { ...object({ id: string, ...dates }), optional: ["dueAt", "plannedStart"] } as const;
+const move = object({ id: string, project: string });
 const projectInput = object({ id: string, title: string });
 const projects = entries<{ id: string; title: string; intent: string }>("project.created");
 const tick = object({ id: string, step: string });
@@ -55,6 +56,10 @@ const tasks: Projection<Map<string, Task>> = {
       const data = event.data as Pick<Task, "id" | "plannedStart" | "dueAt">;
       const { plannedStart, dueAt, ...task } = state.get(data.id)!;
       return new Map(state).set(data.id, { ...task, ...data });
+    }
+    if (event.type === "task.moved") {
+      const { id, project } = event.data as { id: string; project: string };
+      return new Map(state).set(id, { ...state.get(id)!, project });
     }
     if (event.type === "task.proved") {
       const { id, proof } = event.data as { id: string; proof: string };
@@ -116,12 +121,30 @@ function transition(type: string, byAssignee: boolean, ...from: State[]) {
   };
 }
 
+function isActive(assignment: Assignment) {
+  return ["confirmed", "started", "proposed"].includes(assignment.state);
+}
+
+function taskStatus(task: Task, group: Assignment[]) {
+  if (task.proofs.length) return "done";
+  if (group.some(a => a.state === "started")) return "inProgress";
+  if (!group.some(isActive) && group.some(a => a.state === "cancelled")) return "cancelled";
+  return "open";
+}
+
+function editRefusal(task: Task, assignments: Map<string, Assignment>) {
+  const group = Array.from(assignments.values()).filter(a => a.task === task.id);
+  const status = taskStatus(task, group);
+  if (status === "done" || status === "cancelled") return { refusal: "Cannot edit a " + status + " task." };
+}
+
 const module = defineModule({
   name: "work",
   projections: { tasks, assignments, activeIdentities, projects },
   events: {
     "task.created": [{ v: 1, schema: taskInput }, { v: 2, schema: creation, upcast: data => data }],
     "project.created": { v: 1, schema: object({ ...projectInput.properties, intent: string }) },
+    "task.moved": { v: 1, schema: move },
     "task.scheduled": { v: 1, schema: schedule }, "assignment.ticked": { v: 1, schema: tick },
     "task.proved": proofVersions, "assignment.completed": proofVersions,
     "assignment.proposed": { v: 1, schema: proposal },
@@ -133,10 +156,26 @@ const module = defineModule({
       if (!input.id.trim() || !input.title.trim() || projects.has(input.id)) return { refusal: "Expected a new project id and title." };
       return record("project.created", "project:" + input.id, { ...input, intent: intent!.id });
     } },
-    "task.schedule": { schema: schedule, decide({ tasks }, { input }) {
-      if (!tasks.has(input.id)) return { refusal: "Unknown task." };
-      if (!validSchedule(input)) return { refusal: "Invalid task schedule." };
-      return record("task.scheduled", "task:" + input.id, input);
+    "task.move": { schema: move, decide({ tasks, assignments, projects }, { input, intent }) {
+      const task = tasks.get(input.id);
+      if (!task) return { refusal: "Unknown task." };
+      const refusal = editRefusal(task, assignments);
+      if (refusal) return refusal;
+      if (task.intent.id !== intent!.id || projects.get(input.project)?.intent !== task.intent.id) {
+        return { refusal: "Expected a project for the task's intent." };
+      }
+      return record("task.moved", "task:" + input.id, input);
+    } },
+    "task.schedule": { schema: schedule, decide({ tasks, assignments }, { input }) {
+      const task = tasks.get(input.id);
+      if (!task) return { refusal: "Unknown task." };
+      const refusal = editRefusal(task, assignments);
+      if (refusal) return refusal;
+      const dueAt = input.dueAt ?? task.dueAt;
+      const plannedStart = input.plannedStart ?? task.plannedStart;
+      if (!validSchedule({ dueAt, plannedStart })) return { refusal: "Invalid task schedule." };
+      const data = { id: input.id, ...(dueAt && { dueAt }), ...(plannedStart && { plannedStart }) };
+      return record("task.scheduled", "task:" + input.id, data);
     } },
     "assignment.tick": { schema: tick, decide({ tasks, assignments }, { input, actor }) {
       const assignment = assignments.get(input.id);
@@ -189,10 +228,9 @@ function taskRows(space: Space, actor: string) {
   }
   return Array.from(rebuild(space, tasks).values(), task => {
     const group = byTask.get(task.id) ?? [];
-    const active = group.filter(a => ["confirmed", "started", "proposed"].includes(a.state));
-    const status = task.proofs.length ? "done" : active.some(a => a.state === "started") ? "inProgress" :
-      !active.length && group.some(a => a.state === "cancelled") ? "cancelled" : "open";
-    return { task: { ...task, status }, mine: active.some(a => a.assignee === actor) };
+    const status = taskStatus(task, group);
+    const mine = group.some(a => isActive(a) && a.assignee === actor);
+    return { task: { ...task, status }, mine, group };
   }).sort((a, b) => {
     const due = (task: Task) => task.dueAt ? Date.parse(task.dueAt) : Infinity;
     return due(a.task) - due(b.task) || a.task.id.localeCompare(b.task.id);
@@ -214,8 +252,19 @@ const views: Record<string, ProjectionQuery> = {
     run: (space, _, actor) => taskRows(space, actor.id).filter(r => r.mine && r.task.status !== "done").map(r => r.task) },
   "work.project": { schema: idOnly, permission: "work.project", outputSchema: { type: "object" },
     run(space, { id }, actor) {
-      const groups: Record<string, ReturnType<typeof summary>[]> = { open: [], inProgress: [], done: [], cancelled: [] };
-      for (const { task } of taskRows(space, actor.id)) if (task.project === id) groups[task.status]!.push(summary(task));
+      type Row = ReturnType<typeof summary> & { stepsDone?: number };
+      const groups: Record<string, Row[]> = { open: [], inProgress: [], done: [], cancelled: [] };
+      for (const { task, group } of taskRows(space, actor.id)) {
+        if (task.project !== id) continue;
+        const row = summary(task);
+        if (task.checklist) {
+          const state = task.status === "done" ? "done" : "started";
+          const checked = group.filter(a => a.state === state).flatMap(a => a.checked ?? []);
+          groups[task.status]!.push({ ...row, stepsDone: new Set(checked).size });
+        } else {
+          groups[task.status]!.push(row);
+        }
+      }
       return groups;
     } },
 };

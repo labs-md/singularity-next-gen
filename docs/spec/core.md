@@ -155,8 +155,12 @@ The first event of a covered execution is `gate.released`. It records the id, ve
 ### Work module
 
 A project groups tasks under one intent. A task can name one project at creation.
+`task.move` takes an existing task id and a destination project id (`project`). It records a `task.moved` event
+whether the task is joining its first project or moving between projects. The command, task and project
+must share an intent. Done and cancelled tasks cannot move.
 A task may have a planned start and a due time in UTC. The start may equal or precede the due time.
-`task.schedule` replaces both times. Omit a time to clear it.
+`task.schedule` updates only the times supplied and validates the resulting pair. Omitting both keeps the schedule.
+Done and cancelled tasks cannot be rescheduled.
 
 A checklist names distinct steps in order. Only the assignee of a started assignment can tick its steps.
 Completion records the steps that assignee checked, in checklist order, alongside their proof.
@@ -165,6 +169,9 @@ Each Work view requires the permission of the same name. `work.mine` lists unfin
 assignment to the caller, earliest due first and undated last. `work.project` groups a project's tasks by status.
 Proof makes a task done. A started assignment makes it in progress. A task with a cancelled assignment
 and no current assignments is cancelled. Other tasks are open.
+For a task with a checklist, the project view shows `stepsDone` alongside the total `steps`.
+It counts distinct steps ticked on started assignments while work is underway. Once the task is done,
+it counts distinct steps recorded by completed assignments.
 `work.overdue` lists open and in-progress tasks due before the space clock.
 `work.duesoon` lists those due from now through seven days ahead, inclusive.
 `work.mine` returns the caller's own tasks in full. `work.project`, `work.overdue` and `work.duesoon` cover other

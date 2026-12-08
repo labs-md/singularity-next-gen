@@ -172,7 +172,7 @@ async function session(transport: "cli" | "http" | "mcp") {
     await command("task.create", { id: "late-check", definitionOfDone: "Secret test procedure", project: "dispatch",
       dueAt: new Date(86_400_000).toISOString(), checklist: ["Hidden step"] });
     const listed = { id: "late-check", status: "open", intent: "goal", project: "dispatch", dueAt: new Date(86_400_000).toISOString(), steps: 1 };
-    expect((await call("work.project", { id: "dispatch" })).value.open).toEqual([listed]);
+    expect((await call("work.project", { id: "dispatch" })).value.open).toEqual([{ ...listed, stepsDone: 0 }]);
     expect((await call("work.duesoon", {})).value).toEqual([listed]);
     expect(JSON.stringify((await call("work.project", { id: "dispatch" })).value)).not.toContain("Secret");
 
