@@ -17,6 +17,12 @@
         "@singularity/sim": "workspace:*",
       },
     },
+    "packages/connectors": {
+      "name": "@singularity/connectors",
+      "dependencies": {
+        "@singularity/kernel": "workspace:*",
+      },
+    },
     "packages/context": {
       "name": "@singularity/context",
       "dependencies": {
@@ -86,6 +92,8 @@
     "@babel/runtime": ["@babel/runtime@7.29.17", "", {}, "sha512-CvlZdpED5dsu21yK0DfpXksJWt1zeW09lY49hp7P9cA5Qedx/QkwEs1PfluSJjijH9i94oT9LmtgGWlPY8ISzw=="],
 
     "@opentelemetry/api": ["@opentelemetry/api@1.10.0", "", {}, "sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ=="],
+
+    "@singularity/connectors": ["@singularity/connectors@workspace:packages/connectors"],
 
     "@singularity/context": ["@singularity/context@workspace:packages/context"],
 

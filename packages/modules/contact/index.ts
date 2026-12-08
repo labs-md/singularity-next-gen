@@ -17,6 +17,11 @@ const latest = { ...key, ...assessment.properties, earlier: { type: "array", ite
 type Assessment = { message: string; asked: boolean };
 type Turn = Assessment & { earlier?: Assessment[] };
 const receive = object({ ...key, channel: string, customer: string, message: string, text: string });
+const inbound = { ...object({ ...receive.properties, sender: string, receivedAt: number, unsupported: flag }),
+  optional: ["sender", "receivedAt", "unsupported"] } as const;
+const delivery = { ...object({ id: string, reply: number, status: { type: "enum",
+  values: ["attempt", "accepted", "sent", "delivered", "read", "failed"] }, external: string, reason: string }),
+  optional: ["external", "reason"] } as const;
 // Retain the historical schema so existing logs still validate before projection.
 const legacyReceive = { ...object({ ...receive.properties, values: { type: "json" } }), optional: ["values"] } as const;
 function upgradeReceived(data: unknown) {
@@ -40,7 +45,7 @@ type Reason = typeof reasons[number];
 interface Conversation {
   id: string; channel: string; customer: string; state: State; message: string; asks: number; handledAsks: number;
   windowStart: number; asked?: boolean;
-  pendingSince?: number; sweepEscalations?: number;
+  sender?: string; lastReply?: number; needsPerson?: boolean; pendingSince?: number; sweepEscalations?: number;
   holder?: string; task?: string; role?: string; updated: number; waitingSince: number; waitMs: number;
   escalations: Reason[]; messages: Record<string, unknown>[]; handover: boolean;
 }
@@ -48,14 +53,24 @@ const conversations: Projection<Map<string, Conversation>> = {
   init: () => new Map(),
   apply(state, event) {
     if (!["contact.received", "contact.replied", "contact.escalated", "contact.taken", "contact.returned",
-      "contact.resolved"].includes(event.type)) return state;
+      "contact.resolved", "contact.undelivered"].includes(event.type)) return state;
     const data = event.data as Conversation & Turn & { text: string; kind: string; reason: Reason; timeout?: boolean };
     const at = Date.parse(event.at);
     const previous = state.get(data.id);
     const row: Conversation = previous ? { ...previous } : { id: data.id, customer: data.customer,
       channel: data.channel, state: "open", message: "", asks: 0, handledAsks: 0, windowStart: 0, waitMs: 0, waitingSince: at,
       updated: at, escalations: [], messages: [], handover: false };
+    if (event.type === "contact.undelivered" ||
+        (event.type === "contact.received" && (event.data as { unsupported?: boolean }).unsupported)) {
+      if (row.state !== "with_person") {
+        row.needsPerson = true;
+        row.state = "open";
+      }
+      row.handover = false;
+    }
     if (event.type === "contact.received") {
+      const { sender } = event.data as { sender?: string };
+      if (sender) row.sender = sender;
       if (row.state !== "with_person") row.state = "open";
       row.message = data.message;
       delete row.asked;
@@ -76,12 +91,14 @@ const conversations: Projection<Map<string, Conversation>> = {
       row.asked = data.asked;
     }
     if (event.type === "contact.replied") {
+      row.lastReply = event.seq;
       row.messages = [...row.messages, { ...event.data as object, direction: "out", actorKind: event.actor.kind,
         at: event.at }];
       row.handover = data.kind === "handover" && !row.holder;
       if (row.state !== "with_person") row.state = "waiting";
     }
     if (event.type === "contact.escalated") {
+      delete row.needsPerson;
       row.state = "with_person";
       if (data.timeout) row.sweepEscalations = (row.sweepEscalations ?? 0) + 1;
       row.role = data.role;
@@ -139,7 +156,7 @@ function pendingReason(row: Conversation, policy: Config | undefined, holds: Map
   if (!policy || row.state === "resolved" || row.state === "with_person") return;
   if (row.asks - row.handledAsks >= policy.threshold) return "customer_asked";
   if (holds.get(JSON.stringify([policy.seat, policy.task]))) return "quality_hold";
-  if (row.handover ||
+  if (row.needsPerson || row.handover ||
       row.messages.some(m => m.direction === "in" && m.asked === undefined)) return "no_answer";
 }
 
@@ -294,7 +311,11 @@ const module = defineModule({
     "contact.holdset": [{ v: 1, schema: hold }, { v: 2, schema: { ...object({ ...hold.properties, reason: string }),
       optional: ["reason"] }, upcast: data => data }],
     "contact.graded": { v: 1, schema: gradeSchema },
-    "contact.received": [{ v: 1, schema: legacyReceive }, { v: 2, schema: receive, upcast: upgradeReceived }],
+    "contact.received": [{ v: 1, schema: legacyReceive }, { v: 2, schema: receive, upcast: upgradeReceived },
+      { v: 3, schema: inbound, upcast: data => data }],
+    "contact.deliveryrecorded": { v: 1, schema: delivery },
+    "contact.undelivered": { v: 1, schema: delivery },
+    "contact.delivered": { v: 1, schema: delivery },
     "contact.replied": { v: 1, schema: reply },
     "contact.escalated": [{ v: 1, schema: escalated }, { v: 2, schema: { ...object({ ...escalated.properties,
       timeout: flag }), optional: ["earlier", "timeout", "message", "asked"] }, upcast: data => data }],
@@ -342,8 +363,10 @@ const module = defineModule({
         return refuse("Expected a person and the configured task.");
       return record("contact.holdset", "contact-policy:holds", input);
     } },
-    "contact.receive": { schema: receive, decide({ desk: { conversations }, crm }, { actor, input }) {
+    "contact.receive": { schema: inbound, decide({ desk: { conversations }, crm }, { actor, input }) {
       if (actor.kind !== "connector") return refuse("Expected a channel connector.");
+      if (input.sender !== undefined && (input.channel !== actor.id || !input.sender.trim() ||
+          !Number.isSafeInteger(input.receivedAt))) return refuse("Invalid channel sender.");
       if (!input.channel.trim() || !input.message.trim() || !input.text.trim()) return refuse("Invalid message.");
       if (crm.get(input.id)?.party !== input.customer) return refuse("Unknown customer conversation.");
       const row = conversations.get(input.id);
@@ -356,15 +379,23 @@ const module = defineModule({
           return refuse("message_conflict");
         return { events: [] };
       }
-      const { id, channel, customer, message, text } = input;
-      return { events: [{ type: "contact.received", stream: "contact:" + id, v: 2, data: { id, channel, customer,
-        message, text } }] };
+      return { events: [{ type: "contact.received", stream: "contact:" + input.id, v: 3, data: input }] };
+    } },
+    "contact.delivery": { schema: delivery, decide({ desk: { conversations } }, { actor, input }) {
+      if (actor.kind !== "connector" || conversations.get(input.id)?.channel !== actor.id)
+        return refuse("Expected the conversation connector.");
+      if (input.status === "failed") {
+        if (!input.reason) return refuse("Expected a delivery failure reason.");
+        return change("contact.undelivered", input);
+      }
+      if (input.status === "delivered" || input.status === "read") return change("contact.delivered", input);
+      return change("contact.deliveryrecorded", input);
     } },
     "contact.reply": { schema: reply, border: true, decide({ desk: { conversations, policy, holds } }, { input,
       actor }) {
       const row = conversations.get(input.id);
       if (!policy || !availableTo(row, actor) || !["agent", "person"].includes(actor.kind) ||
-          !input.text.trim() || (row.handover && input.kind !== "handover")) {
+          !input.text.trim() || row.needsPerson || (row.handover && input.kind !== "handover")) {
         return refuse("Conversation unavailable for reply.");
       }
       const requests = requestCount(row, input);
@@ -407,7 +438,7 @@ const module = defineModule({
       conversations, policy, holds }, tasks }, { input, actor, id }, { now }) {
       const row = conversations.get(input.id);
       if (input.timeout && row?.pendingSince !== undefined && policy) return sweep(row, policy, holds, tasks, id, now);
-      if (!policy || !availableTo(row, actor) || row.handover ||
+      if (!policy || !availableTo(row, actor) || row.needsPerson || row.handover ||
           needsHandover(row, policy, holds, row.asks - row.handledAsks)) {
         return refuse("Conversation unavailable for resolution.");
       }
@@ -420,6 +451,19 @@ const module = defineModule({
     } },
   },
 });
+const deliveryRoute = module.routes.get("contact.delivery")!;
+module.routes.set("contact.delivery", { ...deliveryRoute, run(space, command, approved) {
+  const { id, reply, status, external } = command.input as { id: string; reply: number; status: string; external?: string };
+  const history = space.read({ stream: "contact:" + id });
+  if (!history.some(e => e.type === "contact.replied" && e.seq === reply)) return refuse("Unknown reply.");
+  const duplicate = history.some(e => {
+    const d = e.data as { reply?: number; status?: string; external?: string };
+    return d.reply === reply && d.status === status && d.external === external;
+  });
+  if (duplicate && command.actor.kind === "connector" && history.some(e =>
+    e.type === "contact.received" && (e.data as { channel: string }).channel === command.actor.id)) return { events: [] };
+  return deliveryRoute.run(space, command, approved);
+} });
 const configure = module.routes.get("contact.configure")!;
 module.routes.set("contact.configure", { ...configure, run(space, command, approved) {
   const { seat, task, role, playbook } = command.input as Config;

@@ -47,6 +47,7 @@ export const deadlineConnector = actor(deadlineActor.id, {
     "contact.configured": wake,
     "contact.received": wake,
     "contact.replied": wake,
+    "contact.undelivered": wake,
     "contact.holdset": wake,
     "contact.returned": wake,
   },
@@ -135,6 +136,7 @@ export async function setupDesk(
 }
 const cases = [
   "silent",
+  "undelivered",
   "solved",
   "duplicate",
   "reopen",
@@ -153,6 +155,8 @@ export const contactScenarios = cases.map((name) => {
       after: 1,
       async run(ctx) {
         await setupDesk(ctx, id, customer, { [guide]: "Collect equipment at the side entrance." });
+        if (name === "undelivered") await submit(ctx, "delegation.grant", { agent: "inbox", principal: "owner",
+          cap: ["contact.receive", "contact.delivery", "contact.conversation"] });
       },
     },
   ];
@@ -190,7 +194,7 @@ export const contactScenarios = cases.map((name) => {
     if (facts.wantsQuote) text = "Please send a price.";
     if (facts.declined) text = "Please stop assisting me.";
     if (facts.topic === "repairs") text = "Can you repair this?";
-    const input = { id, channel: "mail", customer, message, text };
+    const input = { id, channel: name === "undelivered" ? "inbox" : "mail", customer, message, text };
     const inbound: Step = { actor: "inbox", run: (ctx) => submit(ctx, "contact.receive", input, intent) };
     steps.push(inbound);
     if (name === "silent") return;
@@ -253,6 +257,12 @@ export const contactScenarios = cases.map((name) => {
     });
   }
   turn("first");
+  if (name === "undelivered") steps.push({ actor: "inbox", async run(ctx) {
+    const view = await ctx.call("contact.conversation", { id });
+    if (!isObject(view) || !isObject(view.value) || typeof view.value.lastReply !== "number") throw new Error("Missing reply");
+    const reply = view.value.lastReply;
+    await submit(ctx, "contact.delivery", { id, reply, status: "failed", reason: "delivery_failed" }, intent);
+  } });
   if (facts.asked || facts.reopen) turn("second");
   if (facts.takeover)
     steps.push({
@@ -271,13 +281,14 @@ export const contactScenarios = cases.map((name) => {
     seed: 1,
     steps,
     expect:
-      name === "silent"
+      (name === "silent" || name === "undelivered")
         ? [
             {
               name: "scheduled handover within one interval",
               inspect(lines) {
                 const events = lines.flatMap((line) => (line.kind === "event" ? [line.event] : []));
-                const received = events.find((event) => event.type === "contact.received");
+                const received = events.find((event) => event.type ===
+                  (name === "undelivered" ? "contact.undelivered" : "contact.received"));
                 const routed = events.filter((event) => event.type === "task.routed");
                 if (!received || routed.length !== 1 || routed[0]!.actor.id !== deadlineActor.id)
                   return ["Missing scheduled handover"];

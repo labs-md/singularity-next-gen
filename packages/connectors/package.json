@@ -1,0 +1,12 @@
+{
+  "name": "@singularity/connectors",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./channel": "./channel/index.ts",
+    "./whatsapp": "./whatsapp/index.ts"
+  },
+  "dependencies": {
+    "@singularity/kernel": "workspace:*"
+  }
+}

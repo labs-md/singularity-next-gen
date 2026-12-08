@@ -1,3 +1,4 @@
+import { whatsapp } from "./whatsapp";
 import { join } from "node:path";
 import { contactGrader } from "./contact-grader";
 import { contactDeadline } from "./contact-deadline";
@@ -23,10 +24,11 @@ async function serve(dir: string, args: string[]) {
       const gates = await space.writeWhenFree(() => space.subscribe("server.gates", ["gate.held"]),
         { timeoutMs: 30_000, signal: stopping.signal });
       const deadline = contactDeadline(app.kernel, app.api, process.env.SNG_CONTACT_INTERVAL_MS);
+      const connector = await whatsapp(app.kernel, app.api);
       const server = serveHttp(app.api, request => {
         const auth = request.headers.get("Authorization");
         return auth?.startsWith("Bearer ") ? app.authenticate(auth.slice(7)) : null;
-      }, Number(port), undefined, bind);
+      }, Number(port), undefined, bind, connector && new Map([["/connectors/whatsapp/webhook", connector.handle]]));
       // Deliver a durable notification for each command awaiting approval.
       // The sequence lets a log consumer deduplicate after a restart.
       const stopDeadline = deadline.start();
@@ -53,7 +55,7 @@ async function serve(dir: string, args: string[]) {
       } finally {
         process.off("SIGTERM", stop);
         process.off("SIGINT", stop);
-        await Promise.all([stopDeadline(), stopGrader(), server.stop()]);
+        await Promise.all([stopDeadline(), stopGrader(), connector?.stop(), server.stop()]);
       }
     } finally { app.close(); }
   } finally { lock.close(); }

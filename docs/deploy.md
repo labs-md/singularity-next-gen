@@ -122,3 +122,32 @@ bash scripts/deploy-check.sh
 The last command uses a temporary installation, an operating-system-assigned port and local Alchemy state. It checks
 credential refusals, subscription delivery and the restored log while excluding a write that was in progress at backup
 time.
+
+## WhatsApp Cloud API
+
+Create a Meta business portfolio and WhatsApp business account, add a payment method, register a connected business
+phone number, and add the WhatsApp use case to a Meta app. Grant the system user access to the business assets.
+Use `whatsapp_business_management` for account setup and `whatsapp_business_messaging` to send messages.
+
+Store four single-value files outside the repository, readable only by the service account. Set these variables in
+the service environment to their absolute paths, then restart the service after setup or rotation.
+
+| Variable | File contents |
+|---|---|
+| SNG_WHATSAPP_APP_SECRET_FILE | Meta app secret |
+| SNG_WHATSAPP_VERIFY_TOKEN_FILE | A random token also entered during webhook verification |
+| SNG_WHATSAPP_ACCESS_TOKEN_FILE | System-user access token |
+| SNG_WHATSAPP_PHONE_NUMBER_ID_FILE | Registered Graph phone number ID |
+
+Configure the contact policy, worker mandate, handover role and deadline connector as described in the
+[contact specification](spec/contact-center.md). Register `whatsapp` with kind `connector`. The person who
+configured Contact grants it exactly `party.create`, `conversation.open`, `contact.receive` and `contact.delivery`.
+Expose GET and POST on `/connectors/whatsapp/webhook` through a public HTTPS reverse proxy with a trusted certificate.
+Keep other operations private. Disable request body, header and query-string logging at the proxy.
+Use that URL as the callback, verify it and subscribe the app to the business account's `messages` field.
+
+Free-form text is sent during the 24 hours after the latest customer message. A closed window, unsupported message
+or failed send goes to the handover role through the deadline sweep. Staff that role and offer a clear way to reach
+a person, as required by Meta's business messaging policy. Arrange a permitted follow-up channel when the window is
+closed. Templates are outside this connector's scope. Before enabling traffic, test inbound, reply, delivery receipt
+and human follow-up on the registered account and check opt-in, billing and current Meta terms.

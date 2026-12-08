@@ -48,7 +48,8 @@ async function readBody(request: Request) {
 }
 
 export function serveHttp(api: Operations, authenticate: (request: Request) => Caller | null, port = 0,
-    limits = { address: 600, token: 120 }, hostname = "localhost") {
+    limits = { address: 600, token: 120 }, hostname = "localhost",
+    webhooks?: ReadonlyMap<string, (request: Request) => Promise<Response>>) {
   const routes = new Map(api.list().map(({ name }) => ["/" + encodeURIComponent(name), name]));
   const allowAddress = rateLimit(limits.address);
   const allowToken = rateLimit(limits.token);
@@ -56,6 +57,8 @@ export function serveHttp(api: Operations, authenticate: (request: Request) => C
   return Bun.serve({ hostname, port, maxRequestBodySize: Number.MAX_SAFE_INTEGER,
     error: () => failure(500, "Internal error."),
     async fetch(request, server) {
+      const hook = webhooks?.get(new URL(request.url).pathname);
+      if (hook) return hook(request);
       if (!allowAddress(server.requestIP(request)?.address ?? "local")) return failure(429, "Address rate limit exceeded.");
       if (request.method === "GET" && new URL(request.url).pathname === "/health") {
         return new Response(null, { status: 204 });
