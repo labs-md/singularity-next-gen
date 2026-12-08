@@ -127,6 +127,7 @@ async function session(transport: "cli" | "http" | "mcp") {
     await command("delegation.grant", { agent: "helper", principal: "owner", cap: ["movement.post"] });
     expect((await call("erp.ledger", {}, agent)).code).toBe("outside_cap");
     expect((await call("account.open", { ...envelope({}), actor: owner.actor, principal: null }, agent)).code).toBe("invalid_input");
+    expect((await command("currency.set", { currency: "GTQ" })).status).toBe("accepted");
     expect((await command("account.open", { id: "cash", kind: "cash", name: "Cash" })).status).toBe("accepted");
     await command("account.open", { id: "expense", kind: "general", name: "Expense" });
     expect((await call("erp.ledger", {})).value.accounts.cash.balance).toBe(0);

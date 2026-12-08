@@ -1,4 +1,5 @@
 import { whatsapp } from "./whatsapp";
+import { recurrente } from "./recurrente";
 import { join } from "node:path";
 import { contactGrader } from "./contact-grader";
 import { contactDeadline } from "./contact-deadline";
@@ -25,10 +26,14 @@ async function serve(dir: string, args: string[]) {
         { timeoutMs: 30_000, signal: stopping.signal });
       const deadline = contactDeadline(app.kernel, app.api, process.env.SNG_CONTACT_INTERVAL_MS);
       const connector = await whatsapp(app.kernel, app.api);
+      const payment = await recurrente(app.kernel, app.api);
+      const hooks = new Map<string, (request: Request) => Promise<Response>>();
+      if (connector) hooks.set("/connectors/whatsapp/webhook", connector.handle);
+      if (payment) hooks.set("/connectors/recurrente/webhook", payment.handle);
       const server = serveHttp(app.api, request => {
         const auth = request.headers.get("Authorization");
         return auth?.startsWith("Bearer ") ? app.authenticate(auth.slice(7)) : null;
-      }, Number(port), undefined, bind, connector && new Map([["/connectors/whatsapp/webhook", connector.handle]]));
+      }, Number(port), undefined, bind, hooks);
       // Deliver a durable notification for each command awaiting approval.
       // The sequence lets a log consumer deduplicate after a restart.
       const stopDeadline = deadline.start();
@@ -55,7 +60,7 @@ async function serve(dir: string, args: string[]) {
       } finally {
         process.off("SIGTERM", stop);
         process.off("SIGINT", stop);
-        await Promise.all([stopDeadline(), stopGrader(), connector?.stop(), server.stop()]);
+        await Promise.all([stopDeadline(), stopGrader(), connector?.stop(), payment?.stop(), server.stop()]);
       }
     } finally { app.close(); }
   } finally { lock.close(); }

@@ -128,6 +128,25 @@ defineModule({
 - Push delivers new notices to connected subscribers. After a disconnect, `discussion.mentions({})` lists unread notices as `{ notice, item, id }`. Push leaves a notice unread. Pass that entry to `mention.read` to acknowledge it with the command permission. Acknowledgement belongs to the recipient and their acting principal.
 - Both delivery paths require a visible comment and check item access and `discussion.read` at the mention sequence and at delivery. Each item kind must support both checks. An agent must qualify under the same principal at both times. Self-mentions produce no card.
 
+### ERP payment requests
+
+Set the space currency once with `currency.set` under an active accounting intent. Existing books keep their integer
+balances. Set their currency before opening the first payment request. `payment.request` names a new id, an existing
+party, an amount in positive integer minor units, a receivable account and a business reference. Opening a request
+takes no approval and posts no movement.
+
+A delegated connector creates a checkout for an open request. `payment.linked` records the request id and customer URL.
+The contact worker can send that URL through an ordinary `contact.reply` covered by its seat's mandate.
+`erp.openrequests` shows outstanding amounts and links. Grant this customer-data view only to seats that need it.
+
+Only a delegated connector can issue `payment.receive`. The driver verifies the provider notification first.
+The module keys receipts by connector identity and provider payment id. It also remembers delivery ids.
+A successful notification in the space currency, up to the remaining request and receivable balance, records
+`payment.received` and posts a debit to `clearing:<connector id>` and credit to the receivable in one decision.
+A mismatch records `payment.unmatched` and routes a reconciliation task to the owner role in that decision.
+A failed intent for a known request records `payment.failed`. An unidentifiable request also goes to the owner when
+its intent failed. The `erp.received` view includes all three outcomes.
+
 ## 4. Identity, roles, intents and the gate
 
 *Settles: [How is a person's own approval proven at the gate?](https://github.com/labs-md/singularity-next-gen/issues/7)*

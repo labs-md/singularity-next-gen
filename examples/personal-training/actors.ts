@@ -154,6 +154,7 @@ async function setup(ctx: Context) {
   }
   await send(ctx, "seat.create", { id: "desk", holder: "desk-worker", area: "scheduling", intents: [intent], budget: 3,
     tasks: ["session.book", "reminder.draft"].map(type => ({ type, mode: "shadow" })) });
+  await send(ctx, "currency.set", { currency: "GTQ" });
   for (const id of ["cash", "earned", ...clients.map(c => "advance-" + c.name), ...coaches.map(c => "fee-" + c.name)]) {
     await send(ctx, "account.open", { id, kind: id === "cash" ? "cash" : "general", name: id });
   }

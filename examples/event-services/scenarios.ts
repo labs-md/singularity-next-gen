@@ -2,7 +2,7 @@ import { inject, runWorker, refused, scenario, type Check, type Step } from "@si
 import { isObject } from "@singularity/kernel";
 import { approve, buySupply, day, hour, postDeposit, submit } from "./actors";
 
-import { contactScenarios } from "./contact";
+import { contactScenarios, setupDesk } from "./contact";
 import { dispatchCheck } from "./reference";
 
 const date = "2027-02-14";
@@ -237,6 +237,42 @@ export const scenarios = [
   { name: "owner finds the inquiry waiting", inspect: lines => lines.some(l => l.kind === "result" && l.operation === "rental.requests" &&
     isObject(l.output) && isObject(l.output.value) && isObject(l.output.value["walk-in-waiting"]) && l.output.value["walk-in-waiting"].amount === undefined) ? [] : ["No unanswered inquiry at takeover"] },
   count("inquiry.received", 1, "walk-in-waiting"), count("quote.prepared", 1, "walk-in-waiting")),
+  path("deposit-link", [
+    ...invoiced(),
+    step("owner", async ctx => {
+      await setupDesk(ctx, first, "party-" + first, { deposits: "Send the deposit checkout for this quote." },
+        undefined, ["erp.openrequests"]);
+      await submit(ctx, "identity.register", { id: "checkout", kind: "connector" });
+      await submit(ctx, "delegation.grant", { agent: "checkout", principal: "owner",
+        cap: ["payment.link", "payment.receive"] });
+      await submit(ctx, "delegation.grant", { agent: "steward", principal: "owner",
+        cap: ["quote.prepare", "quote.send", "payment.request", "deposit.matchrequest"] });
+      await submit(ctx, "account.open", { id: "clearing:checkout", kind: "cash", name: "Checkout clearing" }, "accounts");
+    }),
+    action("steward", "payment.request", { id: first, party: "party-" + first, receivable: "due:" + first,
+      reference: first, amount: 1200 }, "accounts"),
+    action("checkout", "payment.link", { id: first, url: "https://checkout.example/deposit" }, "accounts"),
+    action("inbox", "contact.receive", { id: first, customer: "party-" + first, message: "deposit",
+      channel: "mail", text: "How do I pay my deposit?" }, "reply"),
+    step("contact-worker", async ctx => {
+      const view = await ctx.call("erp.openrequests", {});
+      if (!isObject(view) || !isObject(view.value) || !isObject(view.value[first])) throw new Error("Missing deposit.");
+      const input = { id: first, message: "deposit", asked: false, kind: "answer",
+        text: "Pay your deposit at " + view.value[first].url, sources: [{ id: "deposits", version: 1 }] };
+      const [result] = await runWorker(ctx, { seat: "help-desk", type: "contact.reply", intent: "reply",
+        caseId: "deposit", input }, () => [{ caseId: "deposit", input, expects: {} }]);
+      if (!isObject(result) || result.status !== "accepted") throw new Error("Deposit reply refused.");
+    }),
+    action("steward", "deposit.matchrequest", { id: first }, "accounts", reject),
+    ...[1201, 1200].map(amount => action("checkout", "payment.receive", { payment: "intent-" + amount,
+      delivery: "notice-" + amount, request: first, amount, currency: "GTQ", status: "succeeded" }, "accounts")),
+  ], { name: "deposit paid and excess routed", inspect(lines) {
+    const events = lines.flatMap(line => line.kind === "event" ? [line.event] : []);
+    const has = (type: string) => events.filter(e => e.type === type).length === 1;
+    return has("deposit.matched") && has("payment.received") && has("payment.unmatched") && has("payment.reviewrouted") &&
+      events.some(e => e.type === "contact.replied" && isObject(e.data) &&
+        e.data.text === "Pay your deposit at https://checkout.example/deposit") ? [] : ["Missing deposit flow"];
+  } }),
   ...contactScenarios,
   mandateScenario("mandate-release"),
   mandateScenario("mandate-outside", true),

@@ -76,6 +76,7 @@ export const scoreboard: Check = {
     let dispatch: { target?: string; count: number } | undefined;
     const dispatched = new Map<string, number>();
     const transfers = new Map<string, { reference: string; amount: number }>();
+    const deposits = new Map<string, { reference: string; remaining: number; amount: number }>();
     const reserved = new Set<string>();
     const quoteSeats = new Map<string, { holder: string; task: string; live: boolean }>();
     for (const l of lines) {
@@ -169,6 +170,25 @@ export const scoreboard: Check = {
             transfers.set(id, { reference: String(input.credit), amount: Number(input.amount) });
           }
           break;
+        case "payment.request":
+          deposits.set(id, { reference: String(input.reference), amount: Number(input.amount),
+            remaining: Number(input.amount) });
+          break;
+        case "payment.receive": {
+          const deposit = deposits.get(String(input.request));
+          const amount = Number(input.amount);
+          if (deposit && input.status === "succeeded" && input.currency === "GTQ" && amount > 0 &&
+              amount <= deposit.remaining) deposit.remaining -= amount;
+          break;
+        }
+        case "deposit.matchrequest": {
+          const deposit = deposits.get(id);
+          const quote = deposit && requests.get(deposit.reference);
+          if (deposit && quote?.sent && !quote.deposit && !deposit.remaining && deposit.amount * 2 === quote.amount) {
+            quote.deposit = "payment-request:" + id;
+          }
+          break;
+        }
         case "payment.match": {
           const payment = transfers.get(String(input.movement));
           if (!request?.sent || !payment || payment.reference !== "due:" + id || payment.amount * 2 !== request.amount) break;

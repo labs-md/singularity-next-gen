@@ -18,7 +18,8 @@ export const discussion = createDiscussion(new Map<string, ItemReader>([
     const permitted = actor.kind === "person"
       ? (principal === null || principal === actor.id) && records.personPermits(actor.id, "work.tasks")
       : principal !== null && records.delegationPermits(actor.id, principal, "work.tasks");
-    return permitted && space.readLatest({ throughSeq, stream: "task:" + id }).some(event => event.type === "task.created" || event.type === "task.routed");
+    return permitted && space.readLatest({ throughSeq, stream: "task:" + id }).some(event =>
+      ["task.created", "task.routed", "payment.reviewrouted"].includes(event.type));
   }],
 ]));
 

@@ -157,3 +157,34 @@ or failed send goes to the handover role through the deadline sweep. Staff that 
 a person, as required by Meta's business messaging policy. Arrange a permitted follow-up channel when the window is
 closed. Templates are outside this connector's scope. Before enabling traffic, test inbound, reply, delivery receipt
 and human follow-up on the registered account and check opt-in, billing and current Meta terms.
+
+## Recurrente hosted checkouts
+
+Start in a Recurrente Sandbox. Mount three files readable by the service user, restrict their permissions and supply
+their paths in the service environment. Restart the service after changing them.
+
+| Environment variable | File contents |
+| --- | --- |
+| SNG_RECURRENTE_BASE_URL_FILE | `https://app.recurrente.com/api` |
+| SNG_RECURRENTE_SECRET_KEY_FILE | The Sandbox API secret key |
+| SNG_RECURRENTE_WEBHOOK_SECRET_FILE | The endpoint-specific Svix signing secret, including `whsec_` |
+
+1. As the owner, set the space currency (GTQ or USD) with `currency.set` under the accounting intent. Open a cash
+   account named `clearing:recurrente`. Open and fund the customer's receivable with the invoiced amount.
+2. Register identity `recurrente` with kind `connector`. The currency-setting principal grants exactly
+   `payment.startcheckout`, `payment.link`, `payment.reviewcheckout` and `payment.receive`. Keep the accounting intent
+   active. The driver reads the configured identity from the space and rechecks delegation for each operation.
+3. Register the public HTTPS endpoint `/connectors/recurrente/webhook` in that Sandbox's webhook dashboard. Select
+   `intent.succeeded` and `intent.failed`. Forward POST bodies and Svix headers unchanged. Synchronize the server clock.
+4. Open a `payment.request` above the provider minimum (GTQ 5 or USD 1). Read its URL from `erp.openrequests`.
+   Use Recurrente's test cards **only in its Sandbox** to exercise a success and a decline. Confirm the success posts
+   one clearing movement, a replay posts none, and an excess or foreign-currency payment appears in the owner task list.
+   Confirm the contact worker sends the recorded URL only under its reply mandate. Treat links and backups as customer data.
+5. After the Sandbox check, configure the live account's own credentials and webhook registration. Verify the live
+   endpoint signing secret and the opening ledger balances before enabling customer traffic.
+
+A restart reuses the recorded link. Before the link is recorded, the connector retries the original checkout body
+and request id within the provider's 24-hour idempotency window. If that window expires with the outcome unknown,
+the owner receives a reconciliation task. Look up the checkout in the provider dashboard before arranging a new
+request. Service warnings contain no provider response bodies, customer URLs or credentials. If intake returns 503,
+restore the connector delegation, intent and API access, then replay the delivery from the provider dashboard.

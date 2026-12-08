@@ -1,6 +1,8 @@
 # Architecture
 
-This page describes the architecture. The kernel, the standard modules, the context driver, the simulator and the self-hosted service are implemented; the WhatsApp channel connector is implemented and the app is planned. Decisions behind it are recorded in [docs/adr](adr/). Terms are defined in the [glossary](../GLOSSARY.md).
+The kernel, standard modules, context driver, simulator and self-hosted service are implemented.
+The service includes the WhatsApp channel connector and the Recurrente payment connector. The app is planned.
+Architecture decisions are recorded in [docs/adr](adr/). Terms are defined in the [glossary](../GLOSSARY.md).
 
 An interactive diagram is in [architecture/system-map.html](architecture/system-map.html). GitHub shows it as source: download the file and open it in a browser.
 

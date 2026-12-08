@@ -46,6 +46,7 @@ export const owner = actor("owner", { async setup(ctx) {
     await submit(ctx, "identity.register", { id, kind: "person" });
     await submit(ctx, "identity.assign", { id, roles: ["staff"] });
   }
+  await submit(ctx, "currency.set", { currency: "GTQ" }, "accounts");
   for (const [id, kind] of [["cash", "cash"], ["sales", "general"], ["supplies", "general"]]) {
     await submit(ctx, "account.open", { id, name: id, kind }, "accounts");
   }
@@ -195,6 +196,12 @@ export function salesSteward(minMinutes: number, spreadMinutes: number) {
         if (isObject(sent) && sent.code === "task_restricted") return;
         if (!isObject(sent) || sent.status !== "held") throw new Error("quote.send: " + JSON.stringify(sent));
       });
+    },
+    async "payment.received"(ctx, event) {
+      const { request: id } = event.data as { request: string };
+      const result = await ctx.command("deposit.matchrequest", { id }, { intent: "accounts" });
+      if (isObject(result) && result.code === "refused_by_module") return;
+      if (!isObject(result) || result.status !== "accepted") throw new Error("Cannot match the deposit.");
     },
     async "gate.held"(ctx, event) {
       const { command } = event.data as { command: Command<{ id: string }> };

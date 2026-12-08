@@ -4,6 +4,8 @@
   "type": "module",
   "exports": {
     "./channel": "./channel/index.ts",
+    "./payment": "./payment/index.ts",
+    "./recurrente": "./recurrente/index.ts",
     "./whatsapp": "./whatsapp/index.ts"
   },
   "dependencies": {

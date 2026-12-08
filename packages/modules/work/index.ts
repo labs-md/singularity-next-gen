@@ -51,7 +51,7 @@ const tasks: Projection<Map<string, Task>> = {
   outputSchema: { type: "object", additionalProperties: { type: "object" } },
   init: () => new Map(),
   apply(state, event) {
-    if (event.type === "task.created" || event.type === "task.routed") {
+    if (["task.created", "task.routed", "payment.reviewrouted"].includes(event.type)) {
       const data = event.data as Pick<Task, "id" | "definitionOfDone">;
       return new Map(state).set(data.id, { ...data, intent: event.intent!, proofs: [] });
     }

@@ -1,4 +1,9 @@
 import { defineModule, type Projection } from "@singularity/kernel";
+import { crm } from "../crm";
+import { work } from "../work";
+import {
+  currency, currencyInput, deliveries, linkInput, receiptEvent, receiptInput, received, requestInput, requests,
+} from "./payments";
 import { isPointer } from "../reference";
 import { entries } from "../entries";
 import { object, record, string } from "../schema";
@@ -92,15 +97,84 @@ function checkPosting({ ledger, movements }: Books, input: Movement) {
 }
 
 
+function reviewTask(tasks: ReadonlyMap<string, unknown>, item: string, definitionOfDone: string) {
+  let id = item;
+  while (tasks.has(id)) id += "-review";
+  return record("payment.reviewrouted", "task:" + id, { id, role: "owner", item, definitionOfDone });
+}
+
 export const erp = defineModule({
   name: "erp",
-  projections: { ledger, movements, purchases },
+  projections: { ledger, movements, purchases, currency, requests, received, deliveries,
+    parties: crm.projections.parties, tasks: work.projections.tasks },
   events: {
+    "currency.set": { v: 1, schema: currencyInput },
+    "payment.requested": { v: 1, schema: requestInput },
+    "payment.checkoutstarted": { v: 1, schema: object({ id: string, amount: { type: "number" } }) },
+    "payment.redelivered": { v: 1, schema: object({ provider: string, delivery: string, payment: string }) },
+    "payment.linked": { v: 1, schema: linkInput },
+    "payment.received": { v: 1, schema: receiptEvent },
+    "payment.unmatched": { v: 1, schema: receiptEvent },
+    "payment.failed": { v: 1, schema: receiptEvent },
+    "payment.reviewrouted": { v: 1, schema: object({ id: string, role: string, item: string, definitionOfDone: string }) },
     "account.opened": { v: 1, schema: account },
     "movement.posted": { v: 1, schema: movement },
     "purchase.recorded": { v: 1, schema: purchase },
   },
   commands: {
+    "currency.set": { schema: currencyInput, decide(state, { input }) {
+      if (state.currency || !/^[A-Z]{3}$/.test(input.currency)) return { refusal: "Expected an initial currency code." };
+      return record("currency.set", "erp:currency", input);
+    } },
+    "payment.request": { schema: requestInput, decide(state, { input }) {
+      if (!state.currency || !input.id.trim() || state.requests.has(input.id) || !input.reference.trim() ||
+          !state.parties.has(input.party) || state.ledger.accounts.get(input.receivable)?.kind !== "receivable" ||
+          !Number.isSafeInteger(input.amount) || input.amount <= 0) return { refusal: "Invalid payment request." };
+      return record("payment.requested", "payment-request:" + input.id, input);
+    } },
+    "payment.startcheckout": { schema: object({ id: string }), decide(state, { actor, input }) {
+      const row = state.requests.get(input.id);
+      if (actor.kind !== "connector" || !row?.remaining) return { refusal: "Expected an open checkout request." };
+      if (row.attempt?.provider === actor.id) return { events: [] };
+      if (row.attempt) return { refusal: "Checkout already started by another provider." };
+      return record("payment.checkoutstarted", "payment-request:" + row.id, { id: row.id, amount: row.remaining });
+    } },
+    "payment.reviewcheckout": { schema: object({ id: string }), decide(state, { actor, input }) {
+      const request = state.requests.get(input.id);
+      if (actor.kind !== "connector" || request?.attempt?.provider !== actor.id) return { refusal: "Unknown attempt." };
+      if (request.review || request.url || !request.remaining) return { events: [] };
+      return reviewTask(state.tasks, "payment-request:" + input.id,
+        "Check the provider for this checkout and reconcile its link before requesting another.");
+    } },
+    "payment.link": { schema: linkInput, decide(state, { actor, input }) {
+      const request = state.requests.get(input.id);
+      if (actor.kind !== "connector" || !request?.remaining || !URL.canParse(input.url) ||
+          new URL(input.url).protocol !== "https:") return { refusal: "Invalid checkout link." };
+      if (request.attempt && request.attempt.provider !== actor.id) return { refusal: "Different checkout provider." };
+      if (request.url === input.url) return { events: [] };
+      if (request.url) return { refusal: "Request already linked." };
+      return record("payment.linked", "payment-request:" + input.id, input);
+    } },
+    "payment.receive": { schema: receiptInput, decide(state, { actor, input }) {
+      if (actor.kind !== "connector" || !input.payment.trim() || !input.delivery.trim() ||
+          !Number.isSafeInteger(input.amount)) return { refusal: "Invalid payment notification." };
+      const key = JSON.stringify([actor.id, input.payment]);
+      if (state.deliveries.has(JSON.stringify([actor.id, input.delivery]))) return { events: [] };
+      if (state.received.has(key)) return record("payment.redelivered", "payment:" + key,
+        { provider: actor.id, payment: input.payment, delivery: input.delivery });
+      const data = { ...input, provider: actor.id };
+      const stream = "payment:" + key;
+      const row = state.requests.get(input.request);
+      if (input.status === "failed" && row) return record("payment.failed", stream, data);
+      const posting = { id: stream, debit: "clearing:" + actor.id, credit: row?.receivable ?? "", amount: input.amount };
+      if (input.status === "succeeded" && row && input.currency === state.currency && input.amount <= row.remaining &&
+          state.ledger.accounts.get(posting.debit)?.kind === "cash" && !checkPosting(state, posting)) {
+        return { events: [...record("payment.received", stream, data).events,
+          ...record("movement.posted", "movement:" + stream, posting).events] };
+      }
+      return { events: [...record("payment.unmatched", stream, data).events, ...reviewTask(state.tasks, stream,
+        "Reconcile the unmatched payment with the provider and the receivable.").events] };
+    } },
     "account.open": { schema: account, decide({ ledger }, { input }) {
       if (!input.id.trim() || ledger.accounts.has(input.id)) return { refusal: "Expected a new account id." };
       if (!input.name.trim()) return { refusal: "Expected an account name." };
@@ -125,3 +199,12 @@ export const erp = defineModule({
     } },
   },
 });
+
+// Expose only outstanding requests through the public view. Retain settled ids for duplicate checks.
+const allRequests = erp.queries.get("erp.requests")!;
+for (const internal of ["erp.parties", "erp.tasks", "erp.deliveries"]) erp.queries.delete(internal);
+erp.queries.delete("erp.requests");
+erp.queries.set("erp.openrequests", { ...allRequests, permission: "erp.openrequests", run(space, input, actor, principal) {
+  const rows = allRequests.run(space, input, actor, principal) as ReturnType<typeof requests.init>;
+  return new Map([...rows].filter(([, row]) => row.remaining > 0));
+} });

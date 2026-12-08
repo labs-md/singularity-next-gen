@@ -34,6 +34,7 @@ beforeEach(async () => {
   kernel.bootstrap(owner.id);
   await accept("intent.set", { id: "goal", goal: "Finish work", why: "Deliver",
     check: "Review proof", owner: owner.id, whatWouldChange: "New evidence" }, { intent: null });
+  await accept("currency.set", { currency: "GTQ" });
   await accept("identity.register", { id: agent.id, kind: agent.kind });
 });
 afterEach(() => {

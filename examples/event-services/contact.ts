@@ -59,13 +59,15 @@ export async function setupDesk(
   customer: string,
   pages: Record<string, string>,
   quoteLimit?: number,
+  extraPermissions: string[] = [],
 ) {
   await submit(ctx, "identity.register", deadlineActor);
   await submit(ctx, "delegation.grant", { agent: deadlineActor.id, principal: "owner", cap: deadlineCap });
 
   const actions = quoteLimit === undefined ? [] : ["booking.confirm"];
   await submit(ctx, "identity.register", { id: worker, kind: "agent" });
-  await submit(ctx, "delegation.grant", { agent: worker, principal: "owner", cap: [...cap, ...actions] });
+  await submit(ctx, "delegation.grant", { agent: worker, principal: "owner",
+    cap: [...cap, ...actions, ...extraPermissions] });
   await submit(ctx, "delegation.grant", {
     agent: "inbox",
     principal: "owner",

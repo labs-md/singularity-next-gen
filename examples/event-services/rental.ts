@@ -49,7 +49,8 @@ export const rental = defineModule({
     "deposit.matched": { v: 1, schema: receipt }, "balance.matched": { v: 1, schema: receipt },
     "booking.confirmed": { v: 1, schema: inquiry },
   },
-  projections: { requests, movements: erp.projections.movements },
+  projections: { requests, movements: erp.projections.movements, deposits: erp.projections.requests },
+
   commands: {
     "inquiry.receive": { schema: incoming, decide({ requests }, { input }) {
       if (!input.text.trim() || !input.id.trim() || !input.customer.trim() || requests.has(input.id) ||
@@ -84,6 +85,15 @@ export const rental = defineModule({
           (request.deposit && !request.booked)) return { refusal: "Unexpected installment." };
       return record(request.deposit ? "balance.matched" : "deposit.matched", "payment:" + input.id, input);
     } },
+    "deposit.matchrequest": { schema: byId, decide({ requests, deposits }, { input }) {
+      const deposit = deposits.get(input.id);
+      const quote = deposit && requests.get(deposit.reference);
+      if (!deposit || deposit.remaining || !quote?.sent || quote.deposit || quote.customer !== deposit.party ||
+          deposit.receivable !== "due:" + quote.id || deposit.amount * 2 !== quote.amount) {
+        return { refusal: "Expected the settled deposit for this quote." };
+      }
+      return record("deposit.matched", "payment:" + quote.id, { id: quote.id, movement: "payment-request:" + deposit.id });
+    } },
     "booking.confirm": { schema: byId, border: true, decide({ requests }, { input }) {
       const request = requests.get(input.id);
       if (!request?.deposit) return { refusal: "A matched deposit is required." };
@@ -95,6 +105,8 @@ export const rental = defineModule({
     } },
   },
 });
+
+rental.queries.delete("rental.deposits");
 
 // Staff need the date and equipment for their own open assignments, including after a fork.
 rental.queries.set("rental.shifts", {

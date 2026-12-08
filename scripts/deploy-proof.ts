@@ -25,11 +25,13 @@ const baseline = Bun.file(join(root, "events.json"));
 if (phase === "backup") {
   for (const [name, input] of [
     ["intent.set", { id: "goal", goal: "Check service", why: "Test restore", check: "Read log", whatWouldChange: "Missing events", owner: "owner" }],
+    ["currency.set", { currency: "GTQ" }],
     ["account.open", { id: "cash", kind: "cash", name: "Cash" }],
     ["account.open", { id: "expense", kind: "general", name: "Expense" }],
     ["movement.post", { id: "payment", credit: "cash", debit: "expense", amount: 1 }],
   ] as const) {
-    const result = await call(name, { id: "check-" + input.id, intent: name === "intent.set" ? null : { id: "goal" }, expects: {}, input });
+    const id = "check-" + ("id" in input ? input.id : name);
+    const result = await call(name, { id, intent: name === "intent.set" ? null : { id: "goal" }, expects: {}, input });
     assert.equal(result.status, name === "movement.post" ? "held" : "accepted");
   }
   const events = (await call("kernel.events")).value;
