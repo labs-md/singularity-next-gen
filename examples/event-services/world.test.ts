@@ -50,7 +50,8 @@ test("the example covers the happy path and every named fault", () => {
   expect(scenarios.map(s => s.name).sort()).toEqual([
     ...["undelivered","silent","solved","duplicate","reopen","takeover","no_answer","outside_mandate","customer_asked","declined","quality_hold","notice_refused"].map(name => "contact-" + name),
     "mandate-release", "mandate-outside", "mandate-spent", "shadow-alternative", "shadow-deadline", "shadow-owned-stream", "seat-budget", "happy-path", "shadow-to-live", "shadow-ignored", "shadow-premature-switch", "duplicateMessage", "lateMessage", "wrongReference", "wrongAmount", "overpayment", "factChanges",
-    "deposit-link", "dispatch-checklist", "lateApproval", "agentOverreach", "workerSilent", "workerWrong",
+    "contact-shared-desk", "deposit-link", "dispatch-checklist", "lateApproval", "agentOverreach",
+    "workerSilent", "workerWrong",
     "staffDeclines", "doubleBooking",
   ].sort());
 });

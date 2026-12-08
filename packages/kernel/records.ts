@@ -57,6 +57,9 @@ export function registerKernelRecords(catalog: EventCatalog) {
     catalog.register({ type, v: 1, schema: { type: "object", properties },
       producer: "kernel", consumers: ["kernel"], owner: "kernel" });
   }
+  catalog.register({ type: "gate.held", v: 2, producer: "kernel", consumers: ["kernel"], owner: "kernel",
+    schema: { type: "object", properties: { ...fields["gate.held"], display: { type: "object",
+      properties: { text: string } } }, optional: ["display"] }, upcast: data => data });
   for (const [type, schema] of Object.entries(seatV2)) {
     catalog.register({ type, v: 2, schema, upcast: data => data, producer: "kernel", consumers: ["kernel"], owner: "kernel" });
   }

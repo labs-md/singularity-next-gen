@@ -47,7 +47,7 @@ beforeEach(async () => {
   for (const a of [worker, person, inbox]) await accept("identity.register", a);
   for (const a of [worker, inbox]) await accept("delegation.grant", { agent: a.id, principal: "owner",
     cap: ["contact.receive","contact.reply","contact.escalate","contact.sethold","contact.resolve","contact.takeover",
-    "page.read"] });
+    "page.read", ...(a === worker ? ["contact.conversation", "erp.conversationopenrequests"] : [])] });
   await accept("identity.registerkey", key.registration);
   await accept("seat.create", { id: "desk", holder: worker.id, area: "support", budget: 20, intents: ["help"],
     activation: "report", uncovered: "refuse", tasks: [{ type: "contact.reply", mode: "shadow" }] });
@@ -106,8 +106,10 @@ test.each(["revocation", "replacement", "shadow", "key loss", "delegation renewa
     const delegation = { agent: worker.id, principal: owner.id, cap: subjectCap };
     await accept("delegation.grant", delegation);
     await grantCase();
+    await accept("contact.receive", message, inbox);
+    expect(await read("contact.conversation", { id }, worker)).toHaveProperty("value");
     if (change === "revocation") await accept("mandate.revoke", { id: "support", version: 2 });
-    if (change === "replacement") await grantCase(3, [{ path: ["message"], op: "eq", value: id }]);
+    if (change === "replacement") await grantCase(3, [{ path: ["id"], op: "eq", value: "different" }]);
     if (change === "shadow") await accept("seat.shadow", { id: "desk", task: "contact.reply" });
     if (change === "key loss") await accept("identity.revokekey", { id: owner.id, device: key.registration.device });
     if (change === "delegation renewal") await accept("delegation.grant", delegation);
@@ -140,6 +142,97 @@ test.each([0, 2])("reply refuses the checkout placeholder with %i open requests"
   }
   expect(await send("contact.reply", { ...reply, text: "{checkout}" }, worker))
     .toMatchObject({ status: "refused", message: expect.stringContaining("one open payment request") });
+});
+
+async function authorizeReads(conditions: { path: string[]; op: string; value: string }[] = []) {
+  await accept("delegation.grant", { agent: worker.id, principal: owner.id,
+    cap: [...subjectCap, "contact.escalate", "crm.conversations", "erp.partyopenrequests"] });
+  await grantCase(2, conditions);
+}
+
+test.each(["V1 general mandate", "V2 other-field condition"])("%s reads awaiting work", async label => {
+  await receiveDepositInquiry();
+  await authorizeReads(label.startsWith("V1") ? [] : [{ path: ["kind"], op: "eq", value: "question" }]);
+  expect(await read("contact.conversation", { id }, worker)).toMatchObject({ value: { customer } });
+  expect(await read("erp.conversationopenrequests", { conversation: id }, worker)).toHaveProperty("value");
+  await accept("contact.reply", reply, worker);
+  expect(await read("contact.conversation", { id }, worker)).toMatchObject({ code: "task_restricted" });
+  expect(await read("erp.conversationopenrequests", { conversation: id }, worker))
+    .toMatchObject({ code: "task_restricted" });
+});
+
+test("V3 one signature serves simultaneous and newly arriving customers", async () => {
+  await receiveDepositInquiry();
+  expect(kernel.space.eventsOfType("mandate.granted")).toHaveLength(1);
+  await accept("conversation.open", { id: "second", party: "other" });
+  await accept("contact.receive", { ...message, id: "second", message: "o1", customer: "other" }, inbox);
+  for (const item of [id, "second"]) {
+    expect(await read("contact.conversation", { id: item }, worker)).toHaveProperty("value");
+  }
+  await accept("contact.resolve", { id });
+  await accept("contact.escalate", { id: "second", message: "o1", asked: false, reason: "no_answer" }, worker);
+  for (const item of [id, "second"]) {
+    expect(await read("contact.conversation", { id: item }, worker)).toMatchObject({ code: "task_restricted" });
+  }
+  await accept("party.create", { id: "third", kind: "person", name: "Third" });
+  await accept("conversation.open", { id: "c3", party: "third" });
+  await accept("contact.receive", { ...message, id: "c3", customer: "third", message: "t1" }, inbox);
+  expect(await read("contact.conversation", { id: "c3" }, worker)).toHaveProperty("value");
+});
+
+test("a restricted grant ends at a handover notice, even if the customer writes again", async () => {
+  await accept("contact.receive", message, inbox);
+  await authorizeReads([{ path: ["id"], op: "eq", value: id }]);
+  await accept("contact.reply", { ...reply, kind: "handover" }, worker);
+  await accept("contact.receive", { ...message, message: "another-message" }, inbox);
+  expect(await read("contact.conversation", { id }, worker)).toMatchObject({ code: "task_restricted" });
+});
+
+test("every condition on the string id must admit the conversation", async () => {
+  await accept("contact.receive", message, inbox);
+  await authorizeReads([{ path: ["id"], op: "eq", value: id }, { path: ["id", "part"], op: "eq", value: id }]);
+  expect(await read("contact.conversation", { id }, worker)).toMatchObject({ code: "task_restricted" });
+});
+
+test("the signed seat must be the configured desk", async () => {
+  await accept("contact.receive", message, inbox);
+  await authorizeReads([{ path: ["id"], op: "eq", value: id }]);
+  await accept("seat.create", { id: "other-seat", holder: person.id, area: "support", budget: 20,
+    intents: ["help"], activation: "report", uncovered: "refuse", tasks: [{ type: "contact.reply", mode: "shadow" }] });
+  await accept("contact.configure", { ...policy, seat: "other-seat" });
+  expect(await read("contact.conversation", { id }, worker)).toMatchObject({ code: "task_restricted" });
+});
+
+test("V4 CRM lists only metadata for the agent", async () => {
+  await receiveDepositInquiry();
+  await authorizeReads();
+  expect(await read("crm.conversations", {}, worker)).toEqual({ value: { [id]: { id, party: customer } } });
+});
+
+test("V5 party requests are a staff view", async () => {
+  await receiveDepositInquiry();
+  await authorizeReads();
+  expect(await read("erp.partyopenrequests", { party: "other" }, worker)).toMatchObject({ code: "task_restricted" });
+  expect(await read("erp.partyopenrequests", { party: "other" })).toHaveProperty("value.other");
+});
+
+test.each(["V6 ambiguous at release", "V7 released"])("%s previews the link outside the signed command", async label => {
+  await receiveDepositInquiry();
+  expect(await send("contact.reply", { ...reply, text: "Pay at {checkout}" })).toMatchObject({ status: "held" });
+  const { value: [entry] } = await read("gate.held") as { value: { command: Parameters<typeof key.proof>[1];
+    display: { text: string } }[] };
+  const expanded = "Pay at https://checkout.example/ch_other1234";
+  expect(entry.command.input).toMatchObject({ text: "Pay at {checkout}" });
+  expect(entry.display).toEqual({ text: expanded });
+  const proof = key.proof(kernel.space.id, entry.command);
+  if (label.startsWith("V6")) {
+    await accept("payment.request", { id: "later", party: customer, amount: 7, receivable: "due", reference: "later" });
+    expect(await send("gate.approve", proof)).toMatchObject({ status: "refused" });
+    expect(kernel.space.eventsOfType("contact.replied")).toHaveLength(0);
+  } else {
+    await accept("gate.approve", proof);
+    expect(kernel.space.eventsOfType("contact.replied").at(-1)?.data).toMatchObject({ text: expanded });
+  }
 });
 
 const foreign = "https://checkout.example/ch_other123";

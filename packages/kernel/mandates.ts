@@ -1,6 +1,6 @@
 import { createPublicKey, verify } from "node:crypto";
 import { canonicalJson, isObject, type Schema } from "./json";
-import type { Command, ReadSubject } from "./modules";
+import type { Command } from "./modules";
 import type { Event, Space } from "./space";
 import type { CommandResult } from "./intake";
 import { kernelRecords } from "./records";
@@ -116,24 +116,29 @@ function currentMandate(space: Space, event: Event, stored: Stored, holder: stri
       e.type === "identity.keyrevoked" && (e.data as { device: string }).device === device);
 }
 
-export function permitsSubject(space: Space, holder: string, principal: string | null, subject: ReadSubject) {
+export function mandatePermitsField(space: Space, holder: string, principal: string | null,
+  scope: { seat: string; task: string; type: string; field: string; value: string }) {
   const view = kernelRecords(space);
   if (!principal || !view.personPermits(principal, "gate.approve") ||
-      !view.delegationPermits(holder, principal, subject.type)) return false;
+      !view.delegationPermits(holder, principal, scope.type)) return false;
+  const history = space.read({ stream: "seat:" + scope.seat });
+  const seat = history[0]?.data as SeatDefinition | undefined;
+  const task = seat?.tasks.find(t => t.type === scope.task);
+  if (!task || seat?.holder !== holder || (task.type !== scope.type && !task.alternatives?.includes(scope.type)))
+    return false;
+  const mode = history.findLast(e => ["seat.activated", "seat.shadowed"].includes(e.type) &&
+    (e.data as { task: string }).task === scope.task);
+  if (mode?.type !== "seat.activated") return false;
+
   return space.eventsOfType("mandate.granted").some(event => {
     const stored = event.data as Stored;
     const m = stored.mandate;
-    const grant = m.grants.find(g => g.type === subject.type);
+    if (m.seat !== scope.seat || !m.intents.some(i => view.intent(i)?.active)) return false;
+    const grant = m.grants.find(g => g.type === scope.type);
     if (!grant?.count) return false;
-    const conditions = grant.conditions.filter(c => Bun.deepEquals(c.path, subject.path));
-    if (!conditions.length || !conditions.every(c => c.op === "eq" && c.value === subject.value)) return false;
-    const history = space.read({ stream: "seat:" + m.seat });
-    const seat = history[0]?.data as SeatDefinition | undefined;
-    const task = seat?.tasks.find(t => t.type === subject.type || t.alternatives?.includes(subject.type));
-    if (!task || seat?.holder !== holder || !m.intents.some(i => view.intent(i)?.active)) return false;
-    const mode = history.findLast(e => ["seat.activated", "seat.shadowed"].includes(e.type) &&
-      (e.data as { task: string }).task === task.type);
-    return mode?.type === "seat.activated" && currentMandate(space, event, stored, holder, principal);
+    const conditions = grant.conditions.filter(c => c.path[0] === scope.field);
+    return conditions.every(c => c.path.length === 1 && c.op === "eq" && c.value === scope.value) &&
+      currentMandate(space, event, stored, holder, principal);
   });
 }
 

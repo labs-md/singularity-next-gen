@@ -38,7 +38,7 @@ type Input<S> = S extends { type: "string" } ? string
 
 type ProposedEvent = Pick<EventInput, "type" | "stream" | "v" | "data">;
 export type Decision = { events: readonly ProposedEvent[] } | { refusal: string };
-type Outcome = Decision | { held: true; events: readonly ProposedEvent[] };
+type Outcome = Decision | { held: true; display?: { text: string }; events: readonly ProposedEvent[] };
 type EventSchema = Pick<EventDefinition, "v" | "schema" | "upcast"> & Partial<Pick<EventDefinition, "consumers" | "owner">>;
 
 /** What a module may know besides its state and the command. */
@@ -52,9 +52,10 @@ export interface ModuleRoute {
   run(space: Space, command: Command, approved?: boolean): Outcome;
 }
 
-export interface ReadSubject { type: string; path: string[]; value: string }
+export interface ReadSubject { module: string; id: string }
 
 export interface ProjectionQuery {
+  refuseAgents?: boolean;
   subject?(input: Record<string, unknown>): ReadSubject;
   outputSchema: Record<string, unknown>;
   schema: Schema;
@@ -68,6 +69,7 @@ export interface ContextContribution {
 }
 
 export interface KernelModule {
+  agentMayRead?(space: Space, actor: Actor, principal: string | null, subjectId: string): boolean;
   context?: Readonly<Record<string, ContextContribution>>;
   projections?: Readonly<Record<string, Projection<unknown>>>;
   queries?: ReadonlyMap<string, ProjectionQuery>;

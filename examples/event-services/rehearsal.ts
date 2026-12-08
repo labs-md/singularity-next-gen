@@ -141,7 +141,7 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
       actor: "owner",
       after: 1,
       async run(ctx) {
-        grants = await setupDesk(ctx, id, id, book, limit);
+        grants = await setupDesk(ctx, id, id, book, { quoteLimit: limit });
       },
     },
   ];
@@ -268,6 +268,12 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
             input: { id, asks: row.asks, messages: history },
           };
           const forced = row.asks + [latest, ...latest.earlier].filter((m) => m.asked).length >= 2;
+          let classified: { message: string; asked: boolean; forced: boolean } | undefined;
+          function rememberReply(input: Record<string, unknown>) {
+            const turn = input as { message: string; asked: boolean; earlier?: { asked: boolean }[] };
+            const asks = row.asks + [turn, ...turn.earlier ?? []].filter(m => m.asked).length;
+            classified = { message: turn.message, asked: turn.asked, forced: asks >= 2 };
+          }
           async function escalate(input: Record<string, unknown>) {
             const { reason, ...classification } = input;
             const notice = await ctx.command(
@@ -279,6 +285,7 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
               },
             );
             // A refused notice must never block the routed task.
+            if (!classified && isObject(notice) && notice.status === "accepted") rememberReply(input);
             const routed = await ctx.command(
               "contact.escalate",
               isObject(notice) && notice.status === "accepted"
@@ -287,17 +294,14 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
               { intent },
             );
             if (!isObject(routed) || routed.status !== "accepted") {
-              // A malformed proposal can leave a mix of classified and pending messages.
-              const current = await value<Conversation>(ctx, "contact.conversation", { id });
-              const last = current.messages.find((m) => m.direction === "in" && m.message === latest.message);
-              const assessment = last?.asked === undefined ? latest : { message: last.message, asked: last.asked };
+              const assessment = classified ? { message: classified.message, asked: classified.asked } : latest;
               await submit(
                 ctx,
                 "contact.escalate",
                 {
                   id,
                   ...assessment,
-                  reason: current.asks >= 2 || (last?.asked === undefined && forced) ? "customer_asked" : "no_answer",
+                  reason: (classified?.forced ?? forced) ? "customer_asked" : "no_answer",
                 },
                 intent,
               );
@@ -343,6 +347,7 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
               break;
             }
             if (type === task.type) {
+              rememberReply(cmd.input);
               previous = String(cmd.input.kind);
               history.push({ message: latest.message, direction: "out", text: String(cmd.input.text), kind: previous });
             }
@@ -351,14 +356,11 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
             await submit(ctx, "contact.resolve", { id }, intent);
             finished = !p.asksAt.some((at) => at > turn);
           } else if (!finished && (previous === "closing" || (previous === "question" && turn === p.patience))) {
-            const classified = await value<Conversation>(ctx, "contact.conversation", { id });
             await escalate({
               id,
               message: latest.message,
-              asked:
-                classified.messages.find((m) => m.direction === "in" && m.message === latest.message)?.asked ??
-                latest.asked,
-              reason: classified.asks >= 2 ? "customer_asked" : "no_answer",
+              asked: classified?.asked ?? latest.asked,
+              reason: (classified?.forced ?? forced) ? "customer_asked" : "no_answer",
             });
           }
         },

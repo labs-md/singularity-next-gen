@@ -166,19 +166,13 @@ The `erp.received` view includes all three outcomes.
 
 ### Agent reads of one item
 
-A module query may declare a subject as a command type, a literal input path and the requested item's string ID.
-The command and path identify what the ID means. The interface validates the query input and checks authority in
-the same read transaction as the projection. An agent needs the query permission plus a current mandate signed by
-its acting principal for a live task on its own seat. A positive-count grant for the declared command must constrain
-the declared path to that exact ID by equality. An unrestricted grant or a matching value on another path gives no
-read authority. The signer must still hold approval and command authority, the signing key and delegation must still
-be current, and at least one mandate intent must be active.
+A projection query may declare the module that owns its subject and the subject's ID. For an identity of kind
+`agent`, the interface validates the input and asks that module whether the actor may read the subject under its
+current principal. The permission check, module check and projection read share one transaction. A missing owner,
+missing check or denied subject returns `task_restricted`. A module can also declare a query unavailable to agents.
 
-A worker supplies its proposal's case ID, so it cannot establish its own read authority with a task reference.
-The signed scope lasts until expiry, revocation, replacement or loss of the authority above. Closing a proposal
-or completing a turn leaves that scope in place. Other command fields and daily spending limits constrain execution.
-Reads spend no budget. A missing scope returns `task_restricted` before looking up the item.
-People keep role-based reads. Queries without a subject and non-agent connector reads retain their permission checks.
+Identities of kind `person`, `code` and `connector` skip the agent-specific checks. People still need role
+permission. Code and connectors still need delegated permission under their acting principal.
 
 ### Standing mandates
 

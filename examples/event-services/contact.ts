@@ -58,12 +58,12 @@ export async function setupDesk(
   id: string,
   customer: string,
   pages: Record<string, string>,
-  quoteLimit?: number,
-  replyMessage?: string,
+  options: { quoteLimit?: number; replyMessage?: string; generalReply?: boolean } = {},
 ) {
   await submit(ctx, "identity.register", deadlineActor);
   await submit(ctx, "delegation.grant", { agent: deadlineActor.id, principal: "owner", cap: deadlineCap });
 
+  const { quoteLimit, replyMessage, generalReply } = options;
   const actions = quoteLimit === undefined ? [] : ["booking.confirm"];
   await submit(ctx, "identity.register", { id: worker, kind: "agent" });
   await submit(ctx, "delegation.grant", { agent: worker, principal: "owner",
@@ -105,7 +105,7 @@ export async function setupDesk(
     },
     intent,
   );
-  const replyConditions = [{ path: ["id"], op: "eq", value: id }];
+  const replyConditions = generalReply ? [] : [{ path: ["id"], op: "eq", value: id }];
   if (replyMessage !== undefined) replyConditions.push({ path: ["message"], op: "eq", value: replyMessage });
   const mandate = {
     id: seat,
@@ -314,3 +314,48 @@ export const contactScenarios = cases.map((name) => {
         : [contactOutcome(facts)],
   });
 });
+
+const sharedCustomers = [id, "second", "third"];
+async function checkConversation(ctx: Context, id: string, readable: boolean) {
+  const view = await ctx.call("contact.conversation", { id });
+  if (!isObject(view) || (readable ? !isObject(view.value) || view.value.id !== id : view.code !== "task_restricted"))
+    throw new Error("Unexpected conversation access for " + id);
+}
+contactScenarios.push(scenario("contact-shared-desk", {
+  world: "event-services", seed: 1,
+  steps: [
+    { actor: "owner", after: 1, async run(ctx) {
+      await setupDesk(ctx, id, customer, {}, { generalReply: true });
+      for (const item of sharedCustomers.slice(1)) {
+        await submit(ctx, "party.create", { id: item, name: item, kind: "person" }, intent);
+        await submit(ctx, "conversation.open", { id: item, party: item }, intent);
+      }
+    } },
+    { actor: "inbox", async run(ctx) {
+      for (const item of sharedCustomers) {
+        await submit(ctx, "contact.receive", { id: item, customer: item === id ? customer : item,
+          channel: "mail", message: item, text: "Can you help?" }, intent);
+      }
+    } },
+    { actor: worker, async run(ctx) {
+      for (const item of sharedCustomers) await checkConversation(ctx, item, true);
+      for (const item of [id, "second"]) {
+        await submit(ctx, "contact.reply", { id: item, message: item, asked: false, kind: "question",
+          text: "What do you need?" }, intent);
+        await checkConversation(ctx, item, false);
+      }
+      await submit(ctx, "contact.resolve", { id }, intent);
+      await submit(ctx, "contact.escalate",
+        { id: "third", message: "third", asked: false, reason: "no_answer" }, intent);
+      for (const item of sharedCustomers) await checkConversation(ctx, item, false);
+    } },
+    { actor: "owner", async run(ctx) {
+      const view = await ctx.call("contact.conversation", { id: "third" });
+      if (!isObject(view) || !isObject(view.value)) throw new Error("Missing handover task.");
+      await submit(ctx, "assignment.propose", { id: "take-third", task: view.value.task, assignee: "owner" }, intent);
+      await submit(ctx, "assignment.confirm", { id: "take-third" }, intent);
+      await submit(ctx, "contact.takeover", { id: "third", assignment: "take-third" }, intent);
+    } },
+    { actor: worker, run: ctx => checkConversation(ctx, "third", false) },
+  ],
+}));

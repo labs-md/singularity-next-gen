@@ -241,7 +241,7 @@ export const scenarios = [
     ...invoiced(),
     step("owner", async ctx => {
       await setupDesk(ctx, first, "party-" + first, { deposits: "Send the deposit checkout for this quote." },
-        undefined, "deposit");
+        { replyMessage: "deposit" });
       await submit(ctx, "identity.register", { id: "checkout", kind: "connector" });
       await submit(ctx, "delegation.grant", { agent: "checkout", principal: "owner",
         cap: ["payment.link", "payment.receive"] });

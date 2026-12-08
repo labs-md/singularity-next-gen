@@ -60,7 +60,8 @@ test("customer text stays inside the user fence and cannot change system or tool
   const [start, data, end] = request.messages[0].content.split("\n");
   expect(start).toMatch(/^DATA-/);
   expect(start).toBe(end);
-  expect(JSON.parse(data).task.input).toBe(customer);
+  expect(JSON.parse(data)).toEqual({ task, card });
+  expect(request.tools.map((tool: { description: string }) => tool.description)).toEqual(["Propose reply.prepare"]);
   await createWorker(options)(task, card);
 });
 
@@ -76,6 +77,27 @@ for (const [stop, reason] of [["end_turn", "no_proposal"], ["refusal", "refusal"
       details ? { reason, details } : { reason });
   });
 }
+
+test("a shared worker sends one conversation per model call and exposes only reply proposals", async () => {
+  const end = (await Bun.file(join(fixtures, last)).json()).outcome.response;
+  const create = spyOn(Messages.prototype, "create").mockResolvedValue(end);
+  try {
+    const worker = createWorker<{ id: string; messages: string[] }>({
+      mode: "record", directory: copy(),
+      commands: () => ({ "contact.reply": { type: "object", properties: { text: { type: "string" } } } }),
+    });
+    for (const id of ["first", "second"]) {
+      const turn = { ...task, type: "contact.reply", caseId: id, input: { id, messages: ["Inquiry from " + id] } };
+      await expect(worker(turn, card)).rejects.toMatchObject({ reason: "no_proposal" });
+      const request = create.mock.calls.at(-1)![0];
+      expect(request.messages).toHaveLength(1);
+      const content = String(request.messages[0].content).split("\n")[1];
+      expect(JSON.parse(content)).toEqual({ task: turn, card });
+      expect(request.tools).toMatchObject([{ description: "Propose contact.reply" }]);
+      expect(request.tools).toHaveLength(1);
+    }
+  } finally { create.mockRestore(); }
+});
 
 test("a missing continuation names its canonical request", async () => {
   const directory = copy();

@@ -1,5 +1,5 @@
-import { defineModule, isObject, kernelRecords, rebuild, type Projection, type ProjectionQuery, type Actor,
-  type Space } from "@singularity/kernel";
+import { defineModule, isObject, kernelRecords, mandatePermitsField, rebuild,
+  type Actor, type Projection, type ProjectionQuery, type Space } from "@singularity/kernel";
 import { gradeSchema, qualityDefaults, selected, validVerdict, withGrade, windowReport, type Kind, type Sample,
   type QualityPolicy, type Verdict } from "./quality";
 import { mentionsForeignCheckout } from "./checkout";
@@ -723,7 +723,12 @@ module.routes.set("contact.reply", { ...replyRoute, run(space, command, approved
       if (!page || id !== settings.playbook) return refuse("Expected a readable current playbook source.");
     }
   }
-  return replyRoute.run(space, command, approved);
+  const outcome = replyRoute.run(space, command, approved);
+  if ("held" in outcome && (command.input as { text: string }).text.includes("{checkout}")) {
+    const { text } = outcome.events[0].data as { text: string };
+    return { ...outcome, display: { text } };
+  }
+  return outcome;
 } });
 function seatHolder(space: Space, seat: string) {
   return (space.read({ stream: "seat:" + seat })[0]?.data as { holder?: string } | undefined)?.holder;
@@ -757,7 +762,7 @@ module.routes.set("contact.takeover", { ...takeover, run(space, command, approve
 } });
 const queries = new Map<string, ProjectionQuery>();
 queries.set("contact.conversation", { schema: object(key), permission: "contact.conversation", outputSchema: {},
-  subject: input => ({ type: "contact.reply", path: ["id"], value: String(input.id) }),
+  subject: input => ({ module: "contact", id: String(input.id) }),
   run: (space, input) => rebuild(space, conversations).get(String(input.id)) ?? null });
 queries.set("contact.queue", { schema: object({}), permission: "contact.queue", outputSchema: { type: "array" },
   run(space) {
@@ -832,4 +837,12 @@ queries.set("contact.report", { schema: object({}), permission: "contact.report"
   });
   return { states, escalations, sweepEscalations, waitingMs, quality };
 } });
-export const contact = { ...module, projections: { conversations, policy, holds, samples }, queries };
+function agentMayRead(space: Space, actor: Actor, principal: string | null, id: string) {
+  const settings = rebuild(space, policy);
+  const row = rebuild(space, conversations).get(id);
+  if (!settings || row?.state !== "open" || row.holder || row.needsPerson || row.handover ||
+      !row.messages.some(m => m.direction === "in" && m.asked === undefined)) return false;
+  return mandatePermitsField(space, actor.id, principal, { seat: settings.seat, task: settings.task,
+    type: "contact.reply", field: "id", value: id });
+}
+export const contact = { ...module, agentMayRead, projections: { conversations, policy, holds, samples }, queries };

@@ -225,13 +225,14 @@ erp.queries.set("erp.openrequests", { ...allRequests, permission: "erp.openreque
   return new Map([...rows].filter(([, row]) => row.remaining > 0));
 } });
 erp.queries.set("erp.conversationopenrequests", { permission: "erp.conversationopenrequests",
-  subject: input => ({ type: "contact.reply", path: ["id"], value: String(input.conversation) }),
+  subject: input => ({ module: "contact", id: String(input.conversation) }),
   schema: object({ conversation: string }), outputSchema: { type: "object" }, run(space, { conversation }) {
     if (typeof conversation !== "string") return new Map();
     const party = rebuild(space, crm.projections.conversations).get(conversation)?.party;
     return new Map([...rebuild(space, requests)].filter(([, row]) => row.party === party && row.remaining > 0));
   } });
-erp.queries.set("erp.partyopenrequests", { permission: "erp.partyopenrequests", schema: object({ party: string }),
+erp.queries.set("erp.partyopenrequests", { refuseAgents: true, permission: "erp.partyopenrequests",
+  schema: object({ party: string }),
   outputSchema: { type: "object" }, run(space, { party }) {
     return new Map([...rebuild(space, requests)].filter(([, row]) => row.party === party && row.remaining > 0));
   } });

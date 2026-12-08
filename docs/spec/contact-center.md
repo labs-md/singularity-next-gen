@@ -221,15 +221,32 @@ them belong to a userspace and stay private.
 ### Contact worker grants in event-services
 
 The desk worker reads `contact.conversation`. Both this view and `erp.conversationopenrequests` use the CRM
-conversation ID as their subject, matched to the signed `contact.reply` grant's exact `id` condition.
+conversation ID as their subject. Contact allows the agent holding the configured seat to read an open conversation
+with an unclassified inbound message while it awaits the worker. The configured task must be live. A pending handover,
+a conversation with a person, or resolution ends access. A reply classifies the pending messages and ends access until
+another inbound message awaits the worker.
+
+The acting principal must have signed a current mandate on that seat with a positive-count `contact.reply` grant.
+Every condition on the reply's `id` must admit this conversation. A general grant covers all awaiting conversations.
+Conditions on other fields and daily usage apply when executing commands. Reads spend no budget. The signing key,
+delegation, approval and reply authority must remain current and a mandate intent must remain active.
+
+Two customers awaiting the same worker are both readable by that identity. The worker driver isolates a model turn
+by supplying one conversation in the task and exposing only proposal tools. The model has no conversation lookup tool.
+Agents see only conversation IDs and party IDs in `crm.conversations`. The staff view `erp.partyopenrequests`
+refuses agent callers, including those delegated that query.
+
 The ERP view resolves the party from that conversation. The deposit flow grants no ERP view. A reply containing
 `{checkout}` requires exactly one outstanding request for the conversation's customer and a link on that request.
 Contact substitutes its URL at decision time and checks the resulting text for another customer's checkout.
+For a held reply, `gate.held` includes the expanded preview in `display.text`. The person signs the command with
+the placeholder. On release Contact expands it again using the same customer's current request and link. Release
+fails if there is no longer exactly one open request with a link.
 
 The other desk reads are `page.read` for shared playbook pages under page visibility rules and `context.boot` for
 the caller's permission-filtered boot card. The desk also receives `contact.reply`, `contact.resolve`,
-`contact.escalate` and `quote.send`, plus `booking.confirm` in booking rehearsals. The reply mandate names one
-conversation. The deposit version also names one inbound message and permits one reply. Booking grants name the
+`contact.escalate` and `quote.send`, plus `booking.confirm` in booking rehearsals. Each per-persona rehearsal mandate
+names one conversation. The deposit version also names one inbound message and permits one reply. Booking grants name the
 booking ID, and quote grants can limit amounts. Neither authorizes a conversation read.
 
 The quote worker has at most `context.boot` for reads. The sales steward receives commands only. The quality

@@ -190,8 +190,9 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       release = seat && coverage(space, command, seat);
       if (!release && seat?.uncovered === "refuse") return refuse("outside_mandate", "No active mandate covers this command.");
       if (!release) {
-        space.append({ type: "gate.held", stream, v: 1, actor, principal, intent: { id: command.intent!.id, v: intent!.version },
-          command: command.id, data: { command } }, { [stream]: 0 });
+        const data = outcome.display ? { command, display: outcome.display } : { command };
+        space.append({ type: "gate.held", stream, v: outcome.display ? 2 : 1, actor, principal,
+          intent: { id: command.intent!.id, v: intent!.version }, command: command.id, data }, { [stream]: 0 });
         return { status: "held" };
       }
       outcome = owned!.route.run(space, command, true);

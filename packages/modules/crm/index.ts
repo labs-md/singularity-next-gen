@@ -102,6 +102,7 @@ export const crm = defineModule({
 const conversationView = crm.queries.get("crm.conversations")!;
 crm.queries.set("crm.conversations", { ...conversationView, run(space, input, actor, principal) {
   const rows = conversationView.run(space, input, actor, principal) as Map<string, Conversation>;
+  if (actor.kind === "agent") return new Map([...rows].map(([id, row]) => [id, { id, party: row.party }]));
   const records = kernelRecords(space);
   const allowed = actor.kind === "person" ? records.personPermits(actor.id, "contact.conversation")
     : principal !== null && records.delegationPermits(actor.id, principal, "contact.conversation");
