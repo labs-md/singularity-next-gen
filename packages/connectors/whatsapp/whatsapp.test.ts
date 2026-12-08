@@ -357,3 +357,18 @@ test("a slightly future inbound timestamp permits an immediate reply", async () 
   expect(calls).toHaveLength(1);
   expect(kernel.space.eventsOfType("contact.undelivered")).toHaveLength(0);
 });
+
+test("a malformed status opens no conversation and only warns", async () => {
+  const handler = webhook(config, port);
+  expect((await post(body)).status).toBe(200);
+  const payload = batch({ statuses: [{ recipient_id: "100000", recipient_user_id: "US.X" }] });
+  const warning = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    const response = await handler(new Request("https://fixture.invalid/", { method: "POST", body: payload,
+      headers: { "X-Hub-Signature-256": sign(payload) } }));
+    expect(response.status).toBe(200);
+    expect(received()).toHaveLength(1);
+    expect(kernel.space.eventsOfType("party.created")).toHaveLength(1);
+    expect(warning.mock.calls).toEqual([["WhatsApp webhook contains an unidentifiable update."]]);
+  } finally { warning.mockRestore(); }
+});

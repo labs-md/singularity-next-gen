@@ -29,7 +29,8 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
     const broad = cap.some(p => !channelCap.includes(p));
     if (broad && !warnedBroad) warn("Narrow the " + name + " connector delegation to " + channelCap.join(", ") + ".");
     warnedBroad = broad;
-    if (required.some(p => kernel.checkPermission(actor, principal, p))) throw new Error("Invalid channel delegation.");
+    const denied = required.some(p => kernel.checkPermission(actor, principal, p) !== undefined);
+    if (denied) throw new Error("Invalid channel delegation.");
     return { caller: { actor, principal }, intent: { id: policy.intent.id } };
   }
   async function command(type: string, input: unknown) {

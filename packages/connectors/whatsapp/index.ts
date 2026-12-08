@@ -50,12 +50,11 @@ async function consume(update: Update, port: Port, warn: () => void) {
   }
   for (const raw of list(update.statuses)) {
     const s = raw as Partial<Status> | null;
-    const sender = identifier(s?.recipient_user_id) ?? identifier(s?.recipient_id);
     try {
-      if (!s || !identifier(s.id) || !identifier(s.status)) {
-        if (sender) await note(sender, raw);
-        else warn();
-      } else if (["sent", "delivered", "read", "failed"].includes(s.status!)) {
+      // A status describes a message we sent, not one from the customer: an unreadable one is reported, never
+      // turned into a customer note (that would open a conversation the customer never started).
+      if (!s || !identifier(s.id) || !identifier(s.status)) warn();
+      else if (["sent", "delivered", "read", "failed"].includes(s.status!)) {
         await port.status({ status: s.status as Outcome["status"], external: s.id,
           ...(s.status === "failed" && { reason: reason(s.errors?.[0]?.code, "delivery_failed") }) },
         Number(identifier(s.biz_opaque_callback_data)));

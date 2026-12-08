@@ -142,8 +142,11 @@ the service environment to their absolute paths, then restart the service after 
 Configure the contact policy, worker mandate, handover role and deadline connector as described in the
 [contact specification](spec/contact-center.md). Register `whatsapp` with kind `connector`. The person who
 configured Contact grants it exactly `party.create`, `conversation.open`, `contact.receive` and `contact.delivery`.
-Revoking this delegation stops the channel. People must handle its customers until service is restored.
-Inbound deliveries request a retry. Released replies remain pending if the connector cannot record their failure.
+Revoking this delegation stops the channel. People must handle its customers until service is restored:
+conversations already received stay in the contact queue and can be taken over as usual. New messages are not
+recorded; Meta holds and retries them for up to 7 days, so answer urgent customers in the WhatsApp Business app or by
+phone. Released replies stay pending and are sent when the delegation is restored if the customer's last message is
+less than 24 hours old; otherwise the conversation goes to a person.
 The service reports the outage at startup or detection and daily while it persists.
 Expose GET and POST on `/connectors/whatsapp/webhook` through a public HTTPS reverse proxy with a trusted certificate.
 Keep other operations private. Disable request body, header and query-string logging at the proxy.
