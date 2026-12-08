@@ -1,5 +1,5 @@
 import { createPrivateKey, createPublicKey, sign } from "node:crypto";
-import { approvalDigest, type Command } from "@singularity/kernel";
+import { approvalDigest, mandateDigest, type Mandate, type Command } from "@singularity/kernel";
 import { random } from "./random";
 
 export function personKey(seed: number, name: string, device = "simulated") {
@@ -12,6 +12,9 @@ export function personKey(seed: number, name: string, device = "simulated") {
 
   return {
     registration: { id: name, device, publicKey },
+    mandate(space: string, mandate: Mandate) {
+      return { device, signature: sign(null, mandateDigest(space, name, device, mandate), key).toString("base64") };
+    },
     proof(space: string, command: Command) {
       return { device, held: command.id, signature: sign(null, approvalDigest(space, command), key).toString("base64") };
     },

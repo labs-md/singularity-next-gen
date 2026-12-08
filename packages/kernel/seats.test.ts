@@ -438,3 +438,81 @@ test("a person can narrow or release current claims without resetting evidence o
   expect(await activate()).toHaveProperty("code", "insufficient_evidence");
   expect(await change(1, worker)).toHaveProperty("code", "task_restricted");
 });
+
+test("a report-activated seat refuses uncovered live borders", async () => {
+  await shadow({ activation: "report", uncovered: "refuse" });
+  expect(await activate()).toHaveProperty("code", "insufficient_evidence");
+  const report = { address: "report:first", sha256: "a".repeat(64) };
+  expect(await send("seat.activate", { ...selection, report }, worker)).toHaveProperty("code", "outside_role");
+  expect(await send("seat.activate", { ...selection, report: { ...report, sha256: "bad" } })).toHaveProperty("code", "invalid_input");
+  expect(await send("seat.activate", { ...selection, report })).toHaveProperty("status", "accepted");
+  expect(await change(11, worker)).toHaveProperty("code", "outside_mandate");
+});
+
+test("signed scope, version, UTC limits and revocation govern releases", async () => {
+  const { personKey } = await import("../sim/keys");
+  const key = personKey(1, "owner");
+  const mandate = { id: "m", version: 1, seat: "desk", intents: ["i"], expiresAt: "1970-01-03T00:00:00.000Z",
+    grants: [{ type: selection.task, conditions: [{ path: [], op: "lte", value: 13 }], count: 2, sum: { path: [], max: 24 } }] };
+  const grant = (space = "space", content = mandate) => ({ mandate: content, ...key.mandate(space, content) });
+  await shadow({ activation: "report" });
+  await send("seat.activate", { ...selection, report: { address: "report:a", sha256: "a".repeat(64) } });
+  await send("identity.registerkey", key.registration);
+  const hold = { id: "pending", type: selection.task, actor: worker, principal: person.id, input: 11, expects: {}, intent: { id: "i" } };
+  expect(await kernel.intake(hold)).toHaveProperty("status", "held");
+  const altered = { ...grant(), mandate: { ...mandate, grants: [{ ...mandate.grants[0], count: 99 }] } };
+  expect(await send("mandate.grant", altered)).toHaveProperty("code", "approval_invalid");
+  for (const g of [{ ...mandate.grants[0], count: -1 }, { ...mandate.grants[0], sum: { path: [], max: 0.5 } }]) {
+    expect(await send("mandate.grant", grant("space", { ...mandate, grants: [g] }))).toHaveProperty("code", "invalid_input");
+  }
+  expect(await send("mandate.grant", grant("another"))).toHaveProperty("code", "approval_invalid");
+  await send("delegation.grant", { agent: "worker", principal: "owner", cap: [selection.task, "mandate.grant", "mandate.revoke"] });
+  expect(await send("mandate.grant", grant(), worker)).toHaveProperty("code", "outside_role");
+  expect(await send("mandate.grant", grant())).toHaveProperty("status", "accepted");
+  expect(await send("mandate.grant", grant())).toHaveProperty("code", "stale");
+  expect(await kernel.intake(hold)).toHaveProperty("status", "held");
+  expect(await change(14, worker)).toHaveProperty("status", "held");
+  const route = facts.routes.get(selection.task)!;
+  const original = route.run;
+  try {
+    route.run = (space, command, approved) => approved ? { refusal: "Closed at release." } : original(space, command);
+    expect(await change(11, worker)).toHaveProperty("code", "refused_by_module");
+    expect(kernel.space.eventsOfType("gate.released")).toHaveLength(0);
+  } finally { route.run = original; }
+  const attempt = { ...hold, input: 12, id: "covered" };
+  const allowed = await kernel.intake(attempt);
+  expect(allowed).toMatchObject({ status: "accepted", events: [expect.objectContaining({ type: "gate.released", data:
+    expect.objectContaining({ id: "m", version: 1, amount: 12 }) }), expect.objectContaining({ type: "fact.changed" }), expect.objectContaining({ type: "seat.used" })] });
+  expect(await kernel.intake(attempt)).toEqual(allowed);
+  const { mandateUsage } = await import("./index");
+  expect(mandateUsage(kernel.space)).toMatchObject([{ count: 1, sum: 12 }]);
+  expect(await change(13, worker)).toHaveProperty("status", "held");
+  expect(await change(12, worker)).toHaveProperty("status", "accepted");
+  expect(await change(11, worker)).toHaveProperty("status", "held");
+  day++;
+  expect(await change(11, worker)).toHaveProperty("status", "accepted");
+  expect(await send("mandate.revoke", { id: "m", version: 1 }, worker)).toHaveProperty("code", "outside_role");
+  expect(await send("mandate.revoke", { id: "m", version: 1 })).toHaveProperty("status", "accepted");
+  expect(await change(11, worker)).toHaveProperty("status", "held");
+  expect(await send("mandate.grant", grant())).toHaveProperty("code", "stale");
+  expect(await send("mandate.grant", grant("space", { ...mandate, version: 2 }))).toHaveProperty("status", "accepted");
+  await send("identity.register", { id: "backup", kind: "person" });
+  await send("identity.assign", { id: "backup", roles: ["owner"] });
+  await send("role.set", { id: "limited", permits: [selection.task] });
+  await send("identity.assign", { id: "owner", roles: ["limited"] });
+  expect(await change(11, worker)).toHaveProperty("status", "held");
+  await send("identity.assign", { id: "owner", roles: ["owner"] }, { id: "backup", kind: "person" });
+  day++;
+  expect(await change(11, worker)).toHaveProperty("status", "held");
+  day--;
+  expect(await send("mandate.grant", grant("space", { ...mandate, version: 3, expiresAt: "1970-01-06T00:00:00.000Z" }))).toHaveProperty("status", "accepted");
+  await send("delegation.grant", { agent: "worker", principal: "owner", cap: [selection.task] });
+  expect(await change(11, worker)).toHaveProperty("status", "held");
+  expect(await send("mandate.grant", grant("space", { ...mandate, version: 4, expiresAt: "1970-01-06T00:00:00.000Z" }))).toHaveProperty("status", "accepted");
+  expect(await change(11, worker)).toHaveProperty("status", "accepted");
+  await send("identity.revokekey", { id: "owner", device: key.registration.device });
+  await send("identity.registerkey", key.registration);
+  expect(await change(11, worker)).toHaveProperty("status", "held");
+  await send("intent.retire", { id: "i" });
+  expect(await change(11, worker)).toHaveProperty("code", "intent_inactive");
+});

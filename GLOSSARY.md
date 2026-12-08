@@ -22,6 +22,8 @@
 
 **Driver.** An implementation of a kernel contract that can be swapped, such as a worker harness, a connector or the context fabric.
 
+**Evaluation evidence.** An external report identified by address and SHA-256 digest. A person can cite it to activate a task on a seat configured for report evidence.
+
 **Event.** A fact that happened, recorded in the log. Events are never changed.
 
 **Event log.** The append-only record of all events in a space. The source of truth.
@@ -65,6 +67,8 @@
 **Simulator.** The kernel and modules running on a copy of the log, with replayed and invented events.
 
 **Space.** One business, person or project, with its own intents, log and permissions.
+
+**Standing mandate.** A person’s signed advance approval for a live seat. It names the intents, command types, input conditions, daily limits and expiry. Each release records the signed version.
 
 **Steward.** A seat that holds an area, its intents, a budget and its channels, and turns intent into commands. A bot or a person can hold it.
 

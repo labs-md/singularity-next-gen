@@ -1,3 +1,4 @@
+import { coverage, mandateCommands, manageMandate } from "./mandates";
 import { reservedStream, seatCommands, seatControl } from "./seats";
 import { administer, AdministrationRefusal, type AdministrationCommand } from "./administration";
 import { EventCatalog } from "./catalog";
@@ -9,7 +10,7 @@ import { kernelRecords, registerKernelRecords } from "./records";
 import { openSpace, StreamConflict, type Event, type SpaceOptions } from "./space";
 
 export type RefusalCode = "actor_unknown" | "not_delegated" | "outside_role" | "outside_cap" |
-  "space_busy" | "budget_exhausted" | "task_restricted" | "insufficient_evidence" | "approval_invalid" | "gate_closed" | "intent_inactive" | "stale" | "module_unknown" | "invalid_input" | "refused_by_module";
+  "space_busy" | "outside_mandate" | "budget_exhausted" | "task_restricted" | "insufficient_evidence" | "approval_invalid" | "gate_closed" | "intent_inactive" | "stale" | "module_unknown" | "invalid_input" | "refused_by_module";
 export type CommandResult = { status: "accepted"; events: Event[]; token?: string } | { status: "held" } |
   { status: "refused"; code: RefusalCode; message: string };
 
@@ -44,7 +45,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       }
     }
     for (const [type, route] of module.routes) {
-      if (routes.has(type) || seatCommands.has(type) || isAdministration(type) || credentialCommands.has(type) || type === "gate.approve") throw new Error("Duplicate command type " + type);
+      if (routes.has(type) || mandateCommands.has(type) || seatCommands.has(type) || isAdministration(type) || credentialCommands.has(type) || type === "gate.approve") throw new Error("Duplicate command type " + type);
       routes.set(type, { module, route });
     }
   }
@@ -115,7 +116,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
       if (actual !== expected) return refuse("stale", new StreamConflict(stream, expected, actual).message);
     }
     const owned = routes.get(type);
-    if (!owned && !seatCommands.has(type) && !admin && type !== "gate.approve") return refuse("module_unknown", "No module owns this command.");
+    if (!owned && !mandateCommands.has(type) && !seatCommands.has(type) && !admin && type !== "gate.approve") return refuse("module_unknown", "No module owns this command.");
     const schema = commands.get(type)!;
     if (typeof command.id !== "string" || !command.id.trim()) return refuse("invalid_input", "Expected a command id.");
     try { validate(schema, command.input, "input"); }
@@ -158,6 +159,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
         throw error;
       }
     }
+    if (mandateCommands.has(type)) return manageMandate(space, command, intent!.version);
     const seats = seatControl(space, records, command, intent!.version);
     if (seatCommands.has(type)) return seats.manage(routes);
     const stream = gateStream(command.id);
@@ -176,22 +178,35 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
         typeof command.task.type !== "string" || typeof command.task.caseId !== "string")) return refuse("invalid_input", "Invalid task reference.");
     const taskDecision = seats.decide(owned!.route, approved, routes);
     if (taskDecision && typeof taskDecision !== "function") return taskDecision;
-    const outcome = owned!.route.run(space, command, approved);
+    let outcome = owned!.route.run(space, command, approved);
     if ("refusal" in outcome) return refuse("refused_by_module", outcome.refusal);
     const restriction = seats.restrictEffects(outcome.events);
     if (restriction) return restriction;
+    let release: ReturnType<typeof coverage>;
     if ("held" in outcome) {
       if (approved) throw new Error("Approved command was held again");
-      space.append({ type: "gate.held", stream, v: 1, actor, principal, intent: { id: command.intent!.id, v: intent!.version },
-        command: command.id, data: { command } }, { [stream]: 0 });
-      return { status: "held" };
+      const seat = seats.liveSeat;
+      release = seat && coverage(space, command, seat);
+      if (!release && seat?.uncovered === "refuse") return refuse("outside_mandate", "No active mandate covers this command.");
+      if (!release) {
+        space.append({ type: "gate.held", stream, v: 1, actor, principal, intent: { id: command.intent!.id, v: intent!.version },
+          command: command.id, data: { command } }, { [stream]: 0 });
+        return { status: "held" };
+      }
+      outcome = owned!.route.run(space, command, true);
+      if ("refusal" in outcome) return refuse("refused_by_module", outcome.refusal);
+      if ("held" in outcome) throw new Error("Approved command was held again");
+      const denied = seats.restrictEffects(outcome.events);
+      if (denied) return denied;
     }
     const events = outcome.events.map(event => {
       if (!Object.hasOwn(owned!.module.events, event.type)) throw new Error("Module does not own event " + event.type);
       if (reservedStream.test(event.stream)) throw new Error("Reserved kernel stream");
       return { ...event, actor, principal, intent: { id: command.intent!.id, v: intent!.version }, command: command.id };
     });
-    const committed = space.appendBatch(events, expects);
+    const batch = release ? [{ type: "gate.released", v: 1, data: release, stream, actor, principal,
+      intent: { id: command.intent!.id, v: intent!.version }, command: command.id }, ...events] : events;
+    const committed = space.appendBatch(batch, expects);
     if (taskDecision) committed.push(taskDecision());
     return { status: "accepted", events: committed };
   }
@@ -296,7 +311,7 @@ export function openKernel(path: string, modules: readonly KernelModule[], optio
     return decide(command, verified, wait);
   }
 
-  const commands = new Map(credentialCommands);
+  const commands = new Map([...credentialCommands, ...mandateCommands]);
   for (const [name, schema] of seatCommands) commands.set(name, schema);
   for (const [name, properties] of Object.entries(administration)) commands.set(name, { type: "object", properties });
   commands.set("gate.approve", approvalSchema);

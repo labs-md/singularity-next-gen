@@ -1,4 +1,5 @@
-import { seatFields } from "./seats";
+import { mandateFields } from "./mandates";
+import { seatFields, seatV2 } from "./seats";
 import type { EventCatalog } from "./catalog";
 import type { Schema } from "./json";
 import type { Actor, Space } from "./space";
@@ -31,7 +32,7 @@ const credentialIssued: Schema = { type: "object", properties: {
 const strings: Schema = { type: "array", items: string };
 const intentFields = { goal: string, why: string, check: string, owner: string, whatWouldChange: string };
 const fields = {
-  ...seatFields,
+  ...seatFields, ...mandateFields,
   "gate.held": { command: { type: "json" } },
   "gate.approved": { device: string, signature: string },
   "gate.refused": { code: string },
@@ -55,6 +56,9 @@ export function registerKernelRecords(catalog: EventCatalog) {
   for (const [type, properties] of Object.entries(fields)) {
     catalog.register({ type, v: 1, schema: { type: "object", properties },
       producer: "kernel", consumers: ["kernel"], owner: "kernel" });
+  }
+  for (const [type, schema] of Object.entries(seatV2)) {
+    catalog.register({ type, v: 2, schema, upcast: data => data, producer: "kernel", consumers: ["kernel"], owner: "kernel" });
   }
 }
 

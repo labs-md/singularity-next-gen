@@ -12,14 +12,21 @@ const strings = { type: "array", items: string } as const;
 const task = { type: "object", properties: { type: string, mode: { type: "enum", values: ["manual", "shadow"] }, streams: strings, streamPrefixes: strings, alternatives: strings }, optional: ["streams", "streamPrefixes", "alternatives"] } as const;
 const definition = { id: string, area: string, intents: strings, budget: number, holder: string,
   tasks: { type: "array", items: task }, minCases: number, minAgreement: number } as const;
+const policy = { activation: { type: "enum", values: ["shadow", "report"] }, uncovered: { type: "enum", values: ["hold", "refuse"] } } as const;
+const reportSchema = { type: "object", properties: { address: string, sha256: string } } as const;
 const selection = { id: string, task: string };
 const narrowing = { ...selection, streams: strings, streamPrefixes: strings };
 export const seatCommands = new Map<string, Schema>([
-  ["seat.create", { type: "object", properties: definition, optional: ["minCases", "minAgreement"] }],
+  ["seat.create", { type: "object", properties: { ...definition, ...policy }, optional: ["minCases", "minAgreement", "activation", "uncovered"] }],
   ["seat.narrow", { type: "object", properties: narrowing }],
   ["seat.close", { type: "object", properties: { ...selection, caseId: string, reason: string } }],
-  ...["seat.shadow", "seat.activate"].map((type): [string, Schema] => [type, { type: "object", properties: selection }]),
+  ["seat.shadow", { type: "object", properties: selection }],
+  ["seat.activate", { type: "object", properties: { ...selection, report: reportSchema }, optional: ["report"] }],
 ]);
+export const seatV2 = {
+  "seat.created": { type: "object", properties: { ...definition, ...policy }, optional: ["activation", "uncovered"] },
+  "seat.activated": { type: "object", properties: { ...selection, report: reportSchema }, optional: ["report"] },
+} satisfies Record<string, Schema>;
 export const seatFields = {
   "seat.narrowed": narrowing,
   "seat.used": { task: string }, "seat.created": definition, "seat.bound": selection, "seat.shadowed": selection, "seat.activated": selection,
@@ -27,15 +34,15 @@ export const seatFields = {
   "shadow.closed": { ...selection, caseId: string, reason: string },
   "shadow.compared": { task: string, caseId: string, matched: flag, differences: json, wrongBorder: flag },
 };
-type Definition = { id: string; area: string; holder: string; intents: string[]; budget: number;
+export type SeatDefinition = { activation?: "report" | "shadow"; uncovered?: "hold" | "refuse"; id: string; area: string; holder: string; intents: string[]; budget: number;
   tasks: { type: string; alternatives?: string[]; streams?: string[]; streamPrefixes?: string[]; mode: "manual" | "shadow" }[]; minCases: number; minAgreement: number };
-function commandTypes(task: Definition["tasks"][number]) {
+function commandTypes(task: SeatDefinition["tasks"][number]) {
   return [task.type, ...(task.alternatives ?? [])];
 }
-function taskMayHold(task: Definition["tasks"][number], routes: ReadonlyMap<string, { route: ModuleRoute }>) {
+function taskMayHold(task: SeatDefinition["tasks"][number], routes: ReadonlyMap<string, { route: ModuleRoute }>) {
   return commandTypes(task).some(type => routes.get(type)?.route.mayHold !== false);
 }
-export const reservedStream = /^(identity|role|delegation|intent|gate|credential|seat|seat-binding):/;
+export const reservedStream = /^(identity|role|delegation|intent|gate|credential|seat|seat-binding|mandate):/;
 type StreamClaims = { streams?: string[]; streamPrefixes?: string[] };
 function claims(task: StreamClaims) {
   return [
@@ -47,7 +54,7 @@ type Claim = ReturnType<typeof claims>[number];
 function covers(claim: Claim, stream: string) {
   return claim.prefix ? stream.startsWith(claim.name) : stream === claim.name;
 }
-function currentClaims(task: Definition["tasks"][number], changes: Event[]) {
+function currentClaims(task: SeatDefinition["tasks"][number], changes: Event[]) {
   const latest = changes.findLast(e => (e.data as { task: string }).task === task.type);
   return claims(latest ? latest.data as StreamClaims : task);
 }
@@ -60,7 +67,7 @@ function validateClaims(next: Claim[], existing: Claim[]) {
     existing.push(claim);
   }
 }
-type SeatInput = Omit<Definition, "minCases" | "minAgreement"> & { minCases?: number; minAgreement?: number };
+type SeatInput = Omit<SeatDefinition, "minCases" | "minAgreement"> & { minCases?: number; minAgreement?: number };
 type Case = { caseId: string };
 const binding = (holder: string, task: string) => "seat-binding:" + JSON.stringify([holder, task]);
 function invalid(message: string): CommandResult { return { status: "refused", code: "invalid_input", message }; }
@@ -75,14 +82,14 @@ function usage(events: Event[], period: string) {
 export function seatUsage(space: Space) {
   const period = budgetPeriod(space);
   return space.eventsOfType("seat.created").map(event => {
-    const { id, budget } = event.data as Definition;
+    const { id, budget } = event.data as SeatDefinition;
     return { id, budget, period, used: usage(space.read({ stream: event.stream }), period) };
   });
 }
 export function seatControl(space: Space, records: ReturnType<typeof kernelRecords>, command: Command, version: number) {
   const { actor, principal } = command;
   function record(stream: string, type: string, data: unknown) {
-    return space.append({ stream, type, v: 1, data, actor, principal,
+    return space.append({ stream, type, v: Object.hasOwn(seatV2, type) ? 2 : 1, data, actor, principal,
       intent: { id: command.intent!.id, v: version }, command: command.id }, {});
   }
   function manage(routes: ReadonlyMap<string, { route: ModuleRoute }>): CommandResult {
@@ -101,7 +108,7 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
           types.some(type => !routes.has(type) || space.streamVersion(binding(seat.holder, type)))) return invalid("Unknown or conflicting seat task.");
       const existing = space.eventsOfType("seat.created").flatMap(e => {
         const changes = space.read({ stream: e.stream }).filter(event => event.type === "seat.narrowed");
-        return (e.data as Definition).tasks.flatMap(task => currentClaims(task, changes));
+        return (e.data as SeatDefinition).tasks.flatMap(task => currentClaims(task, changes));
       });
       const error = validateClaims(seat.tasks.flatMap(claims), existing);
       if (error) return error;
@@ -130,6 +137,13 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
       return { status: "accepted", events: [record(stream, "shadow.closed", { id, task, caseId, reason })] };
     }
     if (command.type !== "seat.activate" || state.mode !== "shadow") return invalid("Unexpected task mode.");
+    const { report } = command.input as { report?: { address: string; sha256: string } };
+    if (state.definition.activation === "report") {
+      if (!report) return { status: "refused", code: "insufficient_evidence", message: "Expected an evaluation report." };
+      if (report.address.length > 2048 || !/^[A-Za-z0-9][\x21-\x7e]*$/.test(report.address) || /^data:/i.test(report.address) || !/^[a-f0-9]{64}$/.test(report.sha256)) return invalid("Invalid evaluation report reference.");
+      return { status: "accepted", events: [record(stream, "seat.activated", { id, task, report })] };
+    }
+    if (report) return invalid("This seat requires shadow cases.");
     const proposals = state.window.filter(e => e.type === "shadow.proposed");
     // A wrong border proposal counts until a person starts a new window with seat.shadow. An
     // intent change restarts agreement, but it must never erase a wrong border proposal.
@@ -151,7 +165,7 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
   }
   function taskState(id: string, name: string, byCommand = false) {
     const events = space.read({ stream: "seat:" + id });
-    const definition = events[0]?.data as Definition | undefined;
+    const definition = events[0]?.data as SeatDefinition | undefined;
     const initial = definition?.tasks.find(t => byCommand ? commandTypes(t).includes(name) : t.type === name);
     if (!definition || !initial) return;
     const type = initial.type;
@@ -171,6 +185,7 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
     return events.length === 1 && prior.type === "shadow.proposed" && prior.principal === actor.id &&
       prior.intent?.id === command.intent!.id && prior.intent.v === version;
   }
+  let liveSeat: SeatDefinition | undefined;
   function decide(route: ModuleRoute, approved: boolean, routes: ReadonlyMap<string, { route: ModuleRoute }>): CommandResult | (() => Event) | undefined {
     const ref = command.task;
     if (!ref && actor.kind === "person") return;
@@ -201,7 +216,10 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
       return { status: "refused", code: "budget_exhausted", message: "The seat has spent its daily budget." };
     }
     if (state.mode !== "shadow" && !prior) {
-      if (actor.kind !== "person") return () => record("seat:" + id, "seat.used", { task: type });
+      if (actor.kind !== "person") {
+        liveSeat = state.definition;
+        return () => record("seat:" + id, "seat.used", { task: type });
+      }
       return;
     }
     if (state.mode === "live" && prior && actor.kind !== "person") return invalid("This case already has a proposal.");
@@ -235,7 +253,7 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
   function restrictEffects(events: readonly { stream: string }[]): CommandResult | undefined {
     if (actor.kind === "person") return;
     for (const event of space.eventsOfType("seat.created")) {
-      const seat = event.data as Definition;
+      const seat = event.data as SeatDefinition;
       const changes = space.read({ stream: event.stream }).filter(e => e.type === "seat.narrowed");
       for (const task of seat.tasks) {
         if (!currentClaims(task, changes).some(claim => events.some(event => covers(claim, event.stream)))) continue;
@@ -245,5 +263,5 @@ export function seatControl(space: Space, records: ReturnType<typeof kernelRecor
       }
     }
   }
-  return { manage, decide, restrictEffects };
+  return { manage, decide, restrictEffects, get liveSeat() { return liveSeat; } };
 }

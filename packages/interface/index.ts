@@ -1,4 +1,4 @@
-import { expired, seatUsage, isObject, validate, type Actor, type Command, type openKernel, type Schema } from "@singularity/kernel";
+import { expired, mandateUsage, seatUsage, isObject, validate, type Actor, type Command, type openKernel, type Schema } from "@singularity/kernel";
 import { commandInput, commandResult, credentialResult, jsonSchema, object, refusal, type JsonSchema } from "./schema";
 import { createDriver, SpaceContext } from "@singularity/context";
 
@@ -102,6 +102,7 @@ export function operations(kernel: Kernel, currentIntent?: (caller: Caller) => s
     () => kernel.space.verifyLog());
   read("kernel.catalog", "kernel.catalog", "List the registered event schemas.", empty, list,
     () => kernel.space.catalog.entries().map(({ upcast, ...entry }) => entry));
+  read("mandate.usage", "mandate.usage", "Read daily usage against each signed limit.", empty, list, () => mandateUsage(kernel.space));
   read("seat.usage", "seat.usage", "Read the daily budget and usage for each seat.", empty, list, () => seatUsage(kernel.space));
   read("gate.held", "gate.held", "List commands still waiting for approval.", empty, list, () => {
     const held = new Map<string, { space: string; spaceId: string; command: Command }>();

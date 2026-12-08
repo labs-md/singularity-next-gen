@@ -5,6 +5,7 @@ export * from "./records";
 export * from "./administration";
 export * from "./modules";
 export * from "./intake";
+export { mandateDigest, mandateUsage, type Mandate } from "./mandates";
 export { seatUsage } from "./seats";
 export { approvalDigest, expired, gateStream, type ApprovalProof } from "./gate";
 export type * from "./worker";
