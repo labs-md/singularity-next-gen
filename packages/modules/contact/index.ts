@@ -2,6 +2,7 @@ import { defineModule, isObject, kernelRecords, rebuild, type Projection, type P
   type Space } from "@singularity/kernel";
 import { gradeSchema, qualityDefaults, selected, validVerdict, withGrade, windowReport, type Kind, type Sample,
   type QualityPolicy, type Verdict } from "./quality";
+import { mentionsForeignCheckout } from "./checkout";
 import { crm } from "../crm";
 import { notElapsed } from "./deadline";
 import { work } from "../work";
@@ -412,10 +413,8 @@ const module = defineModule({
           !input.text.trim() || row.needsPerson || (row.handover && input.kind !== "handover")) {
         return refuse("Conversation unavailable for reply.");
       }
-      for (const request of paymentRequests.values()) {
-        if (request.party !== row.customer && request.url && input.text.includes(request.url)) {
-          return refuse("Payment link belongs to another customer.");
-        }
+      if (mentionsForeignCheckout(input.text, row.customer, paymentRequests.values())) {
+        return refuse("Payment link belongs to another customer.");
       }
       const requests = requestCount(row, input);
       if (requests === undefined) return refuse("Classify every pending message consistently.");

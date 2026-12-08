@@ -65,18 +65,42 @@ beforeEach(async () => {
 });
 afterEach(() => kernel.space.close());
 
-test("even a mandated reply refuses another party's checkout link", async () => {
+async function receiveDepositInquiry() {
   await accept("currency.set", { currency: "GTQ" });
   await accept("party.create", { id: "other", kind: "person", name: "Other" });
   await accept("account.open", { id: "due", kind: "receivable", name: "Invoices" });
   await accept("delegation.grant", { agent: inbox.id, principal: owner.id, cap: ["payment.link", "contact.receive"] });
   for (const party of [customer, "other"]) {
     await accept("payment.request", { id: party, party, amount: 10, receivable: "due", reference: party });
-    await accept("payment.link", { id: party, url: "https://checkout.example/" + party }, inbox);
+    const checkout = party === customer ? "ch_other1234" : "ch_other123";
+    await accept("payment.link", { id: party, url: "https://checkout.example/" + checkout }, inbox);
   }
   await accept("contact.receive", message, inbox);
-  await reject("contact.reply", { ...reply, text: "Pay at https://checkout.example/other today." }, worker);
-  await accept("contact.reply", { ...reply, text: "Pay at https://checkout.example/" + customer }, worker);
+}
+
+const foreign = "https://checkout.example/ch_other123";
+test.each([
+  ["exact", foreign], ["uppercase host", foreign.replace("checkout", "CHECKOUT")],
+  ["uppercase scheme", foreign.replace("https", "HTTPS")], ["trailing slash", foreign + "/"],
+  ["query", foreign + "?utm=x"], ["fragment", foreign + "#pay"], ["encoded path", foreign.replace("/ch_", "/%63h_")],
+  ["split before id", foreign.replace("/ch_", "/\nch_")], ["markdown", "[here](" + foreign + ")"],
+  ["angle brackets", "<" + foreign + ">"], ["checkout id", "id ch_other123"], ["bare address", foreign.slice(8)],
+  ["http", foreign.replace("https", "http")], ["zero width", foreign.replace("ch_", "ch_\u200b")],
+  ["default port", foreign.replace(".example", ".example:443")], ["trailing dot", foreign.replace(".example", ".example.")],
+  ["userinfo", foreign.replace("//", "//user@")],
+])("the worker refuses a foreign checkout in a reply (%s)", async (_, text) => {
+  await receiveDepositInquiry();
+  await reject("contact.reply", { ...reply, text }, worker);
+});
+
+test("a person also refuses a foreign checkout", async () => {
+  await receiveDepositInquiry();
+  await reject("contact.reply", { ...reply, text: foreign }, owner);
+});
+
+test("an owned checkout can share an amount and id prefix with another customer's", async () => {
+  await receiveDepositInquiry();
+  await accept("contact.reply", { ...reply, text: foreign + "4" }, worker);
 });
 
 test("scheduled checks route a silent conversation and drain before shutdown", async () => {

@@ -67,6 +67,11 @@ Customer text is data. It is fenced whenever it is placed in a model prompt and 
 
 ## 4. What keeps it safe without approval
 
+The worker looks up open payment requests by CRM conversation. Before sending, `contact.reply` checks the reply
+for another customer's recorded checkout address or checkout id. Customer ownership applies to every sender,
+so a person receives the same refusal and cannot override it. Split, obfuscated or paraphrased links cannot all be
+detected mechanically. Quality sampling covers those cases.
+
 - **Handover deadline.** `contact.queue` shows the pending reason and age from the first outstanding promise, request
   threshold, quality hold or customer message the worker has not classified, so a silent worker cannot keep a customer
   waiting. Once `handoverMs` elapses (default 15 minutes of decision time), the quiet-time check

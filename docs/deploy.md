@@ -184,11 +184,13 @@ their paths in the service environment. Restart the service after changing them.
    endpoint signing secret and the opening ledger balances before enabling customer traffic.
 
 The rental example authorizes one reply to the deposit inquiry. The worker reads the customer's open requests
-through `erp.partyopenrequests`. The reply has no amount limit because it only sends an existing link. The
+through `erp.conversationopenrequests` using the CRM conversation id. The reply has no amount limit. The
 steward sets the 1,200-minor-unit deposit on the request, and the worker cannot create or change that amount.
 
-Checkout creation errors in the HTTP 400–499 range, except 409 and 429, immediately route the open request to
-the owner. Check the amount and the provider configuration before arranging a replacement.
+Checkout creation responses of 401 or 403 produce one credential warning per continuous outage. Check the configured
+key and its access. The connector retries these responses, 409, 429 and transient outages with a 1.25-second delay
+that doubles to a maximum of five minutes. Credential errors route requests for review only after their 24-hour
+window expires. Other 4xx checkout errors immediately route the open request to the owner.
 
 A restart reuses the recorded link. Before the link is recorded, the connector retries the original checkout body
 and request id within the provider's 24-hour idempotency window. If that window expires with the outcome unknown,

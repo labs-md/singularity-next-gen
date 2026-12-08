@@ -143,9 +143,10 @@ Only a delegated connector can issue `payment.receive`. The driver verifies the 
 The module keys receipts by connector identity and provider payment id. It also remembers delivery ids.
 A successful notification in the space currency, up to the remaining request and receivable balance, records
 `payment.received` and posts a debit to `clearing:<connector id>` and credit to the receivable in one decision.
-A mismatch records `payment.unmatched` and routes a reconciliation task to the owner role in that decision.
-A failed intent for a known request records `payment.failed`. An unidentifiable request also goes to the owner when
-its intent failed. The `erp.received` view includes all three outcomes.
+The first mismatch records `payment.unmatched` and routes a reconciliation task to the owner role in that decision.
+A failed intent records `payment.failed` even when its request cannot be identified. A decline alone creates no
+owner task. Later contradictory deliveries stay in the payment history under one review task per provider payment id.
+The `erp.received` view includes all three outcomes.
 
 ## 4. Identity, roles, intents and the gate
 

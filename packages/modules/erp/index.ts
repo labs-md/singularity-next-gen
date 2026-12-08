@@ -99,7 +99,12 @@ function checkPosting({ ledger, movements }: Books, input: Movement) {
 
 
 function reviewTask(tasks: ReadonlyMap<string, unknown>, item: string, definitionOfDone: string, id = item) {
-  while (tasks.has(id)) id += "-review";
+  for (const task of tasks.values()) {
+    if (typeof task === "object" && task && "item" in task && task.item === item) return { events: [] };
+  }
+  const base = id;
+  let suffix = 2;
+  while (tasks.has(id)) id = base + "-" + suffix++;
   return record("payment.reviewrouted", "task:" + id, { id, role: "owner", item, definitionOfDone });
 }
 
@@ -219,6 +224,12 @@ erp.queries.set("erp.openrequests", { ...allRequests, permission: "erp.openreque
   const rows = allRequests.run(space, input, actor, principal) as ReturnType<typeof requests.init>;
   return new Map([...rows].filter(([, row]) => row.remaining > 0));
 } });
+erp.queries.set("erp.conversationopenrequests", { permission: "erp.conversationopenrequests",
+  schema: object({ conversation: string }), outputSchema: { type: "object" }, run(space, { conversation }) {
+    if (typeof conversation !== "string") return new Map();
+    const party = rebuild(space, crm.projections.conversations).get(conversation)?.party;
+    return new Map([...rebuild(space, requests)].filter(([, row]) => row.party === party && row.remaining > 0));
+  } });
 erp.queries.set("erp.partyopenrequests", { permission: "erp.partyopenrequests", schema: object({ party: string }),
   outputSchema: { type: "object" }, run(space, { party }) {
     return new Map([...rebuild(space, requests)].filter(([, row]) => row.party === party && row.remaining > 0));

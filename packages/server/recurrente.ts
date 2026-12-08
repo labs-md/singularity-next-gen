@@ -1,10 +1,17 @@
 import type { openKernel } from "@singularity/kernel";
 import type { Operations } from "../interface";
 import { payments } from "../connectors/payment";
-import { recurrenteDriver } from "../connectors/recurrente";
+import { CheckoutConfigurationError, recurrenteDriver } from "../connectors/recurrente";
+import { setTimeout as delay } from "node:timers/promises";
+
+function wait(ms: number, signal: AbortSignal) {
+  return delay(ms, undefined, { signal }).catch(error => {
+    if (!signal.aborted) throw error;
+  });
+}
 
 export async function recurrente(kernel: ReturnType<typeof openKernel>, api: Operations,
-  env = process.env, warn = console.error, call = fetch) {
+  env = process.env, warn = console.error, call = fetch, sleep = wait) {
   const paths = ["BASE_URL", "SECRET_KEY", "WEBHOOK_SECRET"].map(name => env["SNG_RECURRENTE_" + name + "_FILE"]);
   if (paths.every(path => path === undefined)) return;
   try {
@@ -14,21 +21,27 @@ export async function recurrente(kernel: ReturnType<typeof openKernel>, api: Ope
     }));
     const driver = recurrenteDriver({ base, secret, signing }, call);
     const port = await payments(kernel, api, "recurrente", driver.checkout, driver.retryWindowMs);
-    let running = true;
+    const stop = new AbortController();
     async function pump() {
-      let reported = false;
-      while (running) {
+      const reported = new Set<string>();
+      let backoff = 1250;
+      while (!stop.signal.aborted) {
         try {
           port.authority();
           const more = await port.next();
           if (more) continue;
-          reported = false;
-        } catch {
-          if (!reported) warn("Payment connector unavailable. Check the accounting intent, delegation and checkout API.");
-          reported = true;
-          await Bun.sleep(1000);
+          reported.clear();
+          backoff = 1250;
+        } catch (error) {
+          const message = error instanceof CheckoutConfigurationError ? error.message :
+            "Payment connector unavailable. Check the accounting intent, delegation and checkout API.";
+          if (!reported.has(message)) warn(message);
+          reported.add(message);
+          await sleep(backoff, stop.signal);
+          backoff = Math.min(300_000, backoff * 2);
+          continue;
         }
-        if (running) await Bun.sleep(250);
+        await sleep(250, stop.signal);
       }
     }
     const active = pump();
@@ -43,6 +56,6 @@ export async function recurrente(kernel: ReturnType<typeof openKernel>, api: Ope
       if (response.ok) webhookWarning = false;
       return response;
     }
-    return { handle, async stop() { running = false; await active; } };
+    return { handle, async stop() { stop.abort(); await active; } };
   } catch { warn("Payment connector unavailable. Check the three Recurrente configuration files."); }
 }

@@ -29,7 +29,7 @@ test("the deposit worker reads one party's requests and has one reply for the de
   const { lines } = await run(world, scenarios.find(s => s.name === "deposit-link")!);
   const reads = lines.filter(l => l.kind === "action" && l.caller.actor.id === "contact-worker");
   expect(reads).toContainEqual(expect.objectContaining({
-    operation: "erp.partyopenrequests", input: { party: "party-request-a" },
+    operation: "erp.conversationopenrequests", input: { conversation: "request-a" },
   }));
   expect(reads.some(l => l.kind === "action" && l.operation === "erp.openrequests")).toBe(false);
   const grant = lines.find(l => l.kind === "event" && l.event.type === "mandate.granted" &&

@@ -183,8 +183,9 @@ test.each([decline, { amount_in_cents: 75 }, { currency: "USD" }, { metadata: { 
   "conflicting notification %o goes to a person and preserves the original receipt", async changes => {
     await post();
     await post(changes, "conflict");
+    await post(changes, "another-conflict");
     await post({}, "original-again");
-    expect(kernel.space.eventsOfType("payment.unmatched")).toHaveLength(1);
+    expect(kernel.space.eventsOfType("payment.unmatched")).toHaveLength(2);
     expect(kernel.space.eventsOfType("payment.redelivered")).toHaveLength(1);
     expect([...rebuild(kernel.space, work.projections.tasks).keys()]).toEqual(["payment-review-recurrente-intent"]);
     expect(rebuild(kernel.space, erp.projections.requests).get("deposit")?.remaining).toBe(150);
@@ -207,13 +208,32 @@ test("a rejected checkout stays open for immediate owner review", async () => {
     { role: "owner", item: "payment-request:deposit" },
   ]);
 });
-test.each([409, 429])("checkout HTTP %i retries with the same request", async status => {
+test.each([401, 403, 409, 429])("checkout HTTP %i retries with the same request", async status => {
   checkoutStatus = status;
   await expect(port.next()).rejects.toThrow();
   checkoutStatus = 0;
   expect(await port.next()).toBe(true);
   expect(requests[1]?.body).toBe(requests[0]?.body);
 });
+test("the worker can select a conversation and only see its customer's open requests", async () => {
+  const agent = { id: "worker", kind: "agent" } as const;
+  await accepted("identity.register", agent);
+  const operation = "erp.conversationopenrequests";
+  await accepted("delegation.grant", { agent: agent.id, principal: owner.id, cap: [operation] });
+  const caller = { actor: agent, principal: owner.id };
+  const view = (input: object) => operations(kernel).call(operation, input, caller);
+  await accepted("party.create", { id: "other", name: "Other", kind: "person" });
+  await accepted("payment.request", { ...request, id: "other-deposit", party: "other" });
+  for (const party of ["customer", "other"]) {
+    await accepted("conversation.open", { id: "case-" + party, party });
+    const result = await view({ conversation: "case-" + party }) as { value: object };
+    expect(Object.keys(result.value)).toEqual([party === "customer" ? "deposit" : "other-deposit"]);
+  }
+  expect(await view({ party: "other" })).not.toHaveProperty("value");
+  expect(await view({ conversation: "case-customer", party: "other" })).not.toHaveProperty("value");
+  expect(await operations(kernel).call("erp.partyopenrequests", { party: "other" }, caller)).not.toHaveProperty("value");
+});
+
 test("party view includes only that party's outstanding requests", async () => {
   await accepted("party.create", { id: "other", name: "Other", kind: "person" });
   await accepted("payment.request", { ...request, id: "other-deposit", party: "other" });
@@ -235,6 +255,35 @@ test("settings, request validation and connector permissions", async () => {
   expect((await cmd("payment.receive", input)).status).toBe("refused");
   await accepted("delegation.revoke", { agent: connector.id, principal: "owner" });
   expect((await cmd("payment.receive", input, connector)).status).toBe("refused");
+});
+test.each([401, 403, 503])("HTTP %i backs off to the cap and reports once until expiry", async status => {
+  checkoutStatus = status;
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries({ BASE_URL: config.base, WEBHOOK_SECRET: config.signing,
+    SECRET_KEY: config.secret })) {
+    env["SNG_RECURRENTE_" + name + "_FILE"] = join(dir, name);
+    await Bun.write(join(dir, name), value);
+  }
+  const delays: number[] = [], messages: string[] = [];
+  const idle = Promise.withResolvers<void>();
+  async function sleep(ms: number, signal: AbortSignal) {
+    if (ms === 250) {
+      idle.resolve();
+      await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+      return;
+    }
+    delays.push(ms);
+    if (delays.length === 11) clock += driver.retryWindowMs;
+  }
+  const service = await recurrente(kernel, operations(kernel), env, m => messages.push(m), fake, sleep);
+  await idle.promise;
+  await service!.stop();
+  expect(delays).toEqual([1250, 2500, 5000, 10000, 20000, 40000, 80000, 160000, 300000, 300000, 300000]);
+  expect(messages).toHaveLength(1);
+  if (status !== 503) expect(messages[0]).toContain("credentials");
+  expect(messages[0]).not.toContain(config.secret);
+  expect(requests).toHaveLength(11);
+  expect(kernel.space.eventsOfType("payment.reviewrouted").map(e => e.at)).toEqual([new Date(clock).toISOString()]);
 });
 test("service configuration and outages report once without credentials or customer data", async () => {
   const messages: string[] = [];
