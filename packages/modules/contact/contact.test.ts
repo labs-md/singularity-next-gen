@@ -146,7 +146,7 @@ test("the handover notice and classification must match the current inbound turn
 });
 
 test("only a person changes a task hold and resolution by quiet time uses the decision clock", async () => {
-  for (const invalid of [{ threshold: 0 }, { quietMs: -1 }, { task: "other" }, { role: "missing" }]) await reject("contact.configure", { ...policy, ...invalid });
+  for (const invalid of [{ threshold: 0 }, { threshold: 3 }, { handoverMs: 0 }, { quietMs: -1 }, { task: "other" }, { role: "missing" }]) await reject("contact.configure", { ...policy, ...invalid });
   await accept("contact.configure", { ...policy, threshold: 1 });
   await accept("contact.receive", message, inbox);
   await reject("contact.reply", reply, worker);
@@ -234,4 +234,59 @@ test("the CRM view requires Contact permission for a contact transcript", async 
   await accept("identity.assign", { id: person.id, roles: ["viewer"] });
   expect(await read("crm.conversations", {}, person)).toEqual({ value: { [id]: { id, party: customer } } });
   expect(await read("crm.conversations")).toMatchObject({ value: { [id]: { messages: [{ text: message.text }, { text: reply.text }] } } });
+});
+
+for (const holder of ["other-agent", worker.id]) test("late triage seat cannot interrupt handover for " + holder, async () => {
+  if (holder !== worker.id) await accept("identity.register", { id: holder, kind: "agent" });
+  await accept("contact.receive", message, inbox);
+  await accept("contact.reply", reply, worker);
+  await accept("contact.receive", { ...message, message: "second" }, inbox);
+  expect(await send("seat.create", { id: "triage", area: "triage", holder, intents: ["help"], budget: 0,
+    tasks: [{ type: "contact.escalate", mode: "shadow" }] })).toMatchObject({ status: "refused", code: "invalid_input" });
+  await accept("contact.reply", { ...reply, message: "second", kind: "handover" }, worker);
+  await accept("contact.escalate", { id, message: "second", asked: true, reason: "customer_asked" }, worker);
+  expect(kernel.space.eventsOfType("task.routed")).toHaveLength(1);
+  expect(await read("contact.queue")).toMatchObject({ value: [{ id, state: "with_person" }] });
+});
+
+for (const threshold of [1, 2]) test("silent worker after handover at threshold " + threshold, async () => {
+  await accept("contact.configure", { ...policy, threshold, handoverMs: 100 });
+  await accept("contact.receive", message, inbox);
+  const notice = { ...reply, kind: "handover" };
+  await accept("contact.reply", notice, worker);
+  clock = 60;
+  await accept("contact.reply", notice, worker);
+  await accept("contact.receive", { ...message, message: "later" }, inbox);
+  const reason = threshold === 1 ? "customer_asked" : "no_answer";
+  expect(await read("contact.queue")).toMatchObject({ value: [{ id, pending: { reason, ageMs: 60 } }] });
+  clock = 99;
+  await reject("contact.resolve", { id, timeout: true }, inbox);
+  clock++;
+  await accept("contact.resolve", { id, timeout: true }, inbox);
+  await reject("contact.resolve", { id, timeout: true }, inbox);
+  expect(kernel.space.eventsOfType("task.routed")).toHaveLength(1);
+  expect(await read("contact.conversation", { id })).toMatchObject({ value: { state: "with_person", asks: 1 } });
+  expect(await read("contact.report")).toMatchObject({ value: { sweepEscalations: 1, escalations: { [reason]: 1 } } });
+});
+
+test("a hold starts the default handover timer even without a worker reply", async () => {
+  await accept("contact.receive", message, inbox);
+  clock = 500;
+  await accept("contact.sethold", { seat: "desk", task: "contact.reply", held: true });
+  clock += 15 * 60_000 - 1;
+  await reject("contact.escalate", { id, timeout: true }, inbox);
+  clock++;
+  await accept("contact.escalate", { id, timeout: true }, inbox);
+  expect(kernel.space.eventsOfType("task.routed").map(e => e.data)).toMatchObject([{ role: "owner", definitionOfDone: expect.stringContaining("Tell the customer") }]);
+  expect(await read("contact.report")).toMatchObject({ value: { sweepEscalations: 1, escalations: { no_answer: 1 } } });
+});
+
+test("lowering the threshold starts a handover deadline without a notice", async () => {
+  await accept("contact.receive", message, inbox);
+  await accept("contact.reply", reply, worker);
+  clock = 400;
+  await accept("contact.configure", { ...policy, threshold: 1, handoverMs: 50 });
+  clock += 50;
+  await accept("contact.resolve", { id, timeout: true }, inbox);
+  expect(await read("contact.report")).toMatchObject({ value: { sweepEscalations: 1, escalations: { customer_asked: 1 } } });
 });
