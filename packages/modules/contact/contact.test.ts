@@ -57,7 +57,7 @@ test("scheduled checks route a silent conversation and drain before shutdown", a
   await accept("identity.register", deadlineActor);
   await accept("delegation.grant", { agent: deadlineActor.id, principal: owner.id, cap: deadlineCap });
   const api = operations(kernel);
-  for (const interval of ["25", "26", "0", "invalid"]) {
+  for (const interval of ["0", "invalid"]) {
     expect(() => contactDeadline(kernel, api, interval)).toThrow("SNG_CONTACT_INTERVAL_MS");
   }
   let fire!: () => Promise<void>, reads = 0, cancelled = false;
@@ -360,4 +360,23 @@ test("a classified escalation by an agent comes only from the seat holder", asyn
   expect(await send("contact.escalate", { id, message: "m1", asked: false, reason: "no_answer" }, other))
     .toMatchObject({ status: "refused", message: "Expected the contact seat's holder." });
   await accept("contact.escalate", { id, message: "m1", asked: false, reason: "no_answer" }, worker);
+});
+
+test("a misconfigured schedule warns once and still hands customers to a person", async () => {
+  await accept("identity.register", deadlineActor);
+  await accept("delegation.grant", { agent: deadlineActor.id, principal: owner.id, cap: [...deadlineCap, "contact.report"] });
+  let fire!: () => Promise<void>;
+  const errors: unknown[] = [];
+  const stop = contactDeadline(kernel, operations(kernel), "60", tick => { fire = tick; return () => {}; },
+    error => errors.push(error)).start();
+  expect(errors.map(String)).toEqual([expect.stringContaining("delegation holds more than")]);
+  await accept("contact.configure", { ...policy, handoverMs: 25 });
+  await accept("contact.receive", message, inbox);
+  clock = 30;
+  await fire();
+  await fire();
+  expect(kernel.space.eventsOfType("task.routed")).toMatchObject([{ actor: deadlineActor }]);
+  expect(errors.map(String)).toEqual([expect.stringContaining("delegation holds more than"),
+    expect.stringContaining("should be shorter than handoverMs")]);
+  await stop();
 });

@@ -14,6 +14,13 @@ export function contactDeadline(kernel: ReturnType<typeof openKernel>, api: Oper
   if (!/^\d+$/.test(setting) || !Number.isSafeInteger(ms) || ms < 1 || ms > 2_147_483_647) {
     throw new Error("SNG_CONTACT_INTERVAL_MS must be a positive timer interval in milliseconds.");
   }
+  // A misconfiguration is reported, never obeyed by stopping: a late handover beats none.
+  let reported = "";
+  function warn(problems: string[]) {
+    const text = problems.join(" ");
+    if (text && text !== reported) log(new Error(text));
+    reported = text;
+  }
   function configuration() {
     if (!kernel.commands.has("contact.escalate")) return;
     const config = kernel.space.readLatest({ stream: "contact-policy:settings" }).at(-1);
@@ -21,7 +28,16 @@ export function contactDeadline(kernel: ReturnType<typeof openKernel>, api: Oper
     if (!isObject(config.data) || typeof config.data.handoverMs !== "number" || !config.intent) {
       throw new Error("Invalid contact policy.");
     }
-    if (ms >= config.data.handoverMs) throw new Error("SNG_CONTACT_INTERVAL_MS must be shorter than handoverMs.");
+    const problems: string[] = [];
+    if (ms >= config.data.handoverMs) {
+      problems.push("SNG_CONTACT_INTERVAL_MS (" + ms + ") should be shorter than handoverMs (" + config.data.handoverMs +
+        "); handovers can run up to one interval late.");
+    }
+    const delegation = kernelRecords(kernel.space).delegation(deadlineActor.id, config.actor.id);
+    if (delegation?.cap.some(permission => !deadlineCap.includes(permission))) {
+      problems.push("The contact-deadline delegation holds more than " + deadlineCap.join(" and ") + "; narrow it.");
+    }
+    warn(problems);
     return { caller: { actor: deadlineActor, principal: config.actor.id }, intent: { id: config.intent.id } };
   }
   configuration();
@@ -31,10 +47,6 @@ export function contactDeadline(kernel: ReturnType<typeof openKernel>, api: Oper
     const config = configuration();
     if (!config) return;
     const { caller, intent } = config;
-    const delegation = kernelRecords(kernel.space).delegation(deadlineActor.id, caller.principal);
-    if (delegation?.cap.some(permission => !deadlineCap.includes(permission))) {
-      throw new Error("The contact-deadline delegation exceeds its required permissions.");
-    }
     await sweepDeadline(() => api.call("contact.queue", {}, caller), id => api.call("contact.escalate",
       { id: crypto.randomUUID(), intent, expects: {}, input: { id, timeout: true } }, caller), log, () => stopped);
   }
