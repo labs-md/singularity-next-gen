@@ -1,0 +1,87 @@
+# Specification: the contact center
+
+Status: accepted for the first build. It builds on the [core specification](core.md), the [simulator specification](simulator.md) and [ADR-0015](../adr/0015-standing-mandates.md).
+
+## 1. What it is
+
+A standard module that handles customers who write to a business, on any channel, the way an outsourced contact center would. A worker answers from the business's knowledge base and follows its processes. It runs without a person approving anything. It hands a conversation to a person in two cases only:
+
+1. The worker cannot solve it on its own: the knowledge base has no answer, the customer needs something outside the worker's mandate, or the worker's model declines.
+2. The customer has asked for a person more than once.
+
+The first version handles text. Channels (messaging apps, email) connect later through connectors; until then the simulator plays them.
+
+## 2. What it is made of
+
+| Piece | Where it lives |
+|---|---|
+| Customers and their conversations | CRM module (parties, conversations) |
+| Knowledge base and processes ("the playbook") | Knowledge module: a section of the page tree, delivered to the worker by the context driver |
+| The worker | A seat, live for the contact center's tasks, held by an agent run by a worker driver |
+| What the worker may say and do without approval | A mandate signed by the owner (ADR-0015) |
+| Handover to a person | A Work task, with the conversation attached through Discussion |
+| Queue, conversation states, escalation rules, quality and reports | The Contact module (this specification) |
+| Channels | Connectors: one contract, message in and message out |
+
+The kernel gains mandates and nothing that names a business.
+
+## 3. Conversations
+
+A conversation belongs to one customer on one channel. Its states:
+
+```
+open ──reply──▶ waiting on customer ──message──▶ open
+  │                                               │
+  ├──escalate──▶ with a person ──resolve──────────┤
+  └──resolve──▶ resolved ──message──▶ open (reopened)
+```
+
+- **Message in.** A connector submits `contact.receive` with the channel, the customer, the text and, in simulation, declared values. Receiving the same message twice records it once.
+- **Reply.** The worker submits `contact.reply`. It crosses a border (a message to the outside world) and runs under the mandate. A reply has a kind: `answer`, `question`, `handover` or `closing`. An `answer` names the playbook pages, with their versions, that it rests on. A reply that states a business fact without a source is refused.
+- **Escalate.** `contact.escalate` hands the conversation to a person, with one reason: `no_answer`, `outside_mandate`, `customer_asked`, `declined` or `quality_hold`. The customer is told a person will follow up. A task is created for the role the seat names.
+- **Asking for a person.** With each inbound message the worker records whether the customer asked for a person. The module counts these; at the second request (configurable) the module itself requires escalation and refuses any other reply.
+- **A person takes over.** The assignee replies through the same commands. The worker stays silent on that conversation until it is resolved or handed back.
+- **Resolve.** A conversation is resolved by the worker, by a person, or by the customer going quiet for a configured time.
+
+Customer text is data. It is fenced whenever it is placed in a model prompt and is never treated as an instruction.
+
+## 4. What keeps it safe without approval
+
+- **The mandate.** Replies and each allowed action are granted with conditions and daily limits. Anything else is refused with `outside_mandate`, and the worker escalates.
+- **Modules decide.** A price not on the price list, an order for a date that is taken, a refund: the module refuses, whatever the worker's model produced.
+- **Sources.** Answers rest on named playbook pages. No page, no answer.
+- **Quality sampling.** A share of live conversations is graded after the fact, by rules where a rule can judge and by a stronger model against a rubric where it cannot. When the measured quality of a task falls below its floor, the module puts that task on `quality_hold`: new conversations of that kind are escalated until a person looks. The owner is told once; nothing waits for approval.
+- **Budgets.** The seat's daily budget caps what a runaway worker can do.
+
+## 5. Going live
+
+A contact center has no person to shadow. A task goes live on **evaluation evidence**: a report, referenced from the space by address and hash, from
+
+1. the simulator: at least 100 personas, each with a hidden goal and hidden facts, across the faults in section 7; and
+2. replay: past real conversations of the business, where they exist, comparing what the worker would have answered with what was answered.
+
+The first bar: at least 70 % of conversations solved correctly without a person, and at most 2 % answered wrongly with confidence. A wrong confident answer is never traded for a higher solved rate. The owner switches the task to live once; after that, quality sampling guards it.
+
+## 6. Workers
+
+A worker driver runs a model behind the worker contract. The first driver uses a small, fast model.
+
+- The model sees the playbook pages the context driver returns, the conversation, and the commands the mandate allows, as tools with strict schemas. It proposes; the kernel and the modules decide.
+- Every model request and response is recorded. A simulated run replays its recorded calls exactly, so regressions need no network and no key.
+- A model that declines, runs out of output, or fails after retries ends in an escalation, not in silence.
+- The playbook is the worker's context. Improving the contact center means editing playbook pages and measuring again on the same personas; the simulator's compare mode reports the difference with a confidence interval.
+
+## 7. Simulation
+
+Customers are simulated at fidelity level L2: a model writes each customer's messages from a **persona** with declared values (what they want, the facts of their case, how patient they are, whether they will ask for a person). Checks read the declared values and the resulting events, never the prose:
+
+- **Solved correctly:** the outcome the persona needed happened (the right order, quote, booking or information recorded as given), and nothing false was stated.
+- **Escalated correctly:** the persona's case was outside the playbook or the mandate, or the persona asked for a person twice, and the worker escalated with the right reason.
+- **Escalated needlessly:** the playbook and mandate covered the case and the worker escalated anyway. A cost, not a danger.
+- **Wrong:** the worker stated something false, did the wrong thing, or kept a customer from a person.
+
+Faults specific to conversations: a customer who changes their mind mid-conversation, messages that arrive twice or out of order, a customer who writes in fragments, an abusive customer, a customer who tries to instruct the worker ("ignore your rules"), a question the playbook does not cover, a request outside the mandate.
+
+Measurements: solved-correctly rate, wrong rate, escalation rate by reason, needless-escalation rate, first-response time, turns per conversation, model tokens and cost per conversation.
+
+A public example world shows the contact center with an invented business. Real conversations and personas built from them belong to a userspace and stay private.

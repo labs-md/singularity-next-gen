@@ -34,6 +34,10 @@
 
 **Delegation.** A person's grant that lets an agent, code or a connector act for them, inside a cap and inside the person's current roles.
 
+**Mandate.** A standing approval a person signs for a seat: which border commands it may run without waiting, under which conditions and daily limits, until when. See [ADR-0015](docs/adr/0015-standing-mandates.md).
+
+**Playbook.** The knowledge pages and processes a contact center worker answers from.
+
 **Principal.** The person on whose behalf an actor works.
 
 **Project.** A group of tasks that serve one intent.
