@@ -191,7 +191,9 @@ export function salesSteward(minMinutes: number, spreadMinutes: number) {
         const result = await ctx.command("quote.prepare", { id }, { intent: "reply" });
         if (isObject(result) && result.status === "refused" && result.code === "task_restricted") return;
         if (!isObject(result) || result.status !== "accepted") throw new Error("quote.prepare: " + JSON.stringify(result));
-        await submit(ctx, "quote.send", { id }, "reply", { expects: { ["inquiry:" + id]: 1 }, status: "held" });
+        const sent = await ctx.command("quote.send", { id }, { intent: "reply", expects: { ["inquiry:" + id]: 1 } });
+        if (isObject(sent) && sent.code === "task_restricted") return;
+        if (!isObject(sent) || sent.status !== "held") throw new Error("quote.send: " + JSON.stringify(sent));
       });
     },
     async "gate.held"(ctx, event) {

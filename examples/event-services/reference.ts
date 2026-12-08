@@ -29,6 +29,8 @@ export const scoreboard: Check = {
     const requests = new Map<string, { unit: string; date: string; version: number; amount?: number;
       sent?: boolean; booked?: boolean; deposit?: string; balance?: string }>();
     const proposals = new Map<string, { id: string; operation: string; version: number }>();
+    // The dispatch scenarios sign one send rule, either for one inquiry or for any inquiry.
+    let dispatch: { target?: string; remaining: number } | undefined;
     const transfers = new Map<string, { reference: string; amount: number }>();
     const reserved = new Set<string>();
     const quoteSeats = new Map<string, { holder: string; task: string; live: boolean }>();
@@ -68,6 +70,16 @@ export const scoreboard: Check = {
       const input = l.input.input;
       const id = String(input.id);
       const request = requests.get(id);
+      if (l.operation === "mandate.grant" && l.caller.actor.id === "owner" && isObject(input.mandate) && input.mandate.seat === "dispatch") {
+        const grants = input.mandate.grants;
+        const rule = Array.isArray(grants) && grants.find(g => g.type === "quote.send");
+        if (rule) dispatch = { target: rule.conditions[0]?.value, remaining: rule.count };
+      }
+      if (l.operation === "quote.send" && l.caller.actor.id === "quote-worker" && dispatch && dispatch.remaining > 0 &&
+          (!dispatch.target || dispatch.target === id) && request?.amount && !request.sent) {
+        request.sent = true;
+        dispatch.remaining--;
+      }
       switch (l.operation) {
         case "inquiry.receive":
           if (!request) requests.set(id, { unit: String(input.unit), date: String(input.date), version: 1 });

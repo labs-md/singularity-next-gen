@@ -1,6 +1,6 @@
 import { isObject, type Event } from "@singularity/kernel";
 import { expect, test } from "bun:test";
-import { eventIntent, logVerifies, run, runPopulation, signedRelease, type Context, type Line } from "@singularity/sim";
+import { approvals, eventIntent, logVerifies, run, runPopulation, signedRelease, type Context, type Line } from "@singularity/sim";
 import { erp } from "@singularity/modules";
 import { bank, buySupply, crew, day, owner, submit } from "./actors";
 import { faultCoverage } from "./fault-coverage";
@@ -35,7 +35,7 @@ test("only the steward handling the scripted inquiry stays silent", async () => 
 
 test("the example covers the happy path and every named fault", () => {
   expect(scenarios.map(s => s.name).sort()).toEqual([
-    "shadow-alternative", "shadow-deadline", "shadow-owned-stream", "seat-budget", "happy-path", "shadow-to-live", "shadow-ignored", "shadow-premature-switch", "duplicateMessage", "lateMessage", "wrongReference", "wrongAmount", "overpayment", "factChanges",
+    "mandate-release", "mandate-outside", "mandate-spent", "shadow-alternative", "shadow-deadline", "shadow-owned-stream", "seat-budget", "happy-path", "shadow-to-live", "shadow-ignored", "shadow-premature-switch", "duplicateMessage", "lateMessage", "wrongReference", "wrongAmount", "overpayment", "factChanges",
     "dispatch-checklist", "lateApproval", "agentOverreach", "workerSilent", "workerWrong", "staffDeclines", "doubleBooking",
   ].sort());
 });
@@ -294,4 +294,48 @@ test("one approval releases cash once, and unreadable amounts are findings, not 
   const broken = line("movement.posted", { id: "settle", debit: "pay:supplier", credit: "cash", amount: Number.NaN }, "settle");
   expect(() => disbursements.inspect([...bill, held!, broken])).not.toThrow();
   expect(disbursements.inspect([...bill, held!, broken])).toContain("Cash payment differs from the approved request");
+});
+
+test("a mandate receipt cannot authorize rewritten input, signature, day or seat state", async () => {
+  const { lines } = await run(world, scenarios.find(s => s.name === "mandate-release")!);
+  const check = approvals(world.borders);
+  expect(check.inspect(lines)).toEqual([]);
+  for (const fault of ["input", "signature", "expiry", "mode", "role", "delegation", "intent", "amount", "missing"]) {
+    const changed = structuredClone(lines);
+    for (const line of changed) {
+      if (line.kind === "action" && fault === "input" && line.operation === "quote.send" &&
+          line.caller.actor.id === "quote-worker" && isObject(line.input)) line.input.input = { id: "request-b" };
+      if (line.kind !== "event" || !isObject(line.event.data)) continue;
+      const e = line.event, d = line.event.data;
+      if (e.type === "mandate.granted" && fault === "signature") d.signature = "invalid";
+      if (e.type === "seat.activated" && fault === "mode") e.type = "seat.shadowed";
+      if (e.type === "role.set" && fault === "role") d.permits = ["quote.send"];
+      if (e.type === "delegation.granted" && fault === "delegation") d.cap = [];
+      if (e.type === "intent.set" && fault === "intent") e.type = "intent.retired";
+      if (e.type !== "gate.released") continue;
+      if (fault === "missing") e.type = "seat.used";
+      if (fault === "expiry") e.at = "2027-02-01T00:00:00.000Z";
+      if (fault === "amount") d.amount = 1;
+      if (fault === "input" && isObject(d.command)) d.command.input = { id: "request-b" };
+    }
+    expect(check.inspect(changed).length).toBeGreaterThan(0);
+  }
+});
+
+test("a second receipt with the correct signature still exceeds the signed daily count", async () => {
+  const { lines } = await run(world, scenarios.find(s => s.name === "mandate-spent")!);
+  const receipt = lines.find(l => l.kind === "event" && l.event.type === "gate.released");
+  const usage = lines.find(l => l.kind === "event" && l.event.type === "seat.used");
+  const i = lines.findIndex(l => l.kind === "result" && isObject(l.output) && l.output.code === "outside_mandate");
+  const action = lines[i - 1], result = lines[i];
+  if (receipt?.kind !== "event" || usage?.kind !== "event" || action?.kind !== "action" ||
+      !isObject(action.input) || typeof action.input.id !== "string" || result?.kind !== "result" ||
+      !isObject(receipt.event.data)) throw new Error("Expected a covered and an uncovered submission");
+  const command = { ...action.input, type: action.operation, ...action.caller };
+  const id = action.input.id;
+  const fake = { ...receipt, event: { ...receipt.event, seq: usage.event.seq + 1, command: id, at: result.at,
+    stream: "gate:" + id, data: { ...receipt.event.data, command } } };
+  lines.splice(i, 1, { ...result, output: { status: "accepted", events: [] } }, fake,
+    { ...usage, event: { ...usage.event, command: id, at: result.at } });
+  expect(approvals(world.borders).inspect(lines)).toContain("Invalid mandate release at event " + fake.event.seq);
 });

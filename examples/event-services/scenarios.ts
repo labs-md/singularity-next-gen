@@ -117,7 +117,25 @@ function richProposal(type: string, expiresAt?: string) {
 }
 const posting = { id: "purchase:replacement", debit: "supplies", credit: "cash", amount: 550 };
 const activate = { id: salesSeat, task: quoteTask };
+function mandateScenario(name: string, outside = false, spent = false) {
+  const type = "quote.send", seat = "dispatch";
+  const mandate = { id: "send", version: 1, seat, intents: ["reply"], expiresAt: "2027-02-01T00:00:00.000Z",
+    grants: [{ type, count: 1, conditions: spent ? [] : [{ path: ["id"], op: "eq", value: first }] }] };
+  const attempt = (id: string, refused: boolean) => [receive(id), action("steward", "quote.prepare", { id }, "reply"),
+    action("quote-worker", type, { id }, "reply", { expects: { ["inquiry:" + id]: 1 }, ...(refused ? { status: "refused", code: "outside_mandate" } : {}) })];
+  return path(name, [action("owner", "identity.register", { id: "quote-worker", kind: "agent" }, "reply"),
+    action("owner", "delegation.grant", { agent: "quote-worker", principal: "owner", cap: [type] }, "reply"),
+    step("owner", async ctx => {
+      const created = await ctx.command("seat.create", { id: seat, holder: "quote-worker", area: "dispatch", budget: 3,
+        intents: ["reply"], activation: "report", uncovered: "refuse", tasks: [{ type, mode: "shadow" }] }, { intent: "reply" });
+      if (!isObject(created) || !Array.isArray(created.events)) throw new Error("Missing seat");
+      await submit(ctx, "seat.activate", { id: seat, task: type, report: { address: "evaluation:dispatch", sha256: "b".repeat(64) } }, "reply");
+      await submit(ctx, "mandate.grant", { mandate, ...ctx.key!.mandate(created.events[0].spaceId, mandate) }, "reply");
+    }), ...attempt(outside ? second : first, outside), ...(spent ? attempt(second, true) : [])],
+    count("quote.sent", outside ? 0 : 1, first), count("quote.sent", 0, second));
+}
 export const scenarios = [
+
 
   path("happy-path", [
     action("owner", "party.create", { id: "party-" + first, name: "Sample customer", kind: "person" }, "reply"),
@@ -220,4 +238,7 @@ export const scenarios = [
   { name: "owner finds the inquiry waiting", inspect: lines => lines.some(l => l.kind === "result" && l.operation === "rental.requests" &&
     isObject(l.output) && isObject(l.output.value) && isObject(l.output.value["walk-in-waiting"]) && l.output.value["walk-in-waiting"].amount === undefined) ? [] : ["No unanswered inquiry at takeover"] },
   count("inquiry.received", 1, "walk-in-waiting"), count("quote.prepared", 1, "walk-in-waiting")),
+  mandateScenario("mandate-release"),
+  mandateScenario("mandate-outside", true),
+  mandateScenario("mandate-spent", false, true),
 ];

@@ -1,3 +1,4 @@
+import { mandateReleases } from "./mandates";
 import { createPublicKey, verify } from "node:crypto";
 import { approvalDigest, canonicalJson, isObject, type Command } from "@singularity/kernel";
 import type { Check } from "./invariants";
@@ -43,6 +44,7 @@ export function approvals(borders: readonly Border[]): Check {
     (line.kind === "action" && crosses(line.operation, line.input)) ||
     (line.kind === "event" && line.event.type.startsWith("gate."))),
   inspect(lines) {
+    const mandates = mandateReleases(lines);
     const borderCommands = new Set<string>();
     let submittedBorder = false;
     const approved = new Set<string>();
@@ -56,7 +58,7 @@ export function approvals(borders: readonly Border[]): Check {
     let submitted: unknown;
     let submittedTask = false;
     let heldBorder: { operation: string; gateHeld: boolean } | undefined;
-    let lastAction: { operation: string; input: unknown; caller: { actor: unknown; principal: unknown } } | undefined;
+    let lastAction: Extract<typeof lines[number], { kind: "action" }> | undefined;
     // A border command for a task in shadow mode is accepted as a proposal: the interaction must
     // then record shadow proposals and nothing else.
     let proposed: { operation: string; proposals: number; other: boolean } | undefined;
@@ -80,7 +82,7 @@ export function approvals(borders: readonly Border[]): Check {
           else borderCommands.delete(submitted);
         }
       }
-      if (line.kind === "result" && submittedBorder) {
+      if (line.kind === "result" && submittedBorder && !(lastAction && mandates.accepted.has(lastAction))) {
         if (!isObject(line.output)) {
           findings.push("Border command answered without a hold: " + line.operation);
           continue;
@@ -98,7 +100,7 @@ export function approvals(borders: readonly Border[]): Check {
           findings.push("Border command " + (typeof status === "string" ? status : "answered") + " without a hold: " + line.operation);
         }
       }
-      if (line.kind !== "event") continue;
+      if (line.kind !== "event" || mandates.effects.has(line.event)) continue;
       const { type, stream, actor, data, command, spaceId, seq } = line.event;
       if (proposed) {
         if (type === "shadow.proposed") proposed.proposals++;
@@ -158,7 +160,7 @@ export function approvals(borders: readonly Border[]): Check {
       }
     }
     endInteraction();
-    return [...broken, ...findings];
+    return [...broken, ...findings, ...mandates.findings];
   },
   };
 }
