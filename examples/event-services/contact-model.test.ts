@@ -54,7 +54,7 @@ for (const reason of ["refusal", "connection"] as const) {
       for (let i = 1; i <= (reason === "connection" ? 3 : 1); i++)
         await Bun.write(join(copy, base + "." + i + ".json"), JSON.stringify(record));
       const { baseline } = await pilot(["--directory", copy, "--l2", "--persona", "visitor-81"]);
-      expect(baseline.no_answer).toBe(1);
+      expect(baseline[reason === "refusal" ? "declined" : "no_answer"]).toBe(1);
       expect(baseline.workerErrors).toBe(1);
       expect(baseline.kept).toBe(0);
     } finally {

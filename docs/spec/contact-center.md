@@ -228,7 +228,12 @@ another inbound message awaits the worker. The same rule governs an agent's repl
 conversation that awaits it, so it sends one reply per customer turn and can never reply into another customer's
 conversation that does not await it. A pending handover does not await the worker: if the customer writes again, the
 deadline sweep routes the conversation to a person. A worker that proposes several replies in one turn has only its
-last one sent (the rehearsal applies this; a production worker loop must do the same).
+last one sent. The service and rehearsal use the same proposal validation and escalation rules. The service
+subscribes to inbound messages and handbacks. It claims a notification durably, skips superseded turns and checks
+the conversation log for a reply, escalation or resolution before calling the driver. Commands use the live seat
+holder's identity, the configuring person's principal and the observed contact stream version. A newer inbound
+message gets its own turn. A crash after a claim leaves an unfinished turn to the handover deadline. A model
+refusal routes as `declined`, and a forced handover takes precedence.
 
 The acting principal must have signed a current mandate on that seat with a positive-count `contact.reply` grant.
 Every condition on the reply's `id` must admit this conversation. A general grant covers all awaiting conversations.

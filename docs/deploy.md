@@ -46,6 +46,35 @@ users on that network. A credential-free `GET /health` returns 204 with an empty
 approval notifications to standard output with their event type and sequence. The subscription resumes at the last
 acknowledged sequence after a restart. Consumers can deduplicate by sequence within the space.
 
+## Contact worker setup
+
+Register the desk holder as an agent. The person configuring Contact delegates `contact.conversation`,
+`context.boot`, `page.read`, `contact.reply`, `contact.escalate` and any granted task alternatives to the agent.
+Activate the seat, set its uncovered policy to `refuse` and sign a current mandate for the configured intent.
+The service reads the conversation and playbook as this agent acting for that person. Configure and staff the
+handover role and delegate `contact.queue` and `contact.escalate` to the separate `contact-deadline` connector.
+
+The worker is off by default. To enable it, set these variables in the service environment and restart.
+
+| Variable | Value |
+|---|---|
+| `SNG_CONTACT_WORKER` | `claude` to enable, `off` to disable |
+| `SNG_CONTACT_WORKER_KEY_FILE` | Private file containing the API key, readable by the service account |
+| `SNG_CONTACT_WORKER_DAILY_CAP` | Required positive integer, maximum network attempts per UTC day |
+| `SNG_CONTACT_WORKER_RECORDINGS` | Private writable directory dedicated to this space's contact worker |
+| `SNG_CONTACT_WORKER_MODEL` | Defaults to `claude-haiku-5-5` |
+| `SNG_CONTACT_WORKER_EFFORT` | `low` (default), `medium`, `high`, `xhigh` or `max` |
+
+Live calls cost money. One turn can take several calls, and retries spend call slots. The cap limits attempts,
+while the bill depends on the model and token usage. The service reserves each slot on disk before contacting the
+provider. Keep each UTC day's directory across restarts. It contains the call slots, fence boundaries and request
+and response recordings for audit and replay. Treat these files as customer transcripts. Restrict access, set a
+retention period and protect backups. After a day ends, the service logs aggregate attempts and recorded token use.
+
+With the worker off, an unusable configuration or an exhausted cap, the service warns once per UTC day and the
+deadline sweep routes outstanding conversations to people. Channels, grading and the deadline run independently.
+After a crash during a claimed turn, the sweep also handles any customer still awaiting action.
+
 ## Contact grader setup
 
 Before activating a contact task, register `contact-grader` as a connector. From the person who configured

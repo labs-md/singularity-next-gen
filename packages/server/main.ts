@@ -1,3 +1,4 @@
+import { contactWorker } from "./contact-worker";
 import { instagram } from "./instagram";
 import { whatsapp } from "./whatsapp";
 import { recurrente } from "./recurrente";
@@ -26,6 +27,7 @@ async function serve(dir: string, args: string[]) {
       const gates = await space.writeWhenFree(() => space.subscribe("server.gates", ["gate.held"]),
         { timeoutMs: 30_000, signal: stopping.signal });
       const deadline = contactDeadline(app.kernel, app.api, process.env.SNG_CONTACT_INTERVAL_MS);
+      const worker = await contactWorker(app.kernel, app.api, undefined, console.warn, join(dir, "contact-worker-warning"));
       const connector = await whatsapp(app.kernel, app.api);
       const payment = await recurrente(app.kernel, app.api);
       const direct = await instagram(app.kernel, app.api);
@@ -39,10 +41,11 @@ async function serve(dir: string, args: string[]) {
       }, Number(port), undefined, bind, hooks);
       // Deliver a durable notification for each command awaiting approval.
       // The sequence lets a log consumer deduplicate after a restart.
+      const stopWorker = worker.start();
       const stopDeadline = deadline.start();
       const stopGrader = contactGrader(app.kernel, app.api, process.env.SNG_CONTACT_GRADER_RECORDINGS, args).start();
       let running = true;
-      const stop = () => { running = false; stopping.abort(); void stopDeadline(); void stopGrader(); };
+      const stop = () => { running = false; stopping.abort(); void stopWorker(); void stopDeadline(); void stopGrader(); };
       process.once("SIGTERM", stop);
       process.once("SIGINT", stop);
       console.log("Listening on " + server.url);
@@ -63,7 +66,7 @@ async function serve(dir: string, args: string[]) {
       } finally {
         process.off("SIGTERM", stop);
         process.off("SIGINT", stop);
-        await Promise.all([stopDeadline(), stopGrader(), connector?.stop(), direct?.stop(), payment?.stop(), server.stop()]);
+        await Promise.all([stopWorker(), stopDeadline(), stopGrader(), connector?.stop(), direct?.stop(), payment?.stop(), server.stop()]);
       }
     } finally { app.close(); }
   } finally { lock.close(); }

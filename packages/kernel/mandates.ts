@@ -117,7 +117,7 @@ function currentMandate(space: Space, event: Event, stored: Stored, holder: stri
 }
 
 export function mandatePermitsField(space: Space, holder: string, principal: string | null,
-  scope: { seat: string; task: string; type: string; field: string; value: string }) {
+  scope: { seat: string; task: string; type: string; field: string; value: string; intent?: string }) {
   const view = kernelRecords(space);
   if (!principal || !view.personPermits(principal, "gate.approve") ||
       !view.delegationPermits(holder, principal, scope.type)) return false;
@@ -133,6 +133,7 @@ export function mandatePermitsField(space: Space, holder: string, principal: str
   return space.eventsOfType("mandate.granted").some(event => {
     const stored = event.data as Stored;
     const m = stored.mandate;
+    if (scope.intent && (!m.intents.includes(scope.intent) || !view.intent(scope.intent)?.active)) return false;
     if (m.seat !== scope.seat || !m.intents.some(i => view.intent(i)?.active)) return false;
     const grant = m.grants.find(g => g.type === scope.type);
     if (!grant?.count) return false;

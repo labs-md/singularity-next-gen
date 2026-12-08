@@ -1,6 +1,9 @@
+import { contactTurn, assessments, conversationTask, type ConversationRow,
+  type Revision, type WorkerFactory, type Message } from "../../packages/server/contact-turn";
+export { requestsPerson, type Conversation, type WorkerFactory } from "../../packages/server/contact-turn";
 import { unseenWording } from "./unseen-wording";
 import { MissingRecording } from "../../packages/worker-claude/recordings";
-import { canonicalJson, isObject, type Worker, type WorkerProposal } from "@singularity/kernel";
+import { isObject, type WorkerProposal } from "@singularity/kernel";
 import { actor, measurements, run, workerCard, type Context, type Step } from "@singularity/sim";
 import { customerTurn, type Persona, type Utterance } from "../../packages/sim/persona";
 import { deadlineConnector, setupDesk } from "./contact";
@@ -11,14 +14,6 @@ import space from "./space";
 import { prices } from "./rental";
 import { bookingRules } from "./reference";
 
-type Revision = { id: string; body: string; version: number };
-type Message = { message: string; text: string; direction: string; kind?: string; asked?: boolean };
-export interface Conversation {
-  id: string;
-  asks: number;
-  messages: Message[];
-}
-export type WorkerFactory = (pages: Revision[], grants: string[]) => Worker<Conversation>;
 export interface RunOptions {
   book?: Record<string, string>;
   quoteLimit?: number;
@@ -29,25 +24,6 @@ export interface RunOptions {
   usage?: { tokens: number; cost: number };
 }
 
-export function requestsPerson(text: string) {
-  return /\b(person|human|someone on your staff)\b/i.test(text);
-}
-function assessments(messages: Message[]) {
-  const pending = messages.filter((m) => m.direction === "in" && m.asked === undefined);
-  const all = pending.map((m) => ({ message: m.message, asked: requestsPerson(m.text) }));
-  const last = all.at(-1);
-  if (!last) throw new Error("Missing pending customer message");
-  return { ...last, earlier: all.slice(0, -1) };
-}
-function validProposal(cmd: unknown) {
-  if (isObject(cmd) && isObject(cmd.input) && typeof cmd.input.text === "string" && cmd.input.text.length > 4000)
-    return false;
-  canonicalJson(cmd);
-  return isObject(cmd) && typeof cmd.caseId === "string" && !!cmd.caseId.trim() && isObject(cmd.input) &&
-    isObject(cmd.expects) && Object.values(cmd.expects).every((v) => Number.isSafeInteger(v) && Number(v) >= 0) &&
-    (cmd.type === undefined || typeof cmd.type === "string") &&
-    (cmd.expiresAt === undefined || typeof cmd.expiresAt === "string");
-}
 export const referenceWorker: WorkerFactory = (book) => (task) => {
   const { id, messages, asks } = task.input;
   const turn = assessments(messages);
@@ -244,14 +220,9 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
         after: 1000,
         async run(ctx) {
           if (!active) return;
-          const row = await value<Conversation>(ctx, "contact.conversation", { id });
-          history = row.messages.map((m: Message & { customerData?: { text: string } }) => ({
-            message: m.message,
-            direction: m.direction,
-            text: m.customerData?.text ?? m.text,
-            ...(m.kind && { kind: m.kind }),
-            ...(m.asked !== undefined && { asked: m.asked }),
-          }));
+          const row = await value<ConversationRow>(ctx, "contact.conversation", { id });
+          const task = conversationTask({ seat: "help-desk", type: "contact.reply", intent, caseId: id + "-" + turn }, row);
+          history = task.input.messages;
           const latest = assessments(history);
           const context: Revision[] = [];
           for (const key of Object.keys(book)) {
@@ -260,111 +231,28 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
             if (revision) context.push({ ...revision, id: key });
           }
 
-          const task = {
-            seat: "help-desk",
-            type: "contact.reply",
-            intent,
-            caseId: id + "-" + turn,
-            input: { id, asks: row.asks, messages: history },
-          };
-          const forced = row.asks + [latest, ...latest.earlier].filter((m) => m.asked).length >= 2;
-          let classified: { message: string; asked: boolean; forced: boolean } | undefined;
-          function rememberReply(input: Record<string, unknown>) {
-            const turn = input as { message: string; asked: boolean; earlier?: { asked: boolean }[] };
-            const asks = row.asks + [turn, ...turn.earlier ?? []].filter(m => m.asked).length;
-            classified = { message: turn.message, asked: turn.asked, forced: asks >= 2 };
-          }
-          async function escalate(input: Record<string, unknown>) {
-            const { reason, ...classification } = input;
-            const notice = await ctx.command(
-              "contact.reply",
-              { ...classification, kind: "handover", text: "A person will follow up." },
-              {
-                intent,
-                task: { seat: task.seat, type: task.type, caseId: task.caseId + "-handover" },
-              },
-            );
-            // A refused notice must never block the routed task.
-            if (!classified && isObject(notice) && notice.status === "accepted") rememberReply(input);
-            const routed = await ctx.command(
-              "contact.escalate",
-              isObject(notice) && notice.status === "accepted"
-                ? { id, message: input.message, asked: input.asked, reason }
-                : input,
-              { intent },
-            );
-            if (!isObject(routed) || routed.status !== "accepted") {
-              const assessment = classified ? { message: classified.message, asked: classified.asked } : latest;
-              await submit(
-                ctx,
-                "contact.escalate",
-                {
-                  id,
-                  ...assessment,
-                  reason: (classified?.forced ?? forced) ? "customer_asked" : "no_answer",
-                },
-                intent,
-              );
-            }
-            finished = true;
-          }
-          // Fetch the boot card once, then execute proposals in order, stopping on refusal or handover.
-          const card = await workerCard(ctx, task.caseId);
-          let proposals;
-          try {
-            proposals = await (options.worker ?? referenceWorker)(context, grants)(task, card);
-            if (!Array.isArray(proposals) || !Array.from(proposals).every(validProposal))
-              throw new Error("Invalid worker proposals");
-          } catch (error) {
-            if (error instanceof MissingRecording) throw new Error(id + ": " + error.message);
-            errors.count++;
-            await escalate({
-              id,
-              ...latest,
-              reason: forced ? "customer_asked" : "no_answer",
-            });
-            return;
-          }
-          // An agent sends one reply per customer turn: keep only the last reply a worker proposes.
-          const lastReply = proposals.findLastIndex(p => (p.type ?? task.type) === task.type);
-          proposals = proposals.filter((p, i) => (p.type ?? task.type) !== task.type || i === lastReply);
-          for (const cmd of proposals) {
-            const type = cmd.type ?? task.type;
-            if ((!grants.includes(type) && type !== "contact.escalate") || !isObject(cmd.input) || cmd.input.id !== id) {
-              await escalate({ id, ...latest, reason: forced ? "customer_asked" : "outside_mandate" });
-              break;
-            }
-            if (type === "contact.escalate") {
-              await escalate(cmd.input);
-              break;
-            }
-            const result = await ctx.command(type, cmd.input, {
-              intent,
-              expects: type === "quote.send" ? { ["inquiry:" + id]: 1 } : cmd.expects,
-              task: { seat: task.seat, type: task.type, caseId: type + "-" + cmd.caseId },
-            });
-            if (!isObject(result) || result.status !== "accepted") {
-              const outside = isObject(result) && result.code === "outside_mandate";
-              const fallback = outside ? "outside_mandate" : "no_answer";
-              await escalate({ id, ...latest, reason: forced ? "customer_asked" : fallback });
-              break;
-            }
-            if (type === task.type) {
-              rememberReply(cmd.input);
-              previous = String(cmd.input.kind);
-              history.push({ message: latest.message, direction: "out", text: String(cmd.input.text), kind: previous });
-            }
-          }
-          if (!finished && previous === "answer") {
+          const outcome = await contactTurn({
+            task, grants, threshold: 2, requireRecordings: true,
+            schema: type => space.modules.find(m => m.routes.has(type))?.routes.get(type)?.schema,
+            command: (type, input, opts) => ctx.command(type, input, {
+              ...opts, expects: type === "quote.send" ? { ["inquiry:" + id]: 1 } : opts.expects,
+            }),
+            propose: async () => {
+              const card = await workerCard(ctx, task.caseId);
+              return (options.worker ?? referenceWorker)(context, grants)(task, card);
+            },
+          });
+          if (outcome.error) errors.count++;
+          if (outcome.escalated) { finished = true; return; }
+          if (!outcome.reply) return;
+          previous = String(outcome.reply.kind);
+          history.push({ message: latest.message, direction: "out", text: String(outcome.reply.text), kind: previous });
+          if (previous === "answer") {
             await submit(ctx, "contact.resolve", { id }, intent);
             finished = !p.asksAt.some((at) => at > turn);
-          } else if (!finished && (previous === "closing" || (previous === "question" && turn === p.patience))) {
-            await escalate({
-              id,
-              message: latest.message,
-              asked: classified?.asked ?? latest.asked,
-              reason: (classified?.forced ?? forced) ? "customer_asked" : "no_answer",
-            });
+          } else if (previous === "question" && turn === p.patience) {
+            await outcome.routeAfterReply();
+            finished = true;
           }
         },
       },

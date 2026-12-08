@@ -34,23 +34,24 @@ export function hash(value: string) {
 export const maxAttemptsPerCall = 3;
 export const maxValidatedGenerations = 2;
 export type RecordingOptions = {
+  apiKey?: string;
   beforeLiveCall?: () => void;
+  onLiveUsage?: (usage: Anthropic.Usage) => void;
   mode: "record" | "replay";
   directory: string;
   validateResponse?: (response: Anthropic.Message) => void;
   onUsage?: (request: string, usage: Anthropic.Usage) => void;
 };
 
-function withoutCredential(value: string) {
-  const key = process.env.ANTHROPIC_API_KEY;
+function withoutCredential(value: string, key = process.env.ANTHROPIC_API_KEY) {
   if (key && value.includes(key)) throw new Error("A recording contains the configured credential.");
   return value;
 }
 
 // Publish only complete files. Concurrent readers can never see a partial response.
-function publish(path: string, value: string) {
+function publish(path: string, value: string, key?: string) {
   const temporary = path + "." + crypto.randomUUID();
-  writeFileSync(temporary, withoutCredential(value), { flag: "wx", mode: 0o600 });
+  writeFileSync(temporary, withoutCredential(value, key), { flag: "wx", mode: 0o600 });
   try {
     linkSync(temporary, path);
   } catch (error) {
@@ -83,14 +84,17 @@ export class Recordings {
   }
 
   private async live(request: Request): Promise<Attempt> {
-    withoutCredential(canonicalJson(request));
+    withoutCredential(canonicalJson(request), this.options.apiKey);
     this.options.beforeLiveCall?.();
+    let response: Anthropic.Message;
     try {
-      this.client ??= new Anthropic({ maxRetries: 0 });
-      return { response: await this.client.messages.create(request) };
+      this.client ??= new Anthropic({ maxRetries: 0, apiKey: this.options.apiKey, logLevel: "off" });
+      response = await this.client.messages.create(request);
     } catch (error) {
       return classify(error);
     }
+    this.options.onLiveUsage?.(response.usage);
+    return { response };
   }
 
   // Only a validated turn is reusable. Older attempt files can still supply a successful replay.
@@ -135,7 +139,7 @@ export class Recordings {
         continue;
       }
       const data = JSON.stringify({ request, response });
-      publish(path, data);
+      publish(path, data, this.options.apiKey);
       if (readFileSync(path, "utf8") !== data) throw new Error("Concurrent recordings differ for request " + id);
       return result;
     }
@@ -155,7 +159,7 @@ export class Recordings {
           this.options.validateResponse(outcome.response);
         }
         const data = JSON.stringify({ request, outcome });
-        publish(path, data);
+        publish(path, data, this.options.apiKey);
         if (readFileSync(path, "utf8") !== data) throw new Error("Concurrent recordings differ for request " + id);
       }
       const record = JSON.parse(readFileSync(path, "utf8")) as { request: Request; outcome: Attempt };

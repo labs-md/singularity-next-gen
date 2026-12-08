@@ -33,8 +33,9 @@ export function reserveCall(directory: string, max: number, now = new Date()) {
   const day = now.toISOString().slice(0, 10);
   for (let slot = 0; slot < max; slot++) {
     try {
-      writeFileSync(join(directory, day + "." + slot + ".call"), "", { flag: "wx", mode: 0o600 });
-      return;
+      const path = join(directory, day + "." + slot + ".call");
+      writeFileSync(path, "", { flag: "wx", mode: 0o600 });
+      return path;
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   }
   throw new DailyCallCap("Daily grader call cap reached.");

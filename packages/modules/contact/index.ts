@@ -860,4 +860,4 @@ function agentMayRead(space: Space, actor: Actor, principal: string | null, id: 
   return mandatePermitsField(space, actor.id, principal, { seat: settings.seat, task: settings.task,
     type: "contact.reply", field: "id", value: id });
 }
-export const contact = { ...module, agentMayRead, projections: { conversations, policy, holds, samples }, queries };
+export const contact = { ...module, agentMayRead, awaitsWorker, projections: { conversations, policy, holds, samples }, queries };
