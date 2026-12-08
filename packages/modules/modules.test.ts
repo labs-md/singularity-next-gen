@@ -392,10 +392,18 @@ test("project tasks share an intent and have valid schedules and distinct checkl
   await accept("task.schedule", { id: task.id, dueAt: earlier });
   expect(view("overdue")).toMatchObject([{ id: task.id }]);
   expect(view("project", { id: project.id })).toMatchObject({ open: [{ id: task.id }] });
-  await accept("task.schedule", { id: task.id });
+  await refuse("task.schedule", { id: task.id });
+  await refuse("task.schedule", { id: task.id, dueAt: earlier });
   expect(rebuild(kernel.space, work.projections.tasks).get(task.id)).toEqual({
     ...task, project: project.id, plannedStart: earlier, dueAt: earlier, proofs: [], intent: { id: "goal", v: 1 },
   });
+  await refuse("task.schedule", { id: task.id, dueAt: earlier, clear: ["dueAt"] });
+  await refuse("task.schedule", { id: task.id, clear: ["dueAt"] }, { intent: { id: "other" } });
+  await accept("task.schedule", { id: task.id, clear: ["dueAt"] });
+  expect(view("overdue")).toEqual([]);
+  await accept("task.schedule", { id: task.id, clear: ["plannedStart"] });
+  expect(rebuild(kernel.space, work.projections.tasks).get(task.id)).not.toHaveProperty("plannedStart");
+  await refuse("task.schedule", { id: task.id, clear: ["dueAt", "plannedStart"] });
 });
 
 test("task.move records project membership changes within the task's intent", async () => {
@@ -417,6 +425,7 @@ test("task.move records project membership changes within the task's intent", as
     expect(kernel.space.read().at(-1)).toMatchObject({ type: "task.moved", stream: "task:" + task.id, data: input });
     expect(rebuild(kernel.space, work.projections.tasks).get(task.id)?.project).toBe(project);
   }
+  await refuse("task.move", { ...move, project: "second" });
 });
 
 for (const status of ["done", "cancelled"]) {

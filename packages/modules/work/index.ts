@@ -28,6 +28,9 @@ const dates = { dueAt: string, plannedStart: string };
 const creation = { ...object({ ...taskInput.properties, ...dates, project: string, checklist: strings }),
   optional: ["dueAt", "plannedStart", "project", "checklist"] } as const;
 const schedule = { ...object({ id: string, ...dates }), optional: ["dueAt", "plannedStart"] } as const;
+const scheduleChange = { ...object({ ...schedule.properties,
+  clear: { type: "array", items: { type: "enum", values: ["dueAt", "plannedStart"] } } }),
+  optional: ["dueAt", "plannedStart", "clear"] } as const;
 const move = object({ id: string, project: string });
 const projectInput = object({ id: string, title: string });
 const projects = entries<{ id: string; title: string; intent: string }>("project.created");
@@ -164,16 +167,23 @@ const module = defineModule({
       if (task.intent.id !== intent!.id || projects.get(input.project)?.intent !== task.intent.id) {
         return { refusal: "Expected a project for the task's intent." };
       }
+      if (task.project === input.project) return { refusal: "The task is already in this project." };
       return record("task.moved", "task:" + input.id, input);
     } },
-    "task.schedule": { schema: schedule, decide({ tasks, assignments }, { input }) {
+    "task.schedule": { schema: scheduleChange, decide({ tasks, assignments }, { input, intent }) {
       const task = tasks.get(input.id);
       if (!task) return { refusal: "Unknown task." };
       const refusal = editRefusal(task, assignments);
       if (refusal) return refusal;
-      const dueAt = input.dueAt ?? task.dueAt;
-      const plannedStart = input.plannedStart ?? task.plannedStart;
+      if (task.intent.id !== intent!.id) return { refusal: "Expected the task's intent." };
+      const clear = new Set(input.clear ?? []);
+      if (clear.has("dueAt") && input.dueAt !== undefined || clear.has("plannedStart") && input.plannedStart !== undefined) {
+        return { refusal: "A time cannot be both set and cleared." };
+      }
+      const dueAt = clear.has("dueAt") ? undefined : input.dueAt ?? task.dueAt;
+      const plannedStart = clear.has("plannedStart") ? undefined : input.plannedStart ?? task.plannedStart;
       if (!validSchedule({ dueAt, plannedStart })) return { refusal: "Invalid task schedule." };
+      if (dueAt === task.dueAt && plannedStart === task.plannedStart) return { refusal: "The schedule is unchanged." };
       const data = { id: input.id, ...(dueAt && { dueAt }), ...(plannedStart && { plannedStart }) };
       return record("task.scheduled", "task:" + input.id, data);
     } },

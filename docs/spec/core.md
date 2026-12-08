@@ -159,7 +159,7 @@ A project groups tasks under one intent. A task can name one project at creation
 whether the task is joining its first project or moving between projects. The command, task and project
 must share an intent. Done and cancelled tasks cannot move.
 A task may have a planned start and a due time in UTC. The start may equal or precede the due time.
-`task.schedule` updates only the times supplied and validates the resulting pair. Omitting both keeps the schedule.
+`task.schedule` updates only the times supplied, clears the times listed in `clear`, and validates the resulting pair. It must serve the task's intent. A change that leaves the schedule as it was, or that both sets and clears a time, is refused. `task.move` into the project the task is already in is refused.
 Done and cancelled tasks cannot be rescheduled.
 
 A checklist names distinct steps in order. Only the assignee of a started assignment can tick its steps.
