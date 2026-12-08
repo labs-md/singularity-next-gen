@@ -176,7 +176,8 @@ test("attachment moderation requires authority and access to the item", async ()
 test.each([
   "LOCALHOST.", "files.localhost", "127.1", "169.254.0.1", "10.1", "172.16.1", "192.168.1",
   "2130706433", "0x7f000001", "0177.0.0.1", "[::1]", "[fe80::1]", "[febf::1]", "[fc00::1]", "[fdff::1]",
-  "[::ffff:127.0.0.1]", "[::ffff:c0a8:1]",
+  "[::ffff:127.0.0.1]", "[::ffff:c0a8:1]", "localhost..", "foo.localhost..", "[::127.0.0.1]", "[::ffff:0:7f00:1]",
+  "[64:ff9b::7f00:1]", "[2002:7f00:1::]", "[fec0::1]", "224.0.0.1", "[ff02::1]", "255.255.255.255", "198.18.0.1",
 ])("attachment.add refuses local host %s", async host => {
   await prepareThread([]);
   await refuse("attachment.add", { ...sampleFile, address: "https://" + host + "/file" });

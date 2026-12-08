@@ -16,14 +16,17 @@ blockIPv4([127], 8);
 blockIPv4([169, 254], 16);
 blockIPv4([172, 16], 12);
 blockIPv4([192, 168], 16);
-localNetworks.addAddress("::", "ipv6");
-localNetworks.addAddress("::1", "ipv6");
-localNetworks.addSubnet("fc00::", 7, "ipv6");
-localNetworks.addSubnet("fe80::", 10, "ipv6");
+blockIPv4([198, 18], 15);
+blockIPv4([224], 4);
+blockIPv4([240], 4);
+// IPv6: unspecified and IPv4-compatible, IPv4-translated, NAT64 and 6to4 (all can embed a local IPv4 address),
+// unique local, link-local, old site-local and multicast.
+for (const [prefix, bits] of [["::", 96], ["::ffff:0:0:0", 96], ["64:ff9b::", 96], ["2002::", 16], ["fc00::", 7],
+  ["fe80::", 10], ["fec0::", 10], ["ff00::", 8]] as const) localNetworks.addSubnet(prefix, bits, "ipv6");
 
 function localHost(hostname: string) {
   if (hostname.startsWith("[")) return localNetworks.check(hostname.slice(1, -1), "ipv6");
-  const host = hostname.replace(/\.$/, "");
+  const host = hostname.replace(/\.+$/, "");
   return host === "localhost" || host.endsWith(".localhost") || (isIPv4(host) && localNetworks.check(host));
 }
 
