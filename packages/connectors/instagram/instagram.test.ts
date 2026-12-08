@@ -424,6 +424,98 @@ test("a late confirmation keeps an intervening customer's handover actionable", 
   expect(rebuild(kernel.space, work.projections.tasks).get(task)).toMatchObject({
     proofs: [], definitionOfDone: expect.stringContaining("Do not resend") });
 });
+test("replay preserves the closure of a historical follow-up with accurate echo evidence", async () => {
+  await incoming();
+  release();
+  respond = () => { throw new Error("response lost"); };
+  await port.next();
+  const id = row().task!;
+  kernel.space.append({ stream: "task:" + id, type: "contact.resendconfirmed", v: 1,
+    actor: { kind: "connector", id: "instagram" }, principal: "owner", intent: { id: "help", v: 1 }, command: null,
+    data: { id, reply: row().lastReply, external: "lost", release: true } });
+  const task = rebuild(kernel.space, work.projections.tasks).get(id);
+  expect(task?.proofs).toEqual([expect.stringContaining("an echo with identical text was observed")]);
+});
+async function assign(task: string) {
+  await accepted("assignment.propose", { id: "a1", task, assignee: "owner" });
+  await accepted("assignment.confirm", { id: "a1" });
+}
+for (const engaged of [true, false]) {
+  test("B1 identical native echo after a lost send, follow-up assigned " + engaged, async () => {
+    await incoming();
+    release("agent", "worker words");
+    respond = () => { throw new Error("response lost"); };
+    await port.next();
+    const task = row().task!;
+    expect(row().failureReason).toBe("delivery_unknown");
+    if (engaged) await assign(task);
+    clock += 120_000;
+    const echo = envelope({ message: { mid: "person-retype", text: "worker words", is_echo: true } }, true);
+    expect((await post(echo)).status).toBe(200);
+    expect(row().failureReason).toBeUndefined();
+    const followup = rebuild(kernel.space, work.projections.tasks).get(task)!;
+    if (engaged) {
+      expect(row()).toMatchObject({ task, state: "with_person" });
+      expect(followup.proofs).toEqual([]);
+      expect(followup.definitionOfDone).toContain("an echo with identical text was observed");
+      await accepted("contact.takeover", { id: row().id, assignment: "a1" });
+    } else {
+      expect(row().state).toBe("waiting");
+      expect(row().task).toBeUndefined();
+      expect(followup.proofs).toEqual([expect.stringContaining("an echo with identical text was observed")]);
+      expect(kernel.space.eventsOfType("task.routeupdated")).toHaveLength(1);
+    }
+  });
+}
+for (const action of ["edit", "unsend", "expired"]) {
+  test("B5 out-of-order " + action + " across restart", async () => {
+    const field = action === "unsend" ? { message: { mid: "in", is_deleted: true } } :
+      { message_edit: { mid: "in", text: "updated text", num_edit: 1 } };
+    expect((await post(envelope(field))).status).toBe(200);
+    kernel.space.close();
+    await open();
+    if (action === "expired") clock += day;
+    await incoming();
+    const received = row().messages[0];
+    if (action === "edit")
+      expect(received).toMatchObject({ originalText: body, customerData: { text: "updated text" } });
+    if (action === "unsend") expect(received?.retracted).toBe(true);
+    if (action === "expired") {
+      expect(kernel.space.eventsOfType("contact.updatequeued")).toHaveLength(1);
+      expect(received?.customerData).toEqual({ text: body });
+      expect(kernel.space.eventsOfType("contact.updated")).toHaveLength(0);
+    }
+  });
+}
+test("resolution closes reminders left open by an earlier takeover", async () => {
+  await incoming();
+  await accepted("contact.escalate", { id: row().id, reason: "no_answer", asked: false, message: message.mid });
+  await post(envelope({ message: { mid: "again", text: "hello?" } }));
+  clock += 10;
+  await accepted("contact.escalate", { id: row().id, timeout: true });
+  const reminder = kernel.space.eventsOfType("task.routed").at(-1)!.stream.slice(5);
+  // Historical takeovers recorded only this event, leaving the reminder open.
+  kernel.space.append({ stream: "contact:" + row().id, type: "contact.taken", v: 1,
+    actor: { kind: "person", id: "owner" }, principal: null, intent: { id: "help", v: 1 }, command: null,
+    data: { id: row().id } });
+  await accepted("contact.resolve", { id: row().id });
+  expect(rebuild(kernel.space, work.projections.tasks).get(reminder)?.proofs).toHaveLength(1);
+});
+for (const takeReminder of [true, false]) {
+  test("takeover closes reminders, using reminder assignment " + takeReminder, async () => {
+    await incoming();
+    await accepted("contact.escalate", { id: row().id, reason: "no_answer", asked: false, message: message.mid });
+    await post(envelope({ message: { mid: "again", text: "hello?" } }));
+    clock += 10;
+    await accepted("contact.escalate", { id: row().id, timeout: true });
+    const reminder = kernel.space.eventsOfType("task.routed").at(-1)!.stream.slice(5);
+    await assign(takeReminder ? reminder : row().task!);
+    await accepted("contact.takeover", { id: row().id, assignment: "a1" });
+    expect(rebuild(kernel.space, work.projections.tasks).get(reminder)?.proofs).toHaveLength(1);
+    await accepted("contact.resolve", { id: row().id });
+    expect(rebuild(kernel.space, work.projections.tasks).get(reminder)?.proofs).toHaveLength(1);
+  });
+}
 test("a native echo outside the reconciliation interval remains a person's message", async () => {
   await incoming();
   release();

@@ -5,7 +5,7 @@ import { gradeSchema, qualityDefaults, selected, validVerdict, withGrade, window
 import { mentionsForeignCheckout } from "./checkout";
 import { crm } from "../crm";
 import { notElapsed } from "./deadline";
-import { work } from "../work";
+import { routedTaskUpdate, updateRoutedTask, work } from "../work";
 import { requests as paymentRequests } from "../erp/payments";
 import { knowledge, readPage } from "../knowledge";
 import { object, record, string } from "../schema";
@@ -396,9 +396,43 @@ function canResolve(row: Conversation, policy: Config, actor: Actor, timeout: bo
   if (timeout) return row.state === "waiting" && now.getTime() - row.updated >= policy.quietMs;
   return actor.kind === "person" || actor.kind === "agent";
 }
+type MessageUpdate = { id: string; message: string; action: string; value: string; revision: number };
+type QueuedUpdate = { input: MessageUpdate; channel: string; expires: number };
+const updateLifetime = 24 * 60 * 60_000;
+const pendingUpdates: Projection<QueuedUpdate[]> = {
+  init: () => [],
+  apply(state, event) {
+    const at = Date.parse(event.at);
+    const live = state.some(entry => entry.expires <= at) ? state.filter(entry => entry.expires > at) : state;
+    if (event.type !== "contact.updatequeued" && event.type !== "contact.updated") return live;
+    const input = event.data as MessageUpdate;
+    const channel = event.actor.id;
+    const remaining = live.filter(entry => entry.channel !== channel || entry.input.id !== input.id ||
+      entry.input.message !== input.message || entry.input.action !== input.action);
+    if (event.type === "contact.updated") return remaining;
+    return [...remaining, { input, channel, expires: at + updateLifetime }];
+  },
+};
+function applyQueued(pending: QueuedUpdate[], id: string, channel: string, message: string | undefined, now: Date) {
+  const matching = pending.filter(entry => entry.expires > now.getTime() && entry.channel === channel &&
+    entry.input.id === id && entry.input.message === message);
+  return matching.flatMap(entry => change("contact.updated", entry.input).events);
+}
+type EchoEvidence = { id: string; reply: number; external: string; release: boolean };
+function echoTaskUpdate({ id, reply, external, release }: EchoEvidence) {
+  const proof = "Reply " + reply + ": an echo with identical text was observed (" + external + "). Do not resend it.";
+  const definitionOfDone = release ? proof : proof + " Continue the remaining handover.";
+  return { id, routeUpdate: { closed: release, definitionOfDone } };
+}
+type RoutedTask = { id: string; item?: string; proofs: string[] };
+function closeReminders(tasks: Iterable<RoutedTask>, id: string) {
+  const reminders = Array.from(tasks).filter(task => task.item === "conversation:" + id &&
+    task.id.startsWith("reminder-") && !task.proofs.length);
+  return reminders.flatMap(task => updateRoutedTask(task.id, "The takeover reminder is no longer needed.", true));
+}
 const module = defineModule({
   name: "contact", projections: { desk, samples, paymentRequests, crm: crm.projections.conversations,
-    tasks: work.projections.tasks, assignments: work.projections.assignments },
+    tasks: work.projections.tasks, assignments: work.projections.assignments, pendingUpdates },
   events: {
     "contact.configured": [{ v: 1, schema: config }, { v: 2, schema: settingsSchema,
       upcast: data => ({ ...data as Config, threshold: Math.min((data as Config).threshold, 2),
@@ -412,7 +446,10 @@ const module = defineModule({
       { v: 5, schema: scoped, upcast: data => data }],
     "contact.followup": { v: 1, schema: object({ ...key, role: string, task: string }) },
     "contact.updated": { v: 1, schema: update },
-    "contact.resendconfirmed": { v: 1, schema: object({ ...key, reply: number, external: string, release: flag }) },
+    "contact.updatequeued": { v: 1, schema: update },
+    "task.routeupdated": routedTaskUpdate,
+    "contact.resendconfirmed": [{ v: 1, schema: object({ ...key, reply: number, external: string, release: flag }) },
+      { v: 2, schema: routedTaskUpdate.schema, upcast: data => echoTaskUpdate(data as EchoEvidence) }],
     "contact.reminded": { v: 1, schema: object(key) },
     "contact.deliveryconfirmed": { v: 1, schema: object({ ...key, reply: number, release: flag }) },
     "contact.observed": { v: 1, schema: object({ ...receive.properties, sender: string, account: string,
@@ -468,7 +505,8 @@ const module = defineModule({
         return refuse("Expected a person and the configured task.");
       return record("contact.holdset", "contact-policy:holds", input);
     } },
-    "contact.receive": { schema: scoped, decide({ desk: { conversations }, crm }, { actor, input }) {
+    "contact.receive": { schema: scoped, decide({ desk: { conversations }, crm, pendingUpdates },
+      { actor, input }, { now }) {
       if (actor.kind !== "connector") return refuse("Expected a channel connector.");
       if (input.sender !== undefined && (input.channel !== actor.id || !input.sender.trim() ||
           !Number.isSafeInteger(input.receivedAt))) return refuse("Invalid channel sender.");
@@ -489,20 +527,26 @@ const module = defineModule({
           return change("contact.senderlinked", { id, channel, sender, alias });
         return { events: [] };
       }
-      return { events: [{ type: "contact.received", stream: "contact:" + input.id, v: 5, data: input }] };
+      const updates = applyQueued(pendingUpdates, input.id, actor.id, input.account && input.message, now);
+      return { events: [{ type: "contact.received", stream: "contact:" + input.id, v: 5, data: input }, ...updates] };
     } },
-    "contact.update": { schema: update, decide({ desk: { conversations } }, { input, actor }) {
+    "contact.update": { schema: update, decide({ desk: { conversations }, pendingUpdates }, { input, actor }, { now }) {
       const row = conversations.get(input.id);
       const target = row?.messages.find(m => m.external === input.message);
       if (actor.kind !== "connector" || (row && row.channel !== actor.id))
         return refuse("Expected the channel connector.");
-      if (!target) return { events: [] };
+      if (!target) {
+        const queued = pendingUpdates.find(entry => entry.expires > now.getTime() && entry.channel === actor.id &&
+          entry.input.id === input.id && entry.input.message === input.message && entry.input.action === input.action);
+        if (queued && queued.input.revision >= input.revision) return { events: [] };
+        return change("contact.updatequeued", input);
+      }
       const revisions = target.revisions as Record<string, number> | undefined;
       if ((revisions?.[input.action] ?? -1) >= input.revision) return { events: [] };
       return change("contact.updated", input);
     } },
     "contact.observe": { schema: object({ ...receive.properties, sender: string, account: string, receivedAt: number }),
-      decide({ desk: { conversations, policy }, crm, tasks }, { input, actor, id }) {
+      decide({ desk: { conversations, policy }, crm, tasks, pendingUpdates }, { input, actor, id }, { now }) {
         const row = conversations.get(input.id);
         if (!policy || actor.kind !== "connector" || input.channel !== actor.id ||
             crm.get(input.id)?.party !== input.customer ||
@@ -513,11 +557,13 @@ const module = defineModule({
         if (!row?.task && tasks.has(task)) return refuse("Task id already in use.");
         const role = row?.role ?? policy.role;
         const { events } = change("contact.observed", { ...input, role, task });
+        events.push(...applyQueued(pendingUpdates, input.id, actor.id, input.message, now));
         if (!row?.task) events.push(...record("task.routed", "task:" + task, { id: task, role,
           item: "conversation:" + input.id, definitionOfDone: "Continue the conversation or hand it back." }).events);
         return { events };
       } },
-    "contact.delivery": { schema: delivery, decide({ desk: { conversations, policy }, tasks }, { actor, input, id }) {
+    "contact.delivery": { schema: delivery, decide({ desk: { conversations, policy }, tasks, pendingUpdates },
+      { actor, input, id }, { now }) {
       if (actor.kind !== "connector" || conversations.get(input.id)?.channel !== actor.id)
         return refuse("Expected the conversation connector.");
       if (input.status === "failed") {
@@ -536,7 +582,9 @@ const module = defineModule({
         return { events };
       }
       if (input.status === "delivered" || input.status === "read") return change("contact.delivered", input);
-      return change("contact.deliveryrecorded", input);
+      const { events } = change("contact.deliveryrecorded", input);
+      events.push(...applyQueued(pendingUpdates, input.id, actor.id, input.external, now));
+      return { events };
     } },
     "contact.reply": { schema: reply, border: true, decide({ paymentRequests, desk: { conversations, policy, holds } },
       { input, actor }) {
@@ -571,14 +619,17 @@ const module = defineModule({
       return routeHandover(row, policy.role, tasks, id, { ...input, reason: input.reason });
     } },
     "contact.takeover": { schema: object({ ...key, assignment: string }), decide({ desk: { conversations },
-      assignments }, { actor, input }) {
+      assignments, tasks }, { actor, input }) {
       const row = conversations.get(input.id), assignment = assignments.get(input.assignment);
+      const task = assignment && tasks.get(assignment.task);
       if (actor.kind !== "person" || row?.state !== "with_person" || row.holder || !assignment ||
-          assignment.assignee !== actor.id || assignment.task !== row.task ||
-          !["confirmed","started"].includes(assignment.state)) {
+          assignment.assignee !== actor.id || !task || task.item !== "conversation:" + row.id ||
+          task.role !== row.role || task.proofs.length || !["confirmed", "started"].includes(assignment.state)) {
         return refuse("Expected the assigned person.");
       }
-      return change("contact.taken", { id: input.id });
+      const { events } = change("contact.taken", { id: input.id });
+      events.push(...closeReminders(tasks.values(), row.id));
+      return { events };
     } },
     "contact.handback": { schema: object(key), decide({ desk: { conversations } }, { actor, input }) {
       if (actor.kind !== "person" || conversations.get(input.id)?.holder !== actor.id)
@@ -598,7 +649,9 @@ const module = defineModule({
         return refuse("Classify every inbound before resolving.");
       }
       if (!canResolve(row, policy, actor, !!input.timeout, now)) return refuse("Resolution unavailable.");
-      return change("contact.resolved", { ...input, timeout: input.timeout ?? false });
+      const { events } = change("contact.resolved", { ...input, timeout: input.timeout ?? false });
+      events.push(...closeReminders(tasks.values(), row.id));
+      return { events };
     } },
   },
 });
@@ -623,12 +676,16 @@ module.routes.set("contact.delivery", { ...deliveryRoute, run(space, command, ap
   const followup = history.find(e => e.type === "contact.followup" && e.command === failure.command);
   const task = (followup?.data as { task: string } | undefined)?.task;
   // A customer or a person may have acted since the attempt. Keep their handover available.
-  const release = !!task && !history.some(e => e.seq > reply && e.seq !== failure.seq &&
+  const assigned = task && [...rebuild(space, work.projections.assignments).values()].some(a =>
+    a.task === task && ["proposed", "confirmed", "started"].includes(a.state));
+  const release = !!task && !assigned && !history.some(e => e.seq > reply && e.seq !== failure.seq &&
     ["contact.received", "contact.replied", "contact.observed", "contact.taken", "contact.returned",
       "contact.resolved", "contact.escalated", "contact.undelivered"].includes(e.type));
   const events = [...result.events, ...change("contact.deliveryconfirmed", { id, reply, release }).events];
-  if (task) events.push(...record("contact.resendconfirmed", "task:" + task,
-    { id: task, reply, external, release }).events);
+  if (task) {
+    const data = echoTaskUpdate({ id: task, reply, external, release });
+    events.push(...record("task.routeupdated", "task:" + task, data).events);
+  }
   return { events };
 } });
 const configure = module.routes.get("contact.configure")!;

@@ -1,4 +1,5 @@
-import { defineModule, rebuild, type Projection, type ProjectionQuery, type Space } from "@singularity/kernel";
+import { defineModule, isObject, rebuild, type Projection, type ProjectionQuery,
+  type Space } from "@singularity/kernel";
 import { object, record, string, strings } from "../schema";
 import { entries } from "../entries";
 
@@ -16,6 +17,8 @@ interface Task {
   definitionOfDone: string;
   intent: { id: string; v: number };
   proofs: string[];
+  item?: string;
+  role?: string;
   dueAt?: string;
   plannedStart?: string;
   project?: string;
@@ -23,6 +26,12 @@ interface Task {
 }
 
 const taskInput = object({ id: string, definitionOfDone: string });
+// The routing module produces these updates. Work owns their schema and interpretation.
+const routeUpdate = object({ definitionOfDone: string, closed: { type: "boolean" } });
+export const routedTaskUpdate = { v: 1, owner: "work", schema: object({ id: string, routeUpdate }) } as const;
+export function updateRoutedTask(id: string, definitionOfDone: string, closed: boolean) {
+  return record("task.routeupdated", "task:" + id, { id, routeUpdate: { definitionOfDone, closed } }).events;
+}
 const proposal = object({ id: string, task: string, assignee: string });
 const dates = { dueAt: string, plannedStart: string };
 const creation = { ...object({ ...taskInput.properties, ...dates, project: string, checklist: strings }),
@@ -64,16 +73,14 @@ const tasks: Projection<Map<string, Task>> = {
       const { id, project } = event.data as { id: string; project: string };
       return new Map(state).set(id, { ...state.get(id)!, project });
     }
-    if (event.type === "contact.resendconfirmed") {
-      const { id, reply, external, release } = event.data as {
-        id: string; reply: number; external: string; release: boolean };
-
+    // Current and upcast historical events carry the same update on the routed task's stream.
+    if (event.stream.startsWith("task:") && isObject(event.data) && isObject(event.data.routeUpdate)) {
+      const id = event.stream.slice(5);
       const task = state.get(id);
-      if (!task) return state;
-      const confirmation = "Reply " + reply + " confirmed by provider (" + external + "). Do not resend it.";
-      const proofs = release ? [...task.proofs, confirmation] : task.proofs;
-      return new Map(state).set(id, { ...task, proofs, definitionOfDone: confirmation +
-        (release ? "" : " Continue the remaining handover.") });
+      const { definitionOfDone, closed } = event.data.routeUpdate;
+      if (!task?.item || typeof definitionOfDone !== "string" || typeof closed !== "boolean") return state;
+      const proofs = closed ? [...task.proofs, definitionOfDone] : task.proofs;
+      return new Map(state).set(id, { ...task, definitionOfDone, proofs });
     }
     if (event.type === "task.proved") {
       const { id, proof } = event.data as { id: string; proof: string };
