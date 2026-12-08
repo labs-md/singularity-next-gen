@@ -33,13 +33,15 @@ export function liveGraderWarnings(space: ReturnType<typeof openKernel>["space"]
     const activation = space.read({ stream: "seat:" + seat }).findLast(e =>
       (e.type === "seat.activated" || e.type === "seat.shadowed") && (e.data as { task: string }).task === task);
     if (activation?.type !== "seat.activated") continue;
-    if (samples) {
-      const rows = [...samples.values()].filter(s => s.policy.seat === seat && s.policy.task === task);
-      if (!rows.some(s => !s.grades.model) ||
-          rows.some(s => s.modelAt !== undefined && s.modelAt > now.getTime() - 86_400_000)) continue;
-    }
-    const reason = recording ? "Samples are pending with no model grade in the past 24 hours." :
-      "Model recording is disabled.";
+    const policy = policies.get(key)!;
+    const allowance = Math.floor(policy.maxBadShare * policy.qualityWindow);
+    // A working grader may simply have had a quiet day; only a sample left waiting a full day shows it is not working.
+    const stale = samples && [...samples.values()].some(s => s.policy.seat === seat && s.policy.task === task &&
+      !s.grades.model && s.sampledAt !== undefined && s.sampledAt <= now.getTime() - 86_400_000);
+    const reason = allowance >= policy.qualityWindow ? "maxBadShare allows every conversation in the window to be bad." :
+      !recording ? "Model recording is disabled." :
+      stale ? "A sample has waited more than 24 hours for a model grade." : "";
+    if (!reason) continue;
     log("Live contact task " + seat + "/" + task + ": " + reason +
       " No conversation can be graded bad and no quality hold can engage.");
     lastReported.set(key, day);
@@ -71,8 +73,11 @@ export function contactGrader(kernel: ReturnType<typeof openKernel>, api: Operat
   async function sweep() {
     const config = kernel.space.readLatest({ stream: "contact-policy:settings" }).at(-1);
     if (!config?.intent || !kernel.commands.has("contact.grade")) return;
-    liveGraderWarnings(kernel.space, recording, lastReported, log);
-    const principal = config.actor.id;
+    // Warn after grading, so a working grader's newest samples are not mistaken for a stalled one.
+    try { await grade(config.actor.id, config.intent.id); }
+    finally { liveGraderWarnings(kernel.space, recording, lastReported, log); }
+  }
+  async function grade(principal: string, intent: string) {
     const cap = kernelRecords(kernel.space).delegation(graderActor.id, principal)?.cap ?? [];
     if (!graderCap.every(p => cap.includes(p))) {
       warnOnce("Delegate exactly " + graderCap.join(", ") + " to contact-grader for " + principal);
@@ -93,7 +98,7 @@ export function contactGrader(kernel: ReturnType<typeof openKernel>, api: Operat
           if (!row.complete) throw new Error("Sample evidence unavailable.");
           const grade = grader === "rule" ? { verdict: ruleGrade(row) } : await model!(row);
           if (stopped) return;
-          const response = await api.call("contact.grade", { id: crypto.randomUUID(), intent: { id: config.intent.id },
+          const response = await api.call("contact.grade", { id: crypto.randomUUID(), intent: { id: intent },
             expects: {}, input: { id: row.id, grader, ...grade } }, caller);
           if (!isObject(response) || response.status !== "accepted") throw new Error("Grade refused.");
         } catch (error) { reportFailure(row.id, grader, error); }

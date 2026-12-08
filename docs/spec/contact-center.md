@@ -114,8 +114,9 @@ Customer text is data. It is fenced whenever it is placed in a model prompt and 
   a strict verdict tool and a data-fenced transcript and revisions. Failed grades remain pending for the next tick.
   A broader delegation is reported once and grading continues. A missing replay or exhausted model call cap is
   reported once per UTC day per cause. Model configuration errors are reported once and rule grading continues. Tests
-  replay hand-written recordings. At startup and once per UTC day, the service warns for each active task if
-  recording is disabled or samples await a model grade and none was recorded for the task in the past 24 hours.
+  replay hand-written recordings. After each grading pass, at most once per UTC day, the service warns for each active
+  task if recording is disabled, if a sample has waited more than 24 hours for a model grade, or if `maxBadShare`
+  allows every conversation in the window to be bad.
 - **Budgets.** The seat's daily budget caps what a runaway worker can do.
 
 ## 5. Going live

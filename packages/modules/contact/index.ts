@@ -184,7 +184,7 @@ const samples: Projection<Sampling> = {
     if (state.wroteAgain.has(id) || row.escalations.includes("customer_asked") ||
         selected(event.spaceId ?? event.space, id, settings.sampleShare)) {
       next.rows = new Map(state.rows).set(id, { id, policy: settings, seq: event.seq, messages: row.messages,
-        escalations: row.escalations, grades: {} });
+        escalations: row.escalations, grades: {}, sampledAt: at });
       pending.delete(id);
       next.replies = new Map(next.replies);
       next.replies.delete(id);

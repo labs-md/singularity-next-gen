@@ -540,28 +540,40 @@ for (const directory of [undefined, "missing-replay"]) test("live grader warning
   expect(warnings()).toHaveLength(3);
 });
 
-test("live recording warns only with pending samples and no model grade in the past day", async () => {
+test("live recording warns only when a sample has waited a full day for a model grade", async () => {
   await accept("contact.configure", { ...policy, sampleShare: 1 });
   await delegateGrader();
   const logs: string[] = [];
   const days = new Map<string, string>();
   const warn = () => liveGraderWarnings(kernel.space, true, days, line => logs.push(line));
   warn();
+  // A working grader after a quiet day: the new sample is fresh, so nothing is reported.
   await finish(id);
   await accept("contact.grade", { id, ...model, verdict: clear }, graderActor);
+  clock = 3 * 86_400_000;
   await finish("pending");
-  clock = 86_400_000 - 1;
+  warn();
+  expect(logs).toEqual([]);
+  clock += 86_400_000 - 1;
   warn();
   expect(logs).toEqual([]);
   clock++;
   warn();
   warn();
-  expect(logs).toEqual(["Live contact task desk/contact.reply: Samples are pending with no model grade " +
-    "in the past 24 hours. " + consequence]);
+  expect(logs).toEqual(["Live contact task desk/contact.reply: A sample has waited more than 24 hours for a model " +
+    "grade. " + consequence]);
   await accept("contact.grade", { id: "pending", ...model, verdict: clear }, graderActor);
   clock *= 2;
   warn();
   expect(logs).toHaveLength(1);
+});
+
+test("a policy that allows every conversation to be bad is reported", async () => {
+  await accept("contact.configure", { ...policy, maxBadShare: 1 });
+  const logs: string[] = [];
+  liveGraderWarnings(kernel.space, true, new Map(), line => logs.push(line));
+  expect(logs).toEqual(["Live contact task desk/contact.reply: maxBadShare allows every conversation in the window " +
+    "to be bad. " + consequence]);
 });
 
 test("quality policy defaults, migration and limits", async () => {
@@ -758,10 +770,12 @@ test("cap and missing replay warnings each recur only on the next UTC day", asyn
       await service.tick();
       await service.tick();
       expect(errors).toHaveLength((day + 1) * 3);
-      expect(errors.at(-2)).toMatchObject({ error: expect.objectContaining({
+      // Grading runs first; the daily live-task warning follows it.
+      expect(errors.at(-3)).toMatchObject({ error: expect.objectContaining({
         message: "Daily grader call cap reached." }) });
-      expect(errors.at(-1)).toMatchObject({ error: expect.objectContaining({
+      expect(errors.at(-2)).toMatchObject({ error: expect.objectContaining({
         message: expect.stringContaining("Missing fence") }) });
+      expect(String(errors.at(-1))).toContain("Model recording is disabled.");
     }
   } finally { rmSync(dir, { recursive: true }); }
 });

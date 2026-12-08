@@ -46,7 +46,7 @@ export function ruleGrade(evidence: Evidence): Verdict {
 }
 export interface Sample {
   id: string; policy: QualityPolicy; messages: Message[]; escalations: string[]; seq: number;
-  grades: Partial<Record<Kind, Verdict>>; firstJudgment?: number; modelAt?: number;
+  grades: Partial<Record<Kind, Verdict>>; firstJudgment?: number; modelAt?: number; sampledAt?: number;
 }
 export function withGrade(sample: Sample, grader: Kind, verdict: Verdict, seq: number): Sample {
   const judges = grader === "model" || !verdict.ok;
