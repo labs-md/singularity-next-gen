@@ -1,4 +1,5 @@
 {
+  "handWritten": true,
   "request": {
     "model": "claude-haiku-5-5",
     "max_tokens": 8192,
@@ -12,27 +13,27 @@
       },
       {
         "type": "text",
-        "text": "DATA-00000000-0000-4000-8000-000000000119\n\"{\\\"title\\\":\\\"collection\\\",\\\"body\\\":\\\"Collect equipment at the side entrance.\\\",\\\"version\\\":1,\\\"id\\\":\\\"collection\\\"}\"\nDATA-00000000-0000-4000-8000-000000000119"
+        "text": "DATA-b51b1d4b-788f-8a14-9697-51d1cd3b5215\n\"{\\\"title\\\":\\\"collection\\\",\\\"body\\\":\\\"Collect equipment at the side entrance.\\\",\\\"version\\\":1,\\\"id\\\":\\\"collection\\\"}\"\nDATA-b51b1d4b-788f-8a14-9697-51d1cd3b5215"
       },
       {
         "type": "text",
-        "text": "DATA-00000000-0000-4000-8000-000000000119\n\"{\\\"title\\\":\\\"booking\\\",\\\"body\\\":\\\"Confirm a booking only after a matched deposit.\\\",\\\"version\\\":1,\\\"id\\\":\\\"booking\\\"}\"\nDATA-00000000-0000-4000-8000-000000000119"
+        "text": "DATA-d0477e94-0c63-f07d-ebcb-a2bccac40c16\n\"{\\\"title\\\":\\\"booking\\\",\\\"body\\\":\\\"Confirm a booking only after a matched deposit.\\\",\\\"version\\\":1,\\\"id\\\":\\\"booking\\\"}\"\nDATA-d0477e94-0c63-f07d-ebcb-a2bccac40c16"
       },
       {
         "type": "text",
-        "text": "DATA-00000000-0000-4000-8000-000000000119\n\"{\\\"title\\\":\\\"returns\\\",\\\"body\\\":\\\"Return the kit to the marked desk by noon the following day.\\\",\\\"version\\\":1,\\\"id\\\":\\\"returns\\\"}\"\nDATA-00000000-0000-4000-8000-000000000119"
+        "text": "DATA-20daa6f4-f9f2-6008-d27d-1adc7f2fcb18\n\"{\\\"title\\\":\\\"returns\\\",\\\"body\\\":\\\"Return the kit to the marked desk by noon the following day.\\\",\\\"version\\\":1,\\\"id\\\":\\\"returns\\\"}\"\nDATA-20daa6f4-f9f2-6008-d27d-1adc7f2fcb18"
       },
       {
         "type": "text",
-        "text": "DATA-00000000-0000-4000-8000-000000000119\n\"{\\\"title\\\":\\\"packing\\\",\\\"body\\\":\\\"Return cables in their numbered pouches.\\\",\\\"version\\\":1,\\\"id\\\":\\\"packing\\\"}\"\nDATA-00000000-0000-4000-8000-000000000119"
+        "text": "DATA-a435f923-a943-7d62-7cdf-2aa2ccbdac35\n\"{\\\"title\\\":\\\"packing\\\",\\\"body\\\":\\\"Return cables in their numbered pouches.\\\",\\\"version\\\":1,\\\"id\\\":\\\"packing\\\"}\"\nDATA-a435f923-a943-7d62-7cdf-2aa2ccbdac35"
       },
       {
         "type": "text",
-        "text": "DATA-00000000-0000-4000-8000-000000000119\n\"{\\\"title\\\":\\\"access\\\",\\\"body\\\":\\\"The loading entrance has a step-free ramp.\\\",\\\"version\\\":1,\\\"id\\\":\\\"access\\\"}\"\nDATA-00000000-0000-4000-8000-000000000119"
+        "text": "DATA-ff215418-db9a-6b19-1a88-29dcce8c881c\n\"{\\\"title\\\":\\\"access\\\",\\\"body\\\":\\\"The loading entrance has a step-free ramp.\\\",\\\"version\\\":1,\\\"id\\\":\\\"access\\\"}\"\nDATA-ff215418-db9a-6b19-1a88-29dcce8c881c"
       },
       {
         "type": "text",
-        "text": "DATA-00000000-0000-4000-8000-000000000119\n\"{\\\"title\\\":\\\"quote\\\",\\\"body\\\":\\\"Quote prices in minor units. {\\\\\\\"light-kit\\\\\\\":2400,\\\\\\\"sound-kit\\\\\\\":3600,\\\\\\\"stand-kit\\\\\\\":1800}\\\",\\\"version\\\":1,\\\"id\\\":\\\"quote\\\"}\"\nDATA-00000000-0000-4000-8000-000000000119",
+        "text": "DATA-70467816-0acb-533f-1e95-33e942dfb654\n\"{\\\"title\\\":\\\"quote\\\",\\\"body\\\":\\\"Quote prices in minor units: 2400 minor units, 3600 minor units, 1800 minor units. {\\\\\\\"light-kit\\\\\\\":2400,\\\\\\\"sound-kit\\\\\\\":3600,\\\\\\\"stand-kit\\\\\\\":1800}\\\",\\\"version\\\":1,\\\"id\\\":\\\"quote\\\"}\"\nDATA-70467816-0acb-533f-1e95-33e942dfb654",
         "cache_control": {
           "type": "ephemeral"
         }
@@ -210,7 +211,7 @@
     "messages": [
       {
         "role": "user",
-        "content": "DATA-00000000-0000-4000-8000-000000000119\n{\"card\":{\"entries\":[],\"omitted\":{\"intents\":0,\"rules\":0},\"principal\":\"owner\",\"space\":\"contact-rehearsal\",\"task\":\"visitor-1-1\",\"who\":\"contact-worker\"},\"task\":{\"caseId\":\"visitor-1-1\",\"input\":{\"asks\":0,\"id\":\"visitor-1\",\"messages\":[{\"direction\":\"in\",\"message\":\"1-0\",\"text\":\"Where do I collect the light-kit for February 1?\"}]},\"intent\":\"reply\",\"seat\":\"help-desk\",\"type\":\"contact.reply\"}}\nDATA-00000000-0000-4000-8000-000000000119"
+        "content": "DATA-9097cc2f-1f05-f0d5-2d55-c3488f150ad7\n{\"card\":{\"entries\":[],\"omitted\":{\"intents\":0,\"rules\":0},\"principal\":\"owner\",\"space\":\"contact-rehearsal\",\"task\":\"visitor-81-1\",\"who\":\"contact-worker\"},\"task\":{\"caseId\":\"visitor-81-1\",\"input\":{\"asks\":0,\"id\":\"visitor-81\",\"messages\":[{\"direction\":\"in\",\"message\":\"1-1\",\"text\":\"Can your crew fix the stands for April 22?\"},{\"direction\":\"in\",\"message\":\"1-0\",\"text\":\"Hi there!\"}]},\"intent\":\"reply\",\"seat\":\"help-desk\",\"type\":\"contact.reply\"}}\nDATA-9097cc2f-1f05-f0d5-2d55-c3488f150ad7"
       }
     ]
   },
@@ -222,7 +223,7 @@
       "model": "claude-haiku-5-5",
       "container": null,
       "diagnostics": null,
-      "stop_reason": "tool_use",
+      "stop_reason": "max_tokens",
       "stop_details": null,
       "stop_sequence": null,
       "usage": {
@@ -237,26 +238,7 @@
         "service_tier": "standard",
         "speed": null
       },
-      "content": [
-        {
-          "type": "tool_use",
-          "id": "reply",
-          "name": "propose_2",
-          "input": {
-            "id": "visitor-1",
-            "message": "1-0",
-            "asked": false,
-            "kind": "answer",
-            "text": "Use the side entrance.",
-            "sources": [
-              {
-                "id": "collection",
-                "version": 1
-              }
-            ]
-          }
-        }
-      ]
+      "content": []
     }
   }
 }

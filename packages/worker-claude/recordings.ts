@@ -29,7 +29,9 @@ export function hash(value: string) {
   return new Bun.CryptoHasher("sha256").update(value).digest("hex");
 }
 
+export const maxAttemptsPerCall = 3;
 export type RecordingOptions = {
+  beforeLiveCall?: () => void;
   mode: "record" | "replay";
   directory: string;
   onUsage?: (request: string, usage: Anthropic.Usage) => void;
@@ -76,7 +78,7 @@ export class Recordings {
     return boundary + "\n" + body + "\n" + boundary;
   }
 
-  async call(request: Request, maxAttempts = 3) {
+  async call(request: Request, maxAttempts = maxAttemptsPerCall) {
     const json = canonicalJson(request);
     const id = hash(json);
     for (let attempt = 1; ; attempt++) {
@@ -85,6 +87,7 @@ export class Recordings {
       if (!(await file.exists())) {
         if (this.options.mode === "replay") throw new Error("Missing recording for request " + id + " attempt " + attempt);
         withoutCredential(json);
+        this.options.beforeLiveCall?.();
         let outcome: Attempt;
         try {
           this.client ??= new Anthropic({ maxRetries: 0 });

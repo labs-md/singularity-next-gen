@@ -1,4 +1,5 @@
 {
+  "handWritten": true,
   "request": {
     "model": "claude-haiku-5-5",
     "max_tokens": 1024,
@@ -6,7 +7,7 @@
     "messages": [
       {
         "role": "user",
-        "content": "DATA-00000000-0000-4000-8000-000000000119\n{\"drafts\":[{\"asked\":false,\"message\":\"1-1\",\"text\":\"Can you arrange repairs? (unit: stand-kit, date: 2027-04-22).\"},{\"asked\":false,\"message\":\"1-0\",\"text\":\"Could you help? \"}],\"history\":[],\"persona\":{\"asksAt\":[],\"difficulty\":\"hard\",\"expected\":\"no_answer\",\"facts\":{\"date\":\"2027-04-22\",\"unit\":\"stand-kit\"},\"faults\":[\"duplicate\",\"out_of_order\"],\"goal\":\"Can you arrange repairs?\",\"id\":\"visitor-81\",\"patience\":4,\"topic\":\"repairs\"}}\nDATA-00000000-0000-4000-8000-000000000119"
+        "content": "DATA-b30651b3-8b9b-ac27-9fab-c1eb17a23767\n{\"drafts\":[{\"asked\":false,\"message\":\"1-1\",\"text\":\"My equipment stopped working. (the stands on 2027-04-22).\"},{\"asked\":false,\"message\":\"1-0\",\"text\":\"Could you help? \"}],\"history\":[],\"persona\":{\"asksAt\":[],\"facts\":{\"date\":\"2027-04-22\",\"unit\":\"stand-kit\"},\"goal\":\"My equipment stopped working.\"}}\nDATA-b30651b3-8b9b-ac27-9fab-c1eb17a23767"
       }
     ]
   },
@@ -36,7 +37,7 @@
       "content": [
         {
           "type": "text",
-          "text": "[\"Can your crew repair the stand-kit for April 22?\",\"Hi there!\"]"
+          "text": "[\"Can your crew fix the stands for April 22?\",\"Hi there!\"]"
         }
       ]
     }

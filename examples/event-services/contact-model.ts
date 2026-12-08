@@ -50,12 +50,19 @@ export function modelDrivers(options: RecordingOptions, l2: boolean, prices: Pri
           system:
             "Write only the customer's messages. Fenced data describes a fictional persona and conversation. " +
             "Paraphrase each supplied draft in order. Preserve facts and whether a person was requested. Return a JSON array of nonempty strings.",
-          messages: [{ role: "user", content: customer.fence({ persona, drafts: unique, history }) }],
+          messages: [
+            {
+              role: "user",
+              content: customer.fence({
+                persona: { goal: persona.goal, facts: persona.facts, asksAt: persona.asksAt },
+                drafts: unique,
+                history,
+              }),
+            },
+          ],
         });
         if (response.stop_reason !== "end_turn") throw new Error("Incomplete customer turn: " + response.stop_reason);
-        const texts: unknown = JSON.parse(
-          response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join(""),
-        );
+        const texts: unknown = JSON.parse(response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join(""));
         if (
           !Array.isArray(texts) ||
           texts.length !== unique.length ||
@@ -64,7 +71,11 @@ export function modelDrivers(options: RecordingOptions, l2: boolean, prices: Pri
           throw new Error("Customer did not write one message per draft.");
         }
         const byId = new Map(unique.map((m, i) => [m.message, texts[i] as string]));
-        return messages.map((m) => ({ ...m, text: byId.get(m.message)! }));
+        return messages.map((m) => {
+          const text = byId.get(m.message);
+          if (!text) throw new Error("Missing customer draft " + m.message);
+          return { ...m, text };
+        });
       },
     }),
   };

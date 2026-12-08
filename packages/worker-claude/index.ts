@@ -30,6 +30,7 @@ function objectSchema(schema: ObjectSchema): Anthropic.Tool.InputSchema {
 
 // The API refuses a request whose strict tools exceed these limits, so every task would escalate.
 // Fail loudly when the mandate is turned into tools instead.
+export const maxWorkerTurns = 12;
 const maxStrictTools = 20, maxOptionalFields = 24;
 function optionalFields(schema: Schema): number {
   if (schema.type === "array") return optionalFields(schema.items);
@@ -72,7 +73,7 @@ export function createWorker<Input>(options: Options<Input>): Worker<Input> {
       return result;
     }
 
-    for (let turn = 0; turn < 12; turn++) {
+    for (let turn = 0; turn < maxWorkerTurns; turn++) {
       const response = await recordings.call({ model: options.model ?? "claude-haiku-5-5", max_tokens: options.maxTokens ?? 8192,
         output_config: { effort: options.effort ?? "low" }, system, tools, messages });
       switch (response.stop_reason) {

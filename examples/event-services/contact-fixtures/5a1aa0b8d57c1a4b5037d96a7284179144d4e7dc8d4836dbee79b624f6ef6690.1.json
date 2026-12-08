@@ -1,4 +1,5 @@
 {
+  "handWritten": true,
   "request": {
     "model": "claude-haiku-5-5",
     "max_tokens": 1024,
@@ -6,7 +7,7 @@
     "messages": [
       {
         "role": "user",
-        "content": "DATA-00000000-0000-4000-8000-000000000119\n{\"drafts\":[{\"asked\":false,\"message\":\"1-0\",\"text\":\"Could you help? Where is collection? (unit: light-kit, date: 2027-02-01).\"}],\"history\":[],\"persona\":{\"asksAt\":[],\"difficulty\":\"easy\",\"expected\":\"solvable\",\"facts\":{\"date\":\"2027-02-01\",\"unit\":\"light-kit\"},\"faults\":[],\"goal\":\"Where is collection?\",\"id\":\"visitor-1\",\"patience\":2,\"topic\":\"collection\"}}\nDATA-00000000-0000-4000-8000-000000000119"
+        "content": "DATA-02f0ab26-7307-ad25-77e6-f77673ca17bd\n{\"drafts\":[{\"asked\":false,\"message\":\"1-0\",\"text\":\"Hello. Which door do I use to get my order? (the lighting kit on 2027-02-01).\"}],\"history\":[],\"persona\":{\"asksAt\":[],\"facts\":{\"date\":\"2027-02-01\",\"unit\":\"light-kit\"},\"goal\":\"Which door do I use to get my order?\"}}\nDATA-02f0ab26-7307-ad25-77e6-f77673ca17bd"
       }
     ]
   },
@@ -36,7 +37,7 @@
       "content": [
         {
           "type": "text",
-          "text": "[\"Where do I collect the light-kit for February 1?\"]"
+          "text": "[\"Which door should I use to pick up the lighting kit for February 1?\"]"
         }
       ]
     }
