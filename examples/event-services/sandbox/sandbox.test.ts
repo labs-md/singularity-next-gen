@@ -60,6 +60,26 @@ test("real channel, resumed personas, staff takeover, provider settlement and re
       expect(inbox.html).toContain("Past deadline");
       const id = inbox.html.match(/view=conversation&amp;id=([a-f0-9]+)/)?.[1];
       expect(id).toBeTruthy();
+      // A person can have the operation permissions without belonging to the handover role.
+      const admin = (type: string, input: object) =>
+        db.intake({
+          actor: { id: "owner", kind: "person" },
+          principal: null,
+          type,
+          input,
+          id: crypto.randomUUID(),
+          intent: null,
+          expects: {},
+        });
+      await admin("role.set", {
+        id: "visitor-desk",
+        permits: ["contact.conversation", "assignment.propose", "assignment.confirm", "contact.takeover"],
+      });
+      await admin("identity.assign", { id: "relief", roles: ["visitor-desk"] });
+      const beforeRefusal = db.space.head();
+      await expect(call("take", { id }, tokens.relief)).rejects.toThrow();
+      expect(db.space.head()).toBe(beforeRefusal);
+      await admin("identity.assign", { id: "relief", roles: ["staff", "desk"] });
       await call("take", { id });
       const assignmentCount = db.space.eventsOfType("assignment.proposed").length;
       await expect(call("take", { id }, tokens.relief)).rejects.toThrow("no longer available");

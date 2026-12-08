@@ -147,9 +147,21 @@ export async function serve(
         if (row.state !== "with_person" || row.holder || !row.task)
           throw new StaffNotice("This handover is no longer available. Refresh the inbox.");
         const assignment = crypto.randomUUID();
-        await cmd("assignment.propose", { id: assignment, task: row.task, assignee: who.actor.id });
-        await cmd("assignment.confirm", { id: assignment });
-        await cmd("contact.takeover", { id, assignment });
+        await desk.kernel.space.writeWhenFree(() => {
+          // All three decisions recheck the caller's authority under this write lock.
+          // Throwing rolls back the events and command receipts from earlier decisions.
+          function take(type: string, input: object) {
+            const result = desk.kernel.intake(
+              { ...who, type, input, id: crypto.randomUUID(), intent: { id: "reply" }, expects: {} },
+              { wait: false },
+            );
+            if (result instanceof Promise || result.status !== "accepted")
+              throw new Error("Takeover refused at " + type + ": " + JSON.stringify(result));
+          }
+          take("assignment.propose", { id: assignment, task: row.task, assignee: who.actor.id });
+          take("assignment.confirm", { id: assignment });
+          take("contact.takeover", { id, assignment });
+        });
       } else if (data.op === "reply") {
         const messages = conversationTask(
           { type: "contact.reply", seat: "help-desk", intent: "reply", caseId: id },
