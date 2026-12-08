@@ -217,3 +217,21 @@ time, turns per conversation, model tokens and cost per conversation.
 
 A public example world shows the contact center with an invented business. Real conversations and personas built from
 them belong to a userspace and stay private.
+
+### Contact worker grants in event-services
+
+The desk worker reads `contact.conversation`. Both this view and `erp.conversationopenrequests` use the CRM
+conversation ID as their subject, matched to the signed `contact.reply` grant's exact `id` condition.
+The ERP view resolves the party from that conversation. The deposit flow grants no ERP view. A reply containing
+`{checkout}` requires exactly one outstanding request for the conversation's customer and a link on that request.
+Contact substitutes its URL at decision time and checks the resulting text for another customer's checkout.
+
+The other desk reads are `page.read` for shared playbook pages under page visibility rules and `context.boot` for
+the caller's permission-filtered boot card. The desk also receives `contact.reply`, `contact.resolve`,
+`contact.escalate` and `quote.send`, plus `booking.confirm` in booking rehearsals. The reply mandate names one
+conversation. The deposit version also names one inbound message and permits one reply. Booking grants name the
+booking ID, and quote grants can limit amounts. Neither authorizes a conversation read.
+
+The quote worker has at most `context.boot` for reads. The sales steward receives commands only. The quality
+fixture's desk worker reads only pages. Queue, grading, aggregate CRM and ERP views, discussion and the event log
+are outside the answering worker's delegation. The deadline, grading and channel connectors have separate grants.

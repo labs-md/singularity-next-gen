@@ -215,7 +215,7 @@ test.each([401, 403, 409, 429])("checkout HTTP %i retries with the same request"
   expect(await port.next()).toBe(true);
   expect(requests[1]?.body).toBe(requests[0]?.body);
 });
-test("the worker can select a conversation and only see its customer's open requests", async () => {
+test("a delegated worker without a signed case cannot select a conversation", async () => {
   const agent = { id: "worker", kind: "agent" } as const;
   await accepted("identity.register", agent);
   const operation = "erp.conversationopenrequests";
@@ -226,8 +226,7 @@ test("the worker can select a conversation and only see its customer's open requ
   await accepted("payment.request", { ...request, id: "other-deposit", party: "other" });
   for (const party of ["customer", "other"]) {
     await accepted("conversation.open", { id: "case-" + party, party });
-    const result = await view({ conversation: "case-" + party }) as { value: object };
-    expect(Object.keys(result.value)).toEqual([party === "customer" ? "deposit" : "other-deposit"]);
+    expect(await view({ conversation: "case-" + party })).toMatchObject({ code: "task_restricted" });
   }
   expect(await view({ party: "other" })).not.toHaveProperty("value");
   expect(await view({ conversation: "case-customer", party: "other" })).not.toHaveProperty("value");

@@ -1,7 +1,7 @@
 import { createPublicKey, verify } from "node:crypto";
 import { canonicalJson, isObject, type Schema } from "./json";
-import type { Command } from "./modules";
-import type { Space } from "./space";
+import type { Command, ReadSubject } from "./modules";
+import type { Event, Space } from "./space";
 import type { CommandResult } from "./intake";
 import { kernelRecords } from "./records";
 import type { SeatDefinition } from "./seats";
@@ -105,17 +105,47 @@ export function mandateUsage(space: Space) {
       sumLimit: g.sum?.max ?? null, ...usage(space, m, g.type, day) }));
   });
 }
+function currentMandate(space: Space, event: Event, stored: Stored, holder: string, principal: string) {
+  const view = kernelRecords(space);
+  const { mandate, device, publicKey, delegation } = stored;
+  return event.actor.id === principal && Date.parse(mandate.expiresAt) > space.now().getTime() &&
+    space.streamVersion(event.stream) === event.streamVersion &&
+    view.delegation(holder, principal)?.version === delegation &&
+    view.identity(principal)?.approvalKeys.some(k => k.device === device && k.publicKey === publicKey) &&
+    !space.read({ stream: "identity:" + principal, afterSeq: event.seq }).some(e =>
+      e.type === "identity.keyrevoked" && (e.data as { device: string }).device === device);
+}
+
+export function permitsSubject(space: Space, holder: string, principal: string | null, subject: ReadSubject) {
+  const view = kernelRecords(space);
+  if (!principal || !view.personPermits(principal, "gate.approve") ||
+      !view.delegationPermits(holder, principal, subject.type)) return false;
+  return space.eventsOfType("mandate.granted").some(event => {
+    const stored = event.data as Stored;
+    const m = stored.mandate;
+    const grant = m.grants.find(g => g.type === subject.type);
+    if (!grant?.count) return false;
+    const conditions = grant.conditions.filter(c => Bun.deepEquals(c.path, subject.path));
+    if (!conditions.length || !conditions.every(c => c.op === "eq" && c.value === subject.value)) return false;
+    const history = space.read({ stream: "seat:" + m.seat });
+    const seat = history[0]?.data as SeatDefinition | undefined;
+    const task = seat?.tasks.find(t => t.type === subject.type || t.alternatives?.includes(subject.type));
+    if (!task || seat?.holder !== holder || !m.intents.some(i => view.intent(i)?.active)) return false;
+    const mode = history.findLast(e => ["seat.activated", "seat.shadowed"].includes(e.type) &&
+      (e.data as { task: string }).task === task.type);
+    return mode?.type === "seat.activated" && currentMandate(space, event, stored, holder, principal);
+  });
+}
+
 export function coverage(space: Space, command: Command, seat: SeatDefinition) {
   const view = kernelRecords(space);
   const now = space.now().toISOString();
   if (!command.principal || !view.personPermits(command.principal, "gate.approve") || (command.expiresAt && Date.parse(command.expiresAt) <= Date.parse(now))) return;
   for (const e of space.eventsOfType("mandate.granted")) {
-    const { mandate: m, device, publicKey, delegation } = e.data as Stored;
-    if (m.seat !== seat.id || e.actor.id !== command.principal || !m.intents.includes(command.intent!.id) ||
-        Date.parse(m.expiresAt) <= Date.parse(now) || space.streamVersion(e.stream) !== e.streamVersion ||
-        view.delegation(seat.holder, command.principal)?.version !== delegation ||
-        !view.identity(command.principal)?.approvalKeys.some(k => k.device === device && k.publicKey === publicKey) ||
-        space.read({ stream: "identity:" + command.principal, afterSeq: e.seq }).some(h => h.type === "identity.keyrevoked" && (h.data as {device: string}).device === device)) continue;
+    const stored = e.data as Stored;
+    const m = stored.mandate;
+    if (m.seat !== seat.id || !m.intents.includes(command.intent!.id) ||
+        !currentMandate(space, e, stored, seat.holder, command.principal)) continue;
     const g = m.grants.find(g => g.type === command.type);
     if (!g || !g.conditions.every(c => {
       const v = field(command.input, c.path);

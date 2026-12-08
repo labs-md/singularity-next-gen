@@ -136,7 +136,7 @@ party, an amount in positive integer minor units, a receivable account and a bus
 takes no approval and posts no movement.
 
 A delegated connector creates a checkout for an open request. `payment.linked` records the request id and customer URL.
-The contact worker can send that URL through an ordinary `contact.reply` covered by its seat's mandate.
+The contact worker submits `{checkout}` in a covered `contact.reply`. The module resolves the URL at decision time.
 `erp.openrequests` shows outstanding amounts and links. Grant this customer-data view only to seats that need it.
 
 Only a delegated connector can issue `payment.receive`. The driver verifies the provider notification first.
@@ -163,6 +163,22 @@ The `erp.received` view includes all three outcomes.
 - **Approval** is a kernel command, `gate.approve`, that only a person can issue, carrying an **approval proof**: a signature over the SHA-256 digest of canonical JSON `{ spaceId, command }` made with a key registered to that person's device. The approval carries the held command's intent automatically. It needs no intent of its own. Agents have no approval keys. In the first version the key is an Ed25519 key pair held by the person's client. A passkey can replace it later behind the same check.
 - On approval the kernel re-runs intake and `decide` against the current facts. If a fact moved since the command was held, the approval fails and the command must be prepared again.
 - Every event records both the actor and the principal.
+
+### Agent reads of one item
+
+A module query may declare a subject as a command type, a literal input path and the requested item's string ID.
+The command and path identify what the ID means. The interface validates the query input and checks authority in
+the same read transaction as the projection. An agent needs the query permission plus a current mandate signed by
+its acting principal for a live task on its own seat. A positive-count grant for the declared command must constrain
+the declared path to that exact ID by equality. An unrestricted grant or a matching value on another path gives no
+read authority. The signer must still hold approval and command authority, the signing key and delegation must still
+be current, and at least one mandate intent must be active.
+
+A worker supplies its proposal's case ID, so it cannot establish its own read authority with a task reference.
+The signed scope lasts until expiry, revocation, replacement or loss of the authority above. Closing a proposal
+or completing a turn leaves that scope in place. Other command fields and daily spending limits constrain execution.
+Reads spend no budget. A missing scope returns `task_restricted` before looking up the item.
+People keep role-based reads. Queries without a subject and non-agent connector reads retain their permission checks.
 
 ### Standing mandates
 

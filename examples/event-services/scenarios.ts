@@ -241,7 +241,7 @@ export const scenarios = [
     ...invoiced(),
     step("owner", async ctx => {
       await setupDesk(ctx, first, "party-" + first, { deposits: "Send the deposit checkout for this quote." },
-        undefined, ["erp.conversationopenrequests"], "deposit");
+        undefined, "deposit");
       await submit(ctx, "identity.register", { id: "checkout", kind: "connector" });
       await submit(ctx, "delegation.grant", { agent: "checkout", principal: "owner",
         cap: ["payment.link", "payment.receive"] });
@@ -255,10 +255,8 @@ export const scenarios = [
     action("inbox", "contact.receive", { id: first, customer: "party-" + first, message: "deposit",
       channel: "mail", text: "How do I pay my deposit?" }, "reply"),
     step("contact-worker", async ctx => {
-      const view = await ctx.call("erp.conversationopenrequests", { conversation: first });
-      if (!isObject(view) || !isObject(view.value) || !isObject(view.value[first])) throw new Error("Missing deposit.");
       const input = { id: first, message: "deposit", asked: false, kind: "answer",
-        text: "Pay your deposit at " + view.value[first].url, sources: [{ id: "deposits", version: 1 }] };
+        text: "Pay your deposit at {checkout}", sources: [{ id: "deposits", version: 1 }] };
       const [result] = await runWorker(ctx, { seat: "help-desk", type: "contact.reply", intent: "reply",
         caseId: "deposit", input }, () => [{ caseId: "deposit", input, expects: {} }]);
       if (!isObject(result) || result.status !== "accepted") throw new Error("Deposit reply refused.");

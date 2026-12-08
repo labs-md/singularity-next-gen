@@ -593,13 +593,19 @@ const module = defineModule({
           !input.text.trim() || row.needsPerson || (row.handover && input.kind !== "handover")) {
         return refuse("Conversation unavailable for reply.");
       }
-      if (mentionsForeignCheckout(input.text, row.customer, paymentRequests.values())) {
+      let text = input.text;
+      if (text.includes("{checkout}")) {
+        const open = [...paymentRequests.values()].filter(r => r.party === row.customer && r.remaining > 0);
+        if (open.length !== 1 || !open[0].url) return refuse("Expected one open payment request with a checkout link.");
+        text = text.replaceAll("{checkout}", () => open[0].url!);
+      }
+      if (mentionsForeignCheckout(text, row.customer, paymentRequests.values())) {
         return refuse("Payment link belongs to another customer.");
       }
       const requests = requestCount(row, input);
       if (requests === undefined) return refuse("Classify every pending message consistently.");
       if (input.kind !== "handover" && needsHandover(row, policy, holds, requests)) return refuse("Handover required.");
-      return change("contact.replied", input);
+      return change("contact.replied", { ...input, text });
     } },
     "contact.escalate": { seatless: true, schema: escalationCommand, decide({ desk: { conversations, policy, holds },
       tasks }, { input, id, actor }, { now }) {
@@ -751,6 +757,7 @@ module.routes.set("contact.takeover", { ...takeover, run(space, command, approve
 } });
 const queries = new Map<string, ProjectionQuery>();
 queries.set("contact.conversation", { schema: object(key), permission: "contact.conversation", outputSchema: {},
+  subject: input => ({ type: "contact.reply", path: ["id"], value: String(input.id) }),
   run: (space, input) => rebuild(space, conversations).get(String(input.id)) ?? null });
 queries.set("contact.queue", { schema: object({}), permission: "contact.queue", outputSchema: { type: "array" },
   run(space) {

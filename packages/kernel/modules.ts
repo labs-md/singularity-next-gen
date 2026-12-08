@@ -52,7 +52,10 @@ export interface ModuleRoute {
   run(space: Space, command: Command, approved?: boolean): Outcome;
 }
 
+export interface ReadSubject { type: string; path: string[]; value: string }
+
 export interface ProjectionQuery {
+  subject?(input: Record<string, unknown>): ReadSubject;
   outputSchema: Record<string, unknown>;
   schema: Schema;
   permission: string;

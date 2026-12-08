@@ -1,4 +1,7 @@
-import { expired, mandateUsage, seatUsage, isObject, validate, type Actor, type Command, type openKernel, type Schema } from "@singularity/kernel";
+import {
+  expired, isObject, mandateUsage, permitsSubject, seatUsage, validate,
+  type Actor, type Command, type openKernel, type ProjectionQuery, type Schema,
+} from "@singularity/kernel";
 import { commandInput, commandResult, credentialResult, jsonSchema, object, refusal, type JsonSchema } from "./schema";
 import { createDriver, SpaceContext } from "@singularity/context";
 
@@ -54,7 +57,8 @@ export function operations(kernel: Kernel, currentIntent?: (caller: Caller) => s
     });
   }
 
-  function read(name: string, permission: string, description: string, schema: Schema, value: JsonSchema, run: Handler) {
+  function read(name: string, permission: string, description: string, schema: Schema, value: JsonSchema, run: Handler,
+    subject?: ProjectionQuery["subject"]) {
     add({ name, permission, description, inputSchema: jsonSchema(schema), outputSchema: { oneOf: [object({ value }), refusal] } },
       async (args, caller) => {
         const result = kernel.space.readTransaction(() => {
@@ -62,6 +66,10 @@ export function operations(kernel: Kernel, currentIntent?: (caller: Caller) => s
           if (denied) return denied;
           try {
             validate(schema, args);
+            if (subject && caller.actor.kind === "agent" &&
+                !permitsSubject(kernel.space, caller.actor.id, caller.principal, subject(args))) {
+              return { status: "refused", code: "task_restricted", message: "The seat does not cover this item." };
+            }
             return { value: run(args, caller) };
           } catch (error) {
             if (error instanceof TypeError) return invalid(error.message);
@@ -76,7 +84,7 @@ export function operations(kernel: Kernel, currentIntent?: (caller: Caller) => s
   for (const module of kernel.modules) {
     for (const [name, query] of module.queries ?? []) {
       read(name, query.permission, "Read the " + name + " projection.", query.schema, query.outputSchema,
-        (args, caller) => query.run(kernel.space, args, caller.actor, caller.principal));
+        (args, caller) => query.run(kernel.space, args, caller.actor, caller.principal), query.subject);
     }
   }
   read("context.boot", "context.boot", "Read the caller's boot card.",

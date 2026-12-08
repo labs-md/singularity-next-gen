@@ -59,7 +59,6 @@ export async function setupDesk(
   customer: string,
   pages: Record<string, string>,
   quoteLimit?: number,
-  extraPermissions: string[] = [],
   replyMessage?: string,
 ) {
   await submit(ctx, "identity.register", deadlineActor);
@@ -68,7 +67,7 @@ export async function setupDesk(
   const actions = quoteLimit === undefined ? [] : ["booking.confirm"];
   await submit(ctx, "identity.register", { id: worker, kind: "agent" });
   await submit(ctx, "delegation.grant", { agent: worker, principal: "owner",
-    cap: [...cap, ...actions, ...extraPermissions] });
+    cap: [...cap, ...actions] });
   await submit(ctx, "delegation.grant", {
     agent: "inbox",
     principal: "owner",
@@ -174,8 +173,6 @@ export const contactScenarios = cases.map((name) => {
     reopen: name === "reopen",
     takeover: name === "takeover",
   };
-  if (name === "notice_refused")
-    steps.push({ actor: "owner", run: (ctx) => submit(ctx, "mandate.revoke", { id: seat, version: 1 }, intent) });
   if (facts.hold)
     steps.push({ actor: "owner", run: (ctx) => submit(ctx, "contact.sethold", { seat, task: type, held: true }, intent) });
   if (facts.wantsQuote) {
@@ -204,10 +201,18 @@ export const contactScenarios = cases.map((name) => {
     steps.push(inbound);
     if (name === "silent") return;
     if (name === "duplicate") steps.push(inbound);
+    // A person can revoke the mandate between reading the case and submitting the handover notice.
+    let beforeRevocation: unknown;
+    if (name === "notice_refused") {
+      steps.push({ actor: worker, async run(ctx) {
+        beforeRevocation = await ctx.call("contact.conversation", { id });
+      } });
+      steps.push({ actor: "owner", run: ctx => submit(ctx, "mandate.revoke", { id: seat, version: 1 }, intent) });
+    }
     steps.push({
       actor: worker,
       async run(ctx) {
-        const view = await ctx.call("contact.conversation", { id });
+        const view = beforeRevocation ?? await ctx.call("contact.conversation", { id });
         if (!isObject(view) || !isObject(view.value) || !Array.isArray(view.value.messages))
           throw new Error("Missing customer message.");
         const row = view.value;

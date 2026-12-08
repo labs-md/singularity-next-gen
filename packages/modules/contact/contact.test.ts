@@ -78,6 +78,70 @@ async function receiveDepositInquiry() {
   await accept("contact.receive", message, inbox);
 }
 
+const subjectCap = ["contact.conversation", "erp.conversationopenrequests", "contact.reply"];
+async function grantCase(version = 2, conditions = [{ path: ["id"], op: "eq", value: id }]) {
+  const mandate = { id: "support", seat: "desk", version, intents: ["help"], expiresAt: new Date(1000).toISOString(),
+    grants: [{ type: "contact.reply", count: 1, conditions }] };
+  await accept("mandate.grant", { mandate, ...key.mandate(kernel.space.id, mandate) });
+}
+
+test.each(["contact.conversation", "erp.conversationopenrequests"])("%s needs the signed case", async name => {
+  await receiveDepositInquiry();
+  await accept("conversation.open", { id: "second", party: "other" });
+  await accept("contact.receive", { ...message, id: "second", message: "other-message", customer: "other" }, inbox);
+  await accept("delegation.grant", { agent: worker.id, principal: owner.id, cap: subjectCap });
+  await grantCase();
+  const input = (value: string) => name === "contact.conversation" ? { id: value } : { conversation: value };
+  const own = name === "contact.conversation" ? { customer } : { [customer]: { party: customer } };
+  const other = name === "contact.conversation" ? { customer: "other" } : { other: { party: "other" } };
+  expect(await read(name, input(id), worker)).toMatchObject({ value: own });
+  expect(await read(name, input("second"), worker)).toMatchObject({ code: "task_restricted" });
+  expect(await read(name, input("second"))).toMatchObject({ value: other });
+  clock = 1000;
+  expect(await read(name, input(id), worker)).toMatchObject({ code: "task_restricted" });
+});
+
+test.each(["revocation", "replacement", "shadow", "key loss", "delegation renewal", "retired intent"])(
+  "%s ends mandate-based read authority", async change => {
+    const delegation = { agent: worker.id, principal: owner.id, cap: subjectCap };
+    await accept("delegation.grant", delegation);
+    await grantCase();
+    if (change === "revocation") await accept("mandate.revoke", { id: "support", version: 2 });
+    if (change === "replacement") await grantCase(3, [{ path: ["message"], op: "eq", value: id }]);
+    if (change === "shadow") await accept("seat.shadow", { id: "desk", task: "contact.reply" });
+    if (change === "key loss") await accept("identity.revokekey", { id: owner.id, device: key.registration.device });
+    if (change === "delegation renewal") await accept("delegation.grant", delegation);
+    if (change === "retired intent") await accept("intent.retire", { id: "help" });
+    expect(await read("contact.conversation", { id }, worker)).toMatchObject({ code: "task_restricted" });
+  });
+
+test("reply expands the checkout for its own customer", async () => {
+  await receiveDepositInquiry();
+  await accept("contact.reply", { ...reply, text: "Pay at {checkout}" }, worker);
+  expect(kernel.space.eventsOfType("contact.replied").at(-1)?.data)
+    .toMatchObject({ text: "Pay at https://checkout.example/ch_other1234" });
+});
+
+test("reply refuses the checkout placeholder while the link is pending", async () => {
+  await accept("currency.set", { currency: "GTQ" });
+  await accept("account.open", { id: "due", kind: "receivable", name: "Invoices" });
+  await accept("payment.request", { id, party: customer, amount: 10, receivable: "due", reference: id });
+  await accept("contact.receive", message, inbox);
+  expect(await send("contact.reply", { ...reply, text: "{checkout}" }, worker))
+    .toMatchObject({ status: "refused", message: expect.stringContaining("checkout link") });
+});
+
+test.each([0, 2])("reply refuses the checkout placeholder with %i open requests", async count => {
+  if (count === 0) await accept("contact.receive", message, inbox);
+  else {
+    await receiveDepositInquiry();
+    await accept("payment.request", { id: "another", party: customer, amount: 5, receivable: "due", reference: "r" });
+    await accept("payment.link", { id: "another", url: "https://checkout.example/another" }, inbox);
+  }
+  expect(await send("contact.reply", { ...reply, text: "{checkout}" }, worker))
+    .toMatchObject({ status: "refused", message: expect.stringContaining("one open payment request") });
+});
+
 const foreign = "https://checkout.example/ch_other123";
 test.each([
   ["exact", foreign], ["uppercase host", foreign.replace("checkout", "CHECKOUT")],
