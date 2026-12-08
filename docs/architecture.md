@@ -68,7 +68,7 @@ The interface uses the context host in `packages/context` for boot and recall. T
 
 Modules are where business vocabulary lives. They decide commands and record events. They store nothing of their own: their tables are projections of the log.
 
-- **Standard modules** ship with every userspace and can be replaced: CRM (people, organizations, conversations, deals), ERP (accounts, movements, receivables, payables, purchases), Work (tasks and assignments), Knowledge (pages and their history) and Discussion (comments, mentions and attachments).
+- **Standard modules** ship with every userspace and can be replaced: CRM (people, organizations, conversations, deals), ERP (accounts, movements, receivables, payables, purchases), Work (tasks and assignments), Knowledge (pages and their history), Discussion (comments, mentions and attachments) and Contact (customer replies and handovers).
 - **Userspace modules** belong to one business or person, for example the way a particular company turns an inquiry into a booking.
 
 Modules share a small set of nouns: party, offer, agreement, job, resource, money and document.
@@ -110,7 +110,7 @@ packages/
   kernel/        intents, command intake, gate, event log, catalog, projections, subscriptions
   context/       Singularity host for the UNVRS driver
   nouns/         shared business nouns
-  modules/       standard modules: crm, erp, work, knowledge, discussion
+  modules/       standard modules: crm, erp, work, knowledge, discussion, contact
   workers/       harness contract and worker drivers
   connectors/    outside services
   interface/     one set of operations exposed as MCP, CLI and HTTP

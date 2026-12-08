@@ -4,6 +4,12 @@ import { readPage } from "./knowledge";
 
 export { createDiscussion, matchesAttachment, type ItemReader } from "./discussion";
 export const discussion = createDiscussion(new Map<string, ItemReader>([
+  ["conversation", (space, id, actor, principal, throughSeq) => {
+    const records = kernelRecords(space, { throughSeq });
+    const allowed = actor.kind === "person" ? records.personPermits(actor.id, "contact.conversation")
+      : !!principal && records.delegationPermits(actor.id, principal, "contact.conversation");
+    return allowed && space.readLatest({ throughSeq, stream: "contact:" + id }).some(e => e.type === "contact.received");
+  }],
   ["page", (space, id, actor, principal, throughSeq) => !!readPage(space, id, actor, principal, throughSeq)],
   ["task", (space, id, actor, principal, throughSeq) => {
     const records = kernelRecords(space, { throughSeq });
@@ -12,10 +18,11 @@ export const discussion = createDiscussion(new Map<string, ItemReader>([
     const permitted = actor.kind === "person"
       ? (principal === null || principal === actor.id) && records.personPermits(actor.id, "work.tasks")
       : principal !== null && records.delegationPermits(actor.id, principal, "work.tasks");
-    return permitted && space.readLatest({ throughSeq, stream: "task:" + id }).some(event => event.type === "task.created");
+    return permitted && space.readLatest({ throughSeq, stream: "task:" + id }).some(event => event.type === "task.created" || event.type === "task.routed");
   }],
 ]));
 
+export { contact } from "./contact";
 export { crm } from "./crm";
 export { erp } from "./erp";
 export { work } from "./work";

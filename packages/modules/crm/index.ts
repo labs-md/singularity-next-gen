@@ -31,10 +31,10 @@ const conversations: Projection<Map<string, Conversation>> = {
       const data = event.data as { id: string; party: string };
       return new Map(state).set(data.id, { ...data, messages: [] });
     }
-    if (event.type === "conversation.recorded") {
+    if (event.type === "conversation.recorded" || event.type === "contact.received" || event.type === "contact.replied") {
       const { id, text, values } = event.data as Message & { id: string };
       const current = state.get(id)!;
-      return new Map(state).set(id, { ...current, messages: [...current.messages, { text, values }] });
+      return new Map(state).set(id, { ...current, messages: [...current.messages, { text, values: values ?? {} }] });
     }
     return state;
   },

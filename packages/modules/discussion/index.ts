@@ -118,7 +118,9 @@ export function createDiscussion(readers: ReadonlyMap<string, ItemReader>) {
         const item = input.item as string;
         if (!canRead(space, item, actor, principal)) return null;
         const thread = rebuild(space, threads).get(item) ?? empty();
-        return { comments: thread.comments.filter(c => !c.removed), attachments: thread.attachments };
+        const linked = item.startsWith("task:") && space.readLatest({ stream: item }).find(e => e.type === "task.routed");
+        const related = linked && (linked.data as { item: string }).item;
+        return { ...(related && canRead(space, related, actor, principal) ? { related } : {}), comments: thread.comments.filter(c => !c.removed), attachments: thread.attachments };
       },
     } },
     events: {

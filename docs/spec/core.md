@@ -109,6 +109,8 @@ defineModule({
 
 ### Standard module rules
 
+- Contact receives channel messages for CRM conversations. Its seat policy names a playbook, a handover role, a request threshold and a quiet period. Replies cross the gate. An answer cites readable current playbook revisions. A handover reply precedes escalation. Work projects the routed task and Discussion links it to the conversation. The report sums time customers spent waiting in the open queue.
+
 - A deal opens as a lead, then moves to qualified, proposal and won. A proposal may return to qualified. Any open deal may be lost. Won and lost are final.
 - Any movement out of a cash account crosses a border and waits for a person's approval, including a move into another cash account, because an account's kind is chosen by whoever opens it. A purchase requires a short printable reference to an external file and its SHA-256 digest. The log stores no file contents.
 - Only the assignee can confirm, reject, start or complete an assignment. Cancelling is a management action.

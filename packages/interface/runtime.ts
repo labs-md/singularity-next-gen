@@ -1,5 +1,5 @@
 import { openKernel, isObject, type Actor } from "@singularity/kernel";
-import { crm, discussion, erp, knowledge, work } from "@singularity/modules";
+import { contact, crm, discussion, erp, knowledge, work } from "@singularity/modules";
 import { operations, type Caller } from "./index";
 
 export function configuredCaller(): Caller {
@@ -12,6 +12,6 @@ export function configuredCaller(): Caller {
 
 export function runtime(path = Bun.env.SNG_SPACE) {
   if (!path) throw new Error("Set SNG_SPACE to the space database path.");
-  const kernel = openKernel(path, [crm, discussion, erp, knowledge, work]);
+  const kernel = openKernel(path, [contact, crm, discussion, erp, knowledge, work]);
   return { kernel, api: operations(kernel), authenticate: kernel.authenticate, close: () => kernel.space.close() };
 }

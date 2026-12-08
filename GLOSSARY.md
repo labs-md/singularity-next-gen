@@ -18,6 +18,8 @@
 
 **Context fabric.** The part of the system that delivers the right context at the right time to every layer. Its contract is defined by the kernel. Its default driver is UNVRS.
 
+**Contact.** The standard module for customer conversations on a channel. A handover tells the customer a person will follow up. Escalation routes a Work task to the designated role.
+
 **Discussion.** The standard module for comments, mentions and attachments on an item. A mention directs a comment notification to a person or an agent who can read that item.
 
 **Driver.** An implementation of a kernel contract that can be swapped, such as a worker harness, a connector or the context fabric.
