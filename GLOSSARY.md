@@ -44,6 +44,8 @@
 
 **Mandate.** A standing approval a person signs for a seat: which border commands it may run without waiting, under which conditions and daily limits, until when. See [ADR-0015](docs/adr/0015-standing-mandates.md).
 
+**Payment request.** An amount a party owes against a receivable, with the business's own reference. A payment connector can create a link to pay it; only a verified provider notification marks it paid. See [ADR-0016](docs/adr/0016-payment-requests-and-links.md).
+
 **Playbook.** The knowledge pages and processes a contact center worker answers from.
 
 **Principal.** The person on whose behalf an actor works.

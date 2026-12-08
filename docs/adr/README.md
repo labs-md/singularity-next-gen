@@ -19,3 +19,4 @@ Each record states one decision, its context and its consequences.
 | [0013](0013-concurrent-command-writers.md) | Let command writers share a space |
 | [0014](0014-first-work-and-knowledge-features.md) | Build a small, chosen subset of work tracking and knowledge tools |
 | [0015](0015-standing-mandates.md) | A person can sign a standing mandate instead of each command |
+| [0016](0016-payment-requests-and-links.md) | Payment requests in ERP, payment links and receipts through connectors |
