@@ -269,11 +269,11 @@ for (const threshold of [1, 2]) test("silent worker after handover at threshold 
   expect(await read("contact.report")).toMatchObject({ value: { sweepEscalations: 1, escalations: { [reason]: 1 } } });
 });
 
-test("a hold starts the default handover timer even without a worker reply", async () => {
+test("a hold keeps the default handover timer an unclassified message started", async () => {
   await accept("contact.receive", message, inbox);
   clock = 500;
   await accept("contact.sethold", { seat: "desk", task: "contact.reply", held: true });
-  clock += 15 * 60_000 - 1;
+  clock = 15 * 60_000 - 1;
   await reject("contact.escalate", { id, timeout: true }, inbox);
   clock++;
   await accept("contact.escalate", { id, timeout: true }, inbox);
@@ -289,4 +289,26 @@ test("lowering the threshold starts a handover deadline without a notice", async
   clock += 50;
   await accept("contact.resolve", { id, timeout: true }, inbox);
   expect(await read("contact.report")).toMatchObject({ value: { sweepEscalations: 1, escalations: { customer_asked: 1 } } });
+});
+
+test("a silent worker cannot keep a customer from a person", async () => {
+  await accept("contact.receive", message, inbox);
+  await accept("contact.receive", { ...message, message: "m2", text: "A person, please." }, inbox);
+  expect(await read("contact.queue")).toMatchObject({ value: [{ id, pending: { reason: "no_answer", ageMs: 0 } }] });
+  clock = 15 * 60_000 - 1;
+  await reject("contact.escalate", { id, timeout: true }, inbox);
+  clock++;
+  await accept("contact.escalate", { id, timeout: true }, inbox);
+  expect(await read("contact.report")).toMatchObject({ value: { sweepEscalations: 1, escalations: { no_answer: 1 } } });
+  expect(await read("contact.queue")).toMatchObject({ value: [{ id, state: "with_person" }] });
+});
+
+test("a classified escalation by an agent comes only from the seat holder", async () => {
+  const other: Actor = { id: "other", kind: "agent" };
+  await accept("identity.register", other);
+  await accept("delegation.grant", { agent: other.id, principal: "owner", cap: ["contact.escalate"] });
+  await accept("contact.receive", message, inbox);
+  expect(await send("contact.escalate", { id, message: "m1", asked: false, reason: "no_answer" }, other))
+    .toMatchObject({ status: "refused", message: "Expected the contact seat's holder." });
+  await accept("contact.escalate", { id, message: "m1", asked: false, reason: "no_answer" }, worker);
 });

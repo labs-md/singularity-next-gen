@@ -564,3 +564,10 @@ test("seatless routes refuse primary and alternative bindings and bypass histori
     delete route.seatless;
   }
 });
+
+test("a command cannot be both seatless and a border", async () => {
+  const { defineModule } = await import("./index");
+  expect(() => defineModule({ name: "mixed", projections: {}, events: {},
+    commands: { "mixed.send": { schema: { type: "number" }, seatless: true, border: true, decide: () => ({ events: [] }) } } }))
+    .toThrow("cannot be both seatless and a border");
+});

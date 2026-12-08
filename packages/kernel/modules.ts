@@ -93,6 +93,8 @@ export function defineModule<State, const Schemas extends Record<string, Schema>
   }
   for (const type in definition.commands) {
     const handler = definition.commands[type];
+    // A seatless command runs outside every seat, so it would also run outside the seat's mandate.
+    if (handler.seatless && handler.border) throw new Error("Command " + type + " cannot be both seatless and a border");
     routes.set(type, { schema: handler.schema, seatless: handler.seatless, mayHold: Boolean(handler.border), run(space, command, approved = false) {
       const events = space.readLatest();
       const state = Object.create(null) as State;

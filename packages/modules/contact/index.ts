@@ -113,10 +113,13 @@ function requestCount(row: Conversation, input: Turn): number | undefined {
   }
   return earlier.size ? undefined : count;
 }
+// A conversation is pending when it must reach a person unless the worker acts first. A message
+// the worker has not classified is pending too, so a silent worker cannot keep a customer waiting.
 function pendingReason(row: Conversation, policy: Config | undefined, holds: Map<string, boolean>) {
   if (!policy || row.state === "resolved" || row.state === "with_person") return;
   if (row.asks - row.handledAsks >= policy.threshold) return "customer_asked";
-  if (row.handover || holds.get(JSON.stringify([policy.seat, policy.task]))) return "no_answer";
+  if (row.handover || holds.get(JSON.stringify([policy.seat, policy.task])) ||
+      row.messages.some(m => m.direction === "in" && m.asked === undefined)) return "no_answer";
 }
 
 interface Desk { conversations: Map<string, Conversation>; policy?: Config; holds: Map<string, boolean> }
@@ -260,6 +263,19 @@ module.routes.set("contact.reply", { ...replyRoute, run(space, command, approved
     }
   }
   return replyRoute.run(space, command, approved);
+} });
+// Escalation runs outside every seat, so a classified escalation by an agent comes only from the
+// configured seat's holder: another agent could otherwise record what the customer asked for.
+// The timeout check stays open to any authorized caller; it only ever moves a customer to a person.
+const escalateRoute = module.routes.get("contact.escalate")!;
+module.routes.set("contact.escalate", { ...escalateRoute, run(space, command, approved) {
+  const input = command.input as { timeout?: unknown };
+  if (command.actor.kind === "agent" && input.timeout !== true) {
+    const settings = rebuild(space, policy);
+    const holder = settings && (space.read({ stream: "seat:" + settings.seat })[0]?.data as { holder?: string } | undefined)?.holder;
+    if (holder !== command.actor.id) return refuse("Expected the contact seat's holder.");
+  }
+  return escalateRoute.run(space, command, approved);
 } });
 const takeover = module.routes.get("contact.takeover")!;
 module.routes.set("contact.takeover", { ...takeover, run(space, command, approved) {
