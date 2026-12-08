@@ -55,6 +55,7 @@ interface Conversation {
   windowStart: number; asked?: boolean;
   account?: string; failureReason?: string; customerMustWrite?: boolean; aliases?: string[]; sender?: string;
   lastReply?: number; needsPerson?: boolean; pendingSince?: number; sweepEscalations?: number;
+  wroteAgainAt?: number; reminderSince?: number; lastReminder?: number; failedReply?: number;
   holder?: string; task?: string; role?: string; updated: number; waitingSince: number; waitMs: number;
   escalations: Reason[]; messages: Record<string, unknown>[]; handover: boolean;
 }
@@ -69,13 +70,35 @@ const conversations: Projection<Map<string, Conversation>> = {
     }
     if (!["contact.received", "contact.replied", "contact.escalated", "contact.taken", "contact.returned",
       "contact.followup", "contact.observed", "contact.updated", "contact.deliveryrecorded", "contact.resolved",
-      "contact.undelivered"].includes(event.type)) return state;
+      "contact.reminded", "contact.deliveryconfirmed", "contact.undelivered"].includes(event.type)) return state;
     const data = event.data as Conversation & Turn & { text: string; kind: string; reason: Reason; timeout?: boolean };
     const at = Date.parse(event.at);
     const previous = state.get(data.id);
     const row: Conversation = previous ? { ...previous } : { id: data.id, customer: data.customer,
       channel: data.channel, state: "open", message: "", asks: 0, handledAsks: 0, windowStart: 0, waitMs: 0, waitingSince: at,
       updated: at, escalations: [], messages: [], handover: false };
+    if (event.type === "contact.deliveryconfirmed") {
+      const d = event.data as { reply: number; release?: boolean };
+      if (row.failedReply === d.reply) {
+        delete row.failureReason;
+        delete row.failedReply;
+        delete row.customerMustWrite;
+      }
+      if (d.release) {
+        row.state = "waiting";
+        row.handover = row.messages.find(m => m.seq === d.reply)?.kind === "handover";
+        delete row.task;
+        delete row.role;
+      }
+    }
+    if (event.type === "contact.reminded") {
+      row.lastReminder = at;
+      delete row.reminderSince;
+    }
+    if (["contact.observed", "contact.taken", "contact.returned", "contact.resolved"].includes(event.type)) {
+      delete row.wroteAgainAt;
+      delete row.reminderSince;
+    }
     if (event.type === "contact.deliveryrecorded") {
       const d = event.data as { external?: string; reply: number };
       if (!previous?.account || !d.external) return state;
@@ -89,8 +112,9 @@ const conversations: Projection<Map<string, Conversation>> = {
         const changed = { ...m, revisions: { ...revisions, [d.action]: d.revision } };
         if (d.action === "reaction") return { ...changed, reaction: d.value };
         if (d.action === "retract") return { ...changed, retracted: true };
-        if (m.direction === "out") return { ...changed, text: d.value };
-        return { ...changed, customerData: { text: d.value } };
+        if (m.direction === "out") return { ...changed, originalText: m.originalText ?? m.text, text: d.value };
+        const originalText = m.originalText ?? (isObject(m.customerData) && m.customerData.text);
+        return { ...changed, originalText, customerData: { text: d.value } };
       });
     }
     if (event.type === "contact.followup") {
@@ -111,6 +135,7 @@ const conversations: Projection<Map<string, Conversation>> = {
         text: data.text, at: event.at }];
     }
     if (event.type === "contact.undelivered" && row.account) {
+      row.failedReply = (event.data as { reply: number }).reply;
       row.failureReason = data.reason;
       row.customerMustWrite = data.customerMustWrite;
     }
@@ -125,6 +150,10 @@ const conversations: Projection<Map<string, Conversation>> = {
     if (event.type === "contact.received") {
       const { sender, alias } = event.data as { sender?: string; alias?: string };
       if (alias && !row.aliases?.includes(alias)) row.aliases = [...row.aliases ?? [], alias];
+      if (row.state === "with_person" && !row.holder) {
+        row.wroteAgainAt = at;
+        row.reminderSince ??= at;
+      }
       if (data.account) row.account = data.account;
       if (sender) row.sender = sender;
       if (row.state !== "with_person") row.state = "open";
@@ -330,6 +359,16 @@ function routeHandover(row: Conversation, role: string, tasks: ReadonlyMap<strin
 }
 function sweep(row: Conversation, policy: Config, holds: Map<string, boolean>, tasks: ReadonlyMap<string, unknown>,
   id: string, now: Date) {
+  if (row.state === "with_person") {
+    if (row.holder || !row.role || row.reminderSince === undefined) return refuse(notElapsed);
+    const since = Math.max(row.reminderSince, row.lastReminder ?? 0);
+    if (now.getTime() - since < policy.handoverMs) return refuse(notElapsed);
+    const task = "reminder-" + id;
+    if (tasks.has(task)) return refuse("Task id already in use.");
+    return { events: [...change("contact.reminded", { id: row.id }).events,
+      ...record("task.routed", "task:" + task, { id: task, role: row.role, item: "conversation:" + row.id,
+        definitionOfDone: "The customer wrote again. Arrange takeover of the outstanding handover." }).events] };
+  }
   const reason = pendingReason(row, policy, holds);
   if (!reason || row.pendingSince === undefined || now.getTime() - row.pendingSince < policy.handoverMs)
     return refuse(notElapsed);
@@ -373,6 +412,9 @@ const module = defineModule({
       { v: 5, schema: scoped, upcast: data => data }],
     "contact.followup": { v: 1, schema: object({ ...key, role: string, task: string }) },
     "contact.updated": { v: 1, schema: update },
+    "contact.resendconfirmed": { v: 1, schema: object({ ...key, reply: number, external: string, release: flag }) },
+    "contact.reminded": { v: 1, schema: object(key) },
+    "contact.deliveryconfirmed": { v: 1, schema: object({ ...key, reply: number, release: flag }) },
     "contact.observed": { v: 1, schema: object({ ...receive.properties, sender: string, account: string,
       receivedAt: number, role: string, task: string }) },
     "contact.senderlinked": { v: 1, schema: object({ ...key, channel: string, sender: string, alias: string }) },
@@ -452,7 +494,9 @@ const module = defineModule({
     "contact.update": { schema: update, decide({ desk: { conversations } }, { input, actor }) {
       const row = conversations.get(input.id);
       const target = row?.messages.find(m => m.external === input.message);
-      if (actor.kind !== "connector" || row?.channel !== actor.id || !target) return refuse("Unknown channel message.");
+      if (actor.kind !== "connector" || (row && row.channel !== actor.id))
+        return refuse("Expected the channel connector.");
+      if (!target) return { events: [] };
       const revisions = target.revisions as Record<string, number> | undefined;
       if ((revisions?.[input.action] ?? -1) >= input.revision) return { events: [] };
       return change("contact.updated", input);
@@ -512,11 +556,12 @@ const module = defineModule({
     "contact.escalate": { seatless: true, schema: escalationCommand, decide({ desk: { conversations, policy, holds },
       tasks }, { input, id, actor }, { now }) {
       const row = conversations.get(input.id);
-      if (!policy || !row || row.state === "resolved" || row.state === "with_person")
+      if (!policy || !row || row.state === "resolved")
         return refuse("Conversation unavailable for escalation.");
       if (input.timeout === true && Object.keys(input).length === 2) return sweep(row, policy, holds, tasks, id, now);
-      if (input.timeout !== undefined || !["agent","person"].includes(actor.kind) || input.message === undefined ||
-        input.asked === undefined || !input.reason) return refuse("Expected a classified escalation.");
+      if (row.state === "with_person" || input.timeout !== undefined || !["agent", "person"].includes(actor.kind) ||
+          input.message === undefined || input.asked === undefined || !input.reason)
+        return refuse("Expected a classified escalation.");
       const requests = requestCount(row, { ...input, message: input.message, asked: input.asked });
       if (requests === undefined) return refuse("Classify every pending message consistently.");
       const forced = requests >= policy.threshold;
@@ -568,7 +613,23 @@ module.routes.set("contact.delivery", { ...deliveryRoute, run(space, command, ap
   });
   if (duplicate && command.actor.kind === "connector" && history.some(e =>
     e.type === "contact.received" && (e.data as { channel: string }).channel === command.actor.id)) return { events: [] };
-  return deliveryRoute.run(space, command, approved);
+  const result = deliveryRoute.run(space, command, approved);
+  if (status !== "echoed" || !external || !("events" in result)) return result;
+  const failure = history.find(e => {
+    const d = e.data as { reply?: number; reason?: string };
+    return e.type === "contact.undelivered" && d.reply === reply && d.reason === "delivery_unknown";
+  });
+  if (!failure) return result;
+  const followup = history.find(e => e.type === "contact.followup" && e.command === failure.command);
+  const task = (followup?.data as { task: string } | undefined)?.task;
+  // A customer or a person may have acted since the attempt. Keep their handover available.
+  const release = !!task && !history.some(e => e.seq > reply && e.seq !== failure.seq &&
+    ["contact.received", "contact.replied", "contact.observed", "contact.taken", "contact.returned",
+      "contact.resolved", "contact.escalated", "contact.undelivered"].includes(e.type));
+  const events = [...result.events, ...change("contact.deliveryconfirmed", { id, reply, release }).events];
+  if (task) events.push(...record("contact.resendconfirmed", "task:" + task,
+    { id: task, reply, external, release }).events);
+  return { events };
 } });
 const configure = module.routes.get("contact.configure")!;
 module.routes.set("contact.configure", { ...configure, run(space, command, approved) {
@@ -640,6 +701,9 @@ queries.set("contact.queue", { schema: object({}), permission: "contact.queue", 
     const now = space.now().getTime();
     return [...conversations.values()].filter(c => c.state !== "resolved").map(row => ({
       id: row.id, state: row.state, ...(row.customerMustWrite && { customerMustWrite: true }),
+      ...(row.wroteAgainAt !== undefined && { wroteAgainAgeMs: Math.max(0, now - row.wroteAgainAt) }),
+      ...(row.reminderSince !== undefined && { pending: { reason: "customer_wrote_again",
+        ageMs: Math.max(0, now - row.reminderSince) } }),
       ...(row.task && { task: row.task }), ...(row.holder && { holder: row.holder }),
       ...(row.pendingSince !== undefined && { pending: { reason: pendingReason(row, policy, holds), ageMs: Math.max(0,
         now - row.pendingSince) } }),

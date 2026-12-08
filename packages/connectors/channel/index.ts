@@ -12,7 +12,7 @@ export interface Outcome {
   external?: string; reason?: string; customerMustWrite?: boolean;
 }
 export interface Dispatch {
-  sender: string; text: string; reply: number; lastInbound: () => number;
+  sender: string; text: string; reply: number; lastInbound: (normalize?: (value: number) => number) => number;
   actorKind?: string;
   authorize: () => void;
 }
@@ -87,6 +87,25 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
     turns.set(stream, task);
     try { await task; } finally { if (turns.get(stream) === task) turns.delete(stream); }
   }
+  function uncertainReply(stream: string, message: Incoming) {
+    const now = space.now().getTime();
+    const candidates = new Map<number, { attemptedAt?: number; unknown?: boolean }>();
+    for (const event of space.read({ stream })) {
+      const d = event.data as { reply?: number; text?: string; status?: string; reason?: string };
+      if (event.type === "contact.replied" && d.text === message.text) candidates.set(event.seq, {});
+      if (!d.reply || !d.status) continue;
+      const candidate = candidates.get(d.reply);
+      if (!candidate) continue;
+      if (d.status === "attempt") candidate.attemptedAt = Date.parse(event.at);
+      else if (d.reason === "delivery_unknown") candidate.unknown = true;
+      else candidates.delete(d.reply);
+    }
+    for (const [reply, { attemptedAt, unknown }] of candidates) {
+      if (!unknown || attemptedAt === undefined) continue;
+      const age = now - attemptedAt;
+      if (age >= 0 && age <= 86_400_000 && message.receivedAt >= attemptedAt - 300_000) return reply;
+    }
+  }
   async function observed(message: Incoming) {
     const stream = "contact:" + key(message.sender);
     authority();
@@ -100,7 +119,8 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
     observing.set(stream, (observing.get(stream) ?? 0) + 1);
     await turn(stream, async () => {
       try {
-        if (!await status(receipt, undefined, message.sender))
+        const reference = uncertainReply(stream, message);
+        if (!await status(receipt, reference, message.sender))
           await receive(message, true);
       } finally {
         const remaining = observing.get(stream)! - 1;
@@ -127,10 +147,11 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
         else if (!origin.sender || key(origin.sender) !== id) outcome = { status: "failed", reason: "unknown_sender" };
         else if (!prior.length) {
           await command("contact.delivery", { id, reply, status: "attempt" });
-          const lastInbound = () => history().reduce((latest, e) => {
+          const lastInbound = (normalize = (value: number) => value) => history().reduce((latest, e) => {
             const d = e.data as Incoming;
-            return e.type === "contact.received" && e.actor.id === name && d.sender === origin.sender
-              ? Math.max(latest, d.receivedAt) : latest;
+            if (e.type !== "contact.received" || e.actor.id !== name || d.sender !== origin.sender) return latest;
+            const at = normalize(d.receivedAt);
+            return Number.isNaN(latest) ? at : Math.max(latest, at);
           }, -Infinity);
           const superseded = () => event.actor.kind === "agent" && (observing.has(event.stream) ||
             history().some(e => e.seq > reply && (e.type === "contact.observed" || (!!account && e.type === "contact.taken"))));
@@ -191,10 +212,10 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
     const history = ["contact.deliveryrecorded", "contact.delivered", "contact.undelivered"]
       .flatMap(type => space.eventsOfType(type)).filter(e => e.actor.kind === "connector" && e.actor.id === name);
     const scoped = sender ? history.filter(e => e.stream === "contact:" + key(sender)) : history;
-    const match = scoped.find(e => {
+    const byId = scoped.find(e => outcome.external && (e.data as Outcome).external === outcome.external);
+    const match = byId ?? scoped.find(e => {
       const d = e.data as { external?: string; reply?: number; status?: string };
-      const sameMessage = outcome.external && d.external === outcome.external;
-      return d.reply && (sameMessage || (d.reply === reference && d.status === "attempt"));
+      return d.reply && d.reply === reference && d.status === "attempt";
     });
     if (match) {
       const { id } = match.data as { id: string };

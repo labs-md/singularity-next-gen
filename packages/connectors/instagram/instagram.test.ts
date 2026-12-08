@@ -107,6 +107,7 @@ test("edits, retractions and reactions preserve classification across replays", 
     expect((await post(envelope(field))).status).toBe(200);
   }
   await incoming();
+  expect(row().messages[0]?.originalText).toBe(body);
   expect(row().messages[0]).toMatchObject({ retracted: true, asked: true, reaction: "like", customerData: { text: "edited" } });
   expect(row().asks).toBe(1);
   expect(kernel.space.eventsOfType("contact.updated")).toHaveLength(3);
@@ -309,4 +310,127 @@ test("an echo during the Graph request waits for its accepted ID", async () => {
   expect((await echo)?.status).toBe(200);
   expect(kernel.space.eventsOfType("contact.observed")).toHaveLength(0);
   expect(kernel.space.eventsOfType("contact.deliveryrecorded").at(-1)?.data).toMatchObject({ status: "echoed" });
+});
+for (const known of [false, true]) {
+  test("unknown updates are acknowledged without recording, known conversation " + known, async () => {
+    if (known) await incoming();
+    for (const field of [{ reaction: { mid: "old", action: "react", reaction: "love" } },
+      { message_edit: { mid: "old", text: "change", num_edit: 1 } }, { message: { mid: "old", is_deleted: true } }]) {
+      expect((await post(envelope(field))).status).toBe(200);
+    }
+    expect(kernel.space.eventsOfType("contact.updated")).toHaveLength(0);
+    expect(kernel.space.eventsOfType("conversation.opened")).toHaveLength(known ? 1 : 0);
+  });
+}
+test("replaying a mixed batch acknowledges the unknown update and records the message once", async () => {
+  const batch = JSON.parse(envelope({ message }));
+  batch.entry.push(JSON.parse(envelope({ reaction: { mid: "old", action: "react", reaction: "love" } })).entry[0]);
+  for (let i = 0; i < 2; i++) expect((await post(JSON.stringify(batch))).status).toBe(200);
+  expect(kernel.space.eventsOfType("contact.received")).toHaveLength(1);
+  expect(kernel.space.eventsOfType("contact.updated")).toHaveLength(0);
+});
+for (const crash of [false, true]) {
+  test("matching echo confirms an uncertain send, restart " + crash, async () => {
+    await incoming();
+    release();
+    let echo: Promise<Response> | undefined;
+    const payload = envelope({ message: { mid: "lost", text: "fixture reply", is_echo: true } }, true);
+    if (crash) {
+      const attempt = await kernel.intake({ id: crypto.randomUUID(), type: "contact.delivery",
+        actor: { id: "instagram", kind: "connector" },
+        principal: "owner", intent: { id: "help" }, expects: {}, input: {
+          id: row().id, reply: row().lastReply, status: "attempt" } });
+      expect(attempt.status).toBe("accepted");
+      kernel.space.close();
+      await open();
+    } else {
+      respond = () => { echo = post(payload); throw new Error("response lost"); };
+    }
+    await port.next();
+    expect((await (echo ?? post(payload))).status).toBe(200);
+    expect((await post(payload)).status).toBe(200);
+    expect(row().messages.filter(m => m.direction === "out")).toMatchObject([{ actorKind: "agent", external: "lost" }]);
+    expect(row().failureReason).toBeUndefined();
+    expect(row().task).toBeUndefined();
+    const task = kernel.space.eventsOfType("task.routed")[0]!;
+    expect(rebuild(kernel.space, work.projections.tasks).get(task.stream.slice(5))?.proofs).toHaveLength(1);
+  });
+}
+for (const native of [true, false]) {
+  test("unclaimed handover routes a rate-limited reminder, native reply " + native, async () => {
+    await incoming();
+    if (native) await post(envelope({ message: { mid: "native", text: "native", is_echo: true } }, true));
+    else await accepted("contact.escalate", { id: row().id, reason: "no_answer", asked: false, message: message.mid });
+    const sweep = () => accepted("contact.escalate", { id: row().id, timeout: true });
+    const owner = { actor: { kind: "person", id: "owner" } as const, principal: null };
+    const queue = () => operations(kernel).call("contact.queue", {}, owner);
+    await post(envelope({ message: { mid: "again", text: "hello?" } }));
+    clock += 10;
+    expect(await queue()).toMatchObject({ value: [{ wroteAgainAgeMs: 10, state: "with_person" }] });
+    await sweep();
+    expect(kernel.space.eventsOfType("task.routed").at(-1)?.data).toMatchObject({ role: "owner" });
+    await post(envelope({ message: { mid: "third", text: "anyone?" } }));
+    expect(kernel.space.eventsOfType("task.routed")).toHaveLength(2);
+    const early = await kernel.intake({ id: crypto.randomUUID(), type: "contact.escalate",
+      actor: { kind: "person", id: "owner" }, principal: null, intent: { id: "help" }, expects: {},
+      input: { id: row().id, timeout: true } });
+    expect(early.status).toBe("refused");
+    clock += 10;
+    await sweep();
+    expect(kernel.space.eventsOfType("task.routed")).toHaveLength(3);
+  });
+}
+test("invalid token routes follow-up and reports once per day without credentials", async () => {
+  respond = () => Response.json({ error: { code: 190, message: "fixture-access" } }, { status: 400 });
+  for (let i = 0; i < 3; i++) {
+    if (i === 2) clock += day;
+    await post(envelope({ message: { mid: String(i), text: body } }));
+    release("person");
+    await port.next();
+    expect(logs).toHaveLength(i === 2 ? 2 : 1);
+  }
+  expect(logs[0]).toMatch(/token/i);
+  expect(logs.join(" ")).not.toContain("fixture-access");
+  expect(row()).toMatchObject({ state: "with_person", failureReason: "invalid_token" });
+});
+test("the reply window accepts Unix seconds and milliseconds and reports implausible timestamps once", async () => {
+  const send = graph("42", () => "fixture-access", async () => Response.json({ message_id: "out" }),
+    () => clock, Bun.sleep, warn);
+  const attempt = (at: number) => send({ sender, text: body, reply: 1, lastInbound: () => at, authorize() {} });
+  for (const at of [clock, clock / 1000]) expect((await attempt(at)).status).toBe("accepted");
+  for (const at of [1, clock * 1000]) expect((await attempt(at)).reason).toBe("invalid_timestamp");
+  expect(logs).toHaveLength(1);
+});
+test("a valid customer timestamp restores the window after a malformed future timestamp", async () => {
+  await post(envelope({ message, timestamp: clock * 1000 }));
+  release();
+  await port.next();
+  expect(row().failureReason).toBe("invalid_timestamp");
+  await post(envelope({ message: { mid: "again", text: body }, timestamp: clock / 1000 }));
+  release("person");
+  await port.next();
+  expect(calls).toHaveLength(1);
+});
+test("a late confirmation keeps an intervening customer's handover actionable", async () => {
+  await incoming();
+  release();
+  respond = () => { throw new Error("response lost"); };
+  await port.next();
+  const task = row().task!;
+  await post(envelope({ message: { mid: "again", text: "please help" } }));
+  await post(envelope({ message: { mid: "lost", text: "fixture reply", is_echo: true } }, true));
+  expect(row()).toMatchObject({ state: "with_person", task });
+  expect(row().failureReason).toBeUndefined();
+  expect(rebuild(kernel.space, work.projections.tasks).get(task)).toMatchObject({
+    proofs: [], definitionOfDone: expect.stringContaining("Do not resend") });
+});
+test("a native echo outside the reconciliation interval remains a person's message", async () => {
+  await incoming();
+  release();
+  respond = () => { throw new Error("response lost"); };
+  await port.next();
+  clock += day + 1;
+  await post(envelope({ message: { mid: "native", text: "fixture reply", is_echo: true } }, true));
+  expect(row().messages.at(-1)).toMatchObject({ actorKind: "person", external: "native" });
+  expect(row().failureReason).toBe("delivery_unknown");
 });

@@ -237,9 +237,12 @@ Worker replies use the 24-hour window. Manual replies from 24 hours until seven 
 Confirm feature access and tag acceptance on the deployed app. After seven days the customer must write first.
 Click-to-Direct ad extensions are ignored. Staff should review undelivered replies and choose a permitted follow-up.
 
-Two live checks remain **unverified**:
+Three live checks remain **unverified**:
 
 1. With Standard Access, can a customer with no app role exchange messages and trigger webhooks? If access fails,
    determine which Advanced Access permissions, Business Verification and App Review Meta requires.
 2. Does a reply typed in the Instagram app produce an echo on the configured account? Verify it appears once in the
    transcript and stops worker replies before enabling automation alongside the native inbox.
+3. Compare a signed event's `entry[].messaging[].timestamp` to the send time. The window uses Unix milliseconds
+   and converts Unix seconds. Research in #138 shows an integer without specifying its unit. Confirm the unit on
+   the deployed subscription.

@@ -14,12 +14,16 @@ function timestamp(value: unknown): number {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) throw new Error("Invalid timestamp.");
   return value;
 }
+// Normalize before comparing inbound messages so a seconds value can follow a milliseconds value.
+function milliseconds(value: number) {
+  return value >= Date.UTC(2010, 0, 1) / 1000 && value < 10_000_000_000 ? value * 1000 : value;
+}
 async function record(raw: unknown, account: string, port: Port) {
   if (!isObject(raw) || !isObject(raw.sender) || !isObject(raw.recipient)) throw new Error("Invalid envelope.");
   const fromBusiness = raw.sender.id === account;
   if (!fromBusiness && raw.recipient.id !== account) throw new Error("Unexpected account.");
   const sender = id(fromBusiness ? raw.recipient.id : raw.sender.id);
-  const receivedAt = timestamp(raw.timestamp);
+  const receivedAt = milliseconds(timestamp(raw.timestamp));
   if (isObject(raw.read)) {
     await port.status({ status: "read", external: id(raw.read.mid) }, undefined, sender);
     return;
@@ -75,22 +79,37 @@ export function webhook(config: Settings, port: Port, warn = console.warn) {
   });
 }
 function failure(code: number, sub: number) {
+  if (code === 190) return "invalid_token";
   if (code === 10 && [2534022, 2018278].includes(sub)) return "window_closed";
   if (code === 551 || (code === 200 && sub === 1545041)) return "recipient_unavailable";
   if (code === 10 && [2534037, 2018300].includes(sub)) return "not_thread_owner";
   if (code === 200 && sub === 2534041) return "configuration_error";
   return "delivery_failed";
 }
+function windowTimestamp(value: number, now: number) {
+  if (value === -Infinity) return value;
+  const at = milliseconds(value);
+  return Number.isSafeInteger(at) && at >= Date.UTC(2010, 0, 1) && at <= now + 300_000 ? at : NaN;
+}
 type Post = (url: string, init: RequestInit) => Promise<Response>;
 export function graph(account: string, token: () => string, post: Post = fetch, now = Date.now,
   sleep: (ms: number) => Promise<void> = Bun.sleep, warn = console.error): Send {
   let warned = false;
+  let timestampReported = false;
+  let nextTokenReport = -Infinity;
   return async ({ sender, text, lastInbound, actorKind, authorize }) => {
     if (Buffer.byteLength(text) > 1000) return { status: "failed", reason: "too_long" };
     for (let attempt = 0; ; attempt++) {
-      const age = now() - lastInbound();
+      const current = now();
+      const normalize = (value: number) => windowTimestamp(value, current);
+      const age = current - normalize(lastInbound(normalize));
+      if (Number.isNaN(age)) {
+        if (!timestampReported) warn("Instagram webhook timestamp is implausible. Check units and the service clock.");
+        timestampReported = true;
+        return { status: "failed", reason: "invalid_timestamp" };
+      }
       const tagged = age >= day && age < 7 * day && actorKind === "person";
-      if (age < -300_000 || (age >= day && !tagged))
+      if (age >= day && !tagged)
         return { status: "failed", reason: "window_closed", ...(age >= 7 * day && { customerMustWrite: true }) };
       authorize();
       try {
@@ -109,6 +128,10 @@ export function graph(account: string, token: () => string, post: Post = fetch, 
           continue;
         }
         const reason = failure(code, data?.error?.error_subcode);
+        if (reason === "invalid_token" && now() >= nextTokenReport) {
+          nextTokenReport = now() + day;
+          warn("Instagram access token is invalid or revoked. Restore access and handle customers in the inbox.");
+        }
         if (reason === "configuration_error" && !warned) {
           warned = true;
           warn("Instagram message access disabled. Restore access and handle customers in the inbox.");

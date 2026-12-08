@@ -64,6 +64,17 @@ const tasks: Projection<Map<string, Task>> = {
       const { id, project } = event.data as { id: string; project: string };
       return new Map(state).set(id, { ...state.get(id)!, project });
     }
+    if (event.type === "contact.resendconfirmed") {
+      const { id, reply, external, release } = event.data as {
+        id: string; reply: number; external: string; release: boolean };
+
+      const task = state.get(id);
+      if (!task) return state;
+      const confirmation = "Reply " + reply + " confirmed by provider (" + external + "). Do not resend it.";
+      const proofs = release ? [...task.proofs, confirmation] : task.proofs;
+      return new Map(state).set(id, { ...task, proofs, definitionOfDone: confirmation +
+        (release ? "" : " Continue the remaining handover.") });
+    }
     if (event.type === "task.proved") {
       const { id, proof } = event.data as { id: string; proof: string };
       const task = state.get(id)!;
