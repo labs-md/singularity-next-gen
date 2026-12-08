@@ -184,7 +184,9 @@ their paths in the service environment. Restart the service after changing them.
    endpoint signing secret and the opening ledger balances before enabling customer traffic.
 
 The rental example authorizes one reply to the deposit inquiry. The worker reads the customer's open requests
-through `erp.conversationopenrequests` using the CRM conversation id. The reply has no amount limit. The
+through `erp.conversationopenrequests` using the CRM conversation id. The view resolves the customer from the
+conversation, but it is not yet bound to the case the worker is handling: a worker delegated the view can name any
+conversation. The reply check refuses another customer's link in every form that opens the page. The reply has no amount limit. The
 steward sets the 1,200-minor-unit deposit on the request, and the worker cannot create or change that amount.
 
 Checkout creation responses of 401 or 403 produce one credential warning per continuous outage. Check the configured

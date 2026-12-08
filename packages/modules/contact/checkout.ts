@@ -16,7 +16,13 @@ function checkoutAddress(token: string) {
 }
 
 export function mentionsForeignCheckout(text: string, customer: string, requests: Iterable<LinkedRequest>) {
-  const visible = text.replace(/[\u200b-\u200d\ufeff]/g, "");
+  // URL parsing drops tabs and line breaks, so a link split inside its id still opens the page: check both forms.
+  const linked = [...requests];
+  return mentions(text, customer, linked) || mentions(text.replace(/[\t\r\n]/g, ""), customer, linked);
+}
+
+function mentions(text: string, customer: string, requests: Iterable<LinkedRequest>) {
+  const visible = text.replace(/[\u200b-\u200d\u2060\u00ad\ufeff]/g, "");
   const tokens = visible.match(/(?:https?:\/\/|(?:[\w-]+\.)+[\w-]+)[^\s<>"'()[\]]*/gi) ?? [];
   const addresses = new Set(tokens.map(token => checkoutAddress(token.replace(/[.,;!?]+$/, ""))?.address));
   // Keep punctuation inside ids, while allowing sentence punctuation after a complete id.

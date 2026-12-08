@@ -87,7 +87,8 @@ test.each([
   ["angle brackets", "<" + foreign + ">"], ["checkout id", "id ch_other123"], ["bare address", foreign.slice(8)],
   ["http", foreign.replace("https", "http")], ["zero width", foreign.replace("ch_", "ch_\u200b")],
   ["default port", foreign.replace(".example", ".example:443")], ["trailing dot", foreign.replace(".example", ".example.")],
-  ["userinfo", foreign.replace("//", "//user@")],
+  ["userinfo", foreign.replace("//", "//user@")], ["split inside id", foreign.replace("oth", "oth\n")],
+  ["tab inside id", foreign.replace("oth", "oth\t")], ["word joiner", foreign.replace("ch_", "ch_\u2060")],
 ])("the worker refuses a foreign checkout in a reply (%s)", async (_, text) => {
   await receiveDepositInquiry();
   await reject("contact.reply", { ...reply, text }, worker);
