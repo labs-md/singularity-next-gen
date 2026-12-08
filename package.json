@@ -11,6 +11,7 @@
     "examples"
   ],
   "scripts": {
+    "sandbox": "bun examples/event-services/sandbox/cli.ts",
     "sim": "bun packages/sim/cli.ts",
     "sng": "bun packages/interface/cli.ts",
     "worker:live-check": "bun packages/worker-claude/live-check.ts",

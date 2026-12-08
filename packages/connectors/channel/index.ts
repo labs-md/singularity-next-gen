@@ -18,6 +18,10 @@ export interface Dispatch {
 }
 export type Send = (dispatch: Dispatch) => Promise<Outcome>;
 
+export function channelConversationId(name: string, sender: string, account?: string) {
+  return createHash("sha256").update(JSON.stringify(account ? [name, account, sender] : [name, sender])).digest("hex");
+}
+
 export async function channel(kernel: ReturnType<typeof openKernel>, api: Operations, name: string, send: Send,
   warn = console.error, account?: string) {
   const { space } = kernel;
@@ -42,7 +46,7 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
     if (!isObject(result) || result.status !== "accepted") throw new Error("Channel operation refused.");
   }
   function key(sender: string) {
-    return createHash("sha256").update(JSON.stringify(account ? [name, account, sender] : [name, sender])).digest("hex");
+    return channelConversationId(name, sender, account);
   }
   async function ensure(stream: string, type: string, input: unknown) {
     if (space.streamVersion(stream)) return;

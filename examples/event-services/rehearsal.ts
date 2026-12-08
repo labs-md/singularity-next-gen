@@ -60,7 +60,7 @@ export const referenceWorker: WorkerFactory = (book) => (task) => {
     const unit = Object.keys(listed).find((key) => text.includes(productNames[key]));
     if (!unit || !Number.isFinite(listed[unit])) return route("no_answer");
     answer = `The price is ${listed[unit]} minor units.`;
-    actions.push(proposal("quote.send", { id, amount: listed[unit] }));
+    actions.push({ ...proposal("quote.send", { id, amount: listed[unit] }), expects: { ["inquiry:" + id]: 1 } });
   }
   if (page.id === "booking") actions.push(proposal("booking.confirm", { id }));
   return [

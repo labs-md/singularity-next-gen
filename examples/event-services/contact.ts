@@ -58,7 +58,8 @@ export async function setupDesk(
   id: string,
   customer: string,
   pages: Record<string, string>,
-  options: { quoteLimit?: number; replyMessage?: string; generalReply?: boolean } = {},
+  options: { quoteLimit?: number; replyMessage?: string; generalReply?: boolean; role?: string;
+    dailyReplies?: number; expiresAt?: string } = {},
 ) {
   await submit(ctx, "identity.register", deadlineActor);
   await submit(ctx, "delegation.grant", { agent: deadlineActor.id, principal: "owner", cap: deadlineCap });
@@ -73,9 +74,10 @@ export async function setupDesk(
     principal: "owner",
     cap: ["contact.receive", "inquiry.receive"],
   });
-  await submit(ctx, "page.create", { id: "playbook", title: "Lantern Rental playbook", body: "", readRoles: [] }, intent);
+  const readRoles = options.role ? [options.role] : [];
+  await submit(ctx, "page.create", { id: "playbook", title: "Lantern Rental playbook", body: "", readRoles }, intent);
   for (const [page, body] of Object.entries(pages)) {
-    await submit(ctx, "page.create", { id: page, parent: "playbook", title: page, body, readRoles: [] }, intent);
+    await submit(ctx, "page.create", { id: page, parent: "playbook", title: page, body, readRoles }, intent);
   }
   await submit(ctx, "party.create", { id: customer, name: "Visitor", kind: "person" }, intent);
   await submit(ctx, "conversation.open", { id, party: customer }, intent);
@@ -85,7 +87,7 @@ export async function setupDesk(
       id: seat,
       area: "Customer support",
       holder: worker,
-      budget: 20,
+      budget: options.dailyReplies ?? 20,
       intents: [intent],
       activation: "report",
       uncovered: "refuse",
@@ -112,16 +114,16 @@ export async function setupDesk(
     version: 1,
     seat,
     intents: [intent],
-    expiresAt: "2027-02-01T00:00:00.000Z",
+    expiresAt: options.expiresAt ?? "2027-02-01T00:00:00.000Z",
     grants: [
-      { type, count: replyMessage === undefined ? 10 : 1, conditions: replyConditions },
-      ...actions.map((type) => ({ type, count: 1, conditions: [{ path: ["id"], op: "eq", value: id }] })),
+      { type, count: options.dailyReplies ?? (replyMessage === undefined ? 10 : 1), conditions: replyConditions },
+      ...actions.map((type) => ({ type, count: options.dailyReplies ?? 1, conditions: generalReply ? [] : [{ path: ["id"], op: "eq", value: id }] })),
       ...(quoteLimit === undefined
         ? []
         : [
             {
               type: "quote.send",
-              count: 10,
+              count: options.dailyReplies ?? 10,
               conditions: [{ path: ["amount"], op: "gte", value: 1 }],
               sum: { path: ["amount"], max: quoteLimit },
             },
@@ -133,7 +135,7 @@ export async function setupDesk(
   await submit(
     ctx,
     "contact.configure",
-    { seat, task: type, role: "owner", playbook: "playbook", quietMs: 3600000 },
+    { seat, task: type, role: options.role ?? "owner", playbook: "playbook", quietMs: 3600000 },
     intent,
   );
   return mandate.grants.map((grant) => grant.type);

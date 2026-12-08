@@ -8,6 +8,10 @@ export function personKey(seed: number, name: string, device = "simulated") {
   for (let i = 0; i < bytes.length; i += 8) bytes.writeBigUInt64LE(source.next(), i);
   const key = createPrivateKey({ format: "der", type: "pkcs8",
     key: Buffer.concat([Buffer.from("302e020100300506032b657004220420", "hex"), bytes]) });
+  return signingDevice(key, name, device);
+}
+
+export function signingDevice(key: ReturnType<typeof createPrivateKey>, name: string, device: string) {
   const publicKey = createPublicKey(key).export({ format: "der", type: "spki" }).subarray(-32).toString("base64");
 
   return {
