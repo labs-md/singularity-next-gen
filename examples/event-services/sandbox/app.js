@@ -1,8 +1,14 @@
 const params = new URLSearchParams(location.search);
-if (location.hash.length > 1) {
+function acceptLink() {
+  if (location.hash.length <= 1) return false;
   localStorage.setItem("credential", location.hash.slice(1));
   history.replaceState(null, "", location.pathname + location.search);
+  return true;
 }
+acceptLink();
+window.addEventListener("hashchange", () => {
+  if (acceptLink()) location.reload();
+});
 const content = document.querySelector("#content");
 const error = document.querySelector("#error");
 let prior = "",
