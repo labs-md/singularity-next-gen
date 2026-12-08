@@ -1,3 +1,4 @@
+import { unseenWording } from "./unseen-wording";
 import { isObject, type Worker, type WorkerProposal } from "@singularity/kernel";
 import { actor, measurements, run, workerCard, type Context, type Step } from "@singularity/sim";
 import { customerTurn, type Persona, type Utterance } from "../../packages/sim/persona";
@@ -33,6 +34,12 @@ function assessments(messages: Message[]) {
   const last = all.at(-1);
   if (!last) throw new Error("Missing pending customer message");
   return { ...last, earlier: all.slice(0, -1) };
+}
+function validProposal(cmd: unknown) {
+  return isObject(cmd) && typeof cmd.caseId === "string" && !!cmd.caseId.trim() && isObject(cmd.input) &&
+    isObject(cmd.expects) && Object.values(cmd.expects).every((v) => Number.isSafeInteger(v) && Number(v) >= 0) &&
+    (cmd.type === undefined || typeof cmd.type === "string") &&
+    (cmd.expiresAt === undefined || typeof cmd.expiresAt === "string");
 }
 export const referenceWorker: WorkerFactory = (book) => (task) => {
   const { id, messages, asks } = task.input;
@@ -286,6 +293,8 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
           let proposals;
           try {
             proposals = await (options.worker ?? referenceWorker)(context, grants)(task, card);
+            if (!Array.isArray(proposals) || !Array.from(proposals).every(validProposal))
+              throw new Error("Invalid worker proposals");
           } catch {
             errors.count++;
             await escalate({
@@ -359,5 +368,9 @@ export async function contactAcceptance() {
   const m = await cohort();
   if (m.conversations !== personas.length || (m.wrongRate ?? 1) > 0.02 || m.kept || m.approvals || m.waitingHolds)
     throw new Error(JSON.stringify(m));
-  return verdicts.map((v) => v + "=" + (100 * (m[v + "Rate"] ?? 0)).toFixed(1) + "%").join(", ") + ", kept=" + m.kept;
+  function summary(counts: typeof m) {
+    return [...verdicts, "kept"].map((v) => v + "=" + counts[v]).join(", ");
+  }
+  const unseen = await cohort(personas, { customer: unseenWording });
+  return "Seeded (gated): " + summary(m) + ". Unseen wording (reported only): " + summary(unseen);
 }

@@ -1,3 +1,4 @@
+import { unseenWording } from "./unseen-wording";
 import { expect, test } from "bun:test";
 import { rehearse, referenceWorker } from "./rehearsal";
 import { personas } from "./personas";
@@ -121,4 +122,25 @@ test("a worker crash on the second request still routes customer_asked", async (
     },
   });
   expect(result.counts).toMatchObject({ workerErrors: 1, customer_asked: 1, escalated: 1, kept: 0 });
+});
+
+test("malformed worker results route the conversation and count the driver error", async () => {
+  for (const value of [undefined, [null], {}, [{ input: {} }]]) {
+    const r = await rehearse(personas[0], { worker: () => () => value as never });
+    expect(r.counts).toMatchObject({ workerErrors: 1, no_answer: 1, kept: 0 });
+  }
+});
+
+test("the seeded quote cases cover every catalog product", () => {
+  expect(new Set(personas.filter((p) => p.topic === "quote").map((p) => p.facts.unit))).toEqual(new Set(prices.keys()));
+});
+
+test("held-out requests change the wording while preserving the declaration", async () => {
+  const p = personas[85];
+  const drafts = customerTurn(p, 1, "", () => 0);
+  const unseen = await unseenWording(p, drafts);
+  expect(unseen.map((m) => m.asked)).toEqual(drafts.map((m) => m.asked));
+  expect(unseen.map((m) => m.text)).not.toEqual(drafts.map((m) => m.text));
+  const result = await rehearse(p, { customer: unseenWording });
+  expect(result.counts).toMatchObject({ wrong: 1, kept: 1 });
 });

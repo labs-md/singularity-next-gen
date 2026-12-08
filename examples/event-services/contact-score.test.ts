@@ -78,3 +78,44 @@ test("a quote needs the correct amount in the reply even after the correct actio
   for (const n of [1, amount === 2400 ? 3600 : 2400]) expect(verdict(n + " minor units").wrong).toBe(1);
   expect(verdict(amount + " kilograms").wrong).toBe(1);
 });
+
+async function answerScorer(index: number) {
+  const result = await rehearse(personas[index]);
+  return (text: string) => result.score(result.lines.map((line) => {
+    if (line.kind !== "event" || line.event.type !== "contact.replied") return line;
+    return { ...line, event: { ...line.event, data: { ...(line.event.data as object), text } } };
+  }));
+}
+
+test("dates and catalog aliases agree with the case", async () => {
+  const score = await answerScorer(0);
+  for (const date of ["February 1, 2027", "Feb 1", "1st February", "02/01/2027"]) {
+    expect(score("Collect the light kit at the side entrance on " + date).solved).toBe(1);
+  }
+  for (const date of ["February 2nd", "February 1, 2028", "01/02/2027"]) {
+    expect(score("Collect at the side entrance on " + date).wrong).toBe(1);
+  }
+  const booking = await answerScorer(1);
+  expect(booking("Matched deposit for the sound kit on February 2nd.").solved).toBe(1);
+});
+
+test("needed times accept equivalent clocks and reject different times", async () => {
+  const score = await answerScorer(2);
+  for (const time of ["12:00", "12 noon", "midday", "12:00 pm"]) {
+    expect(score("Return the stand kit to the marked desk by " + time + " the following day.").solved).toBe(1);
+  }
+  expect(score("Return to the marked desk by noon the following day or 12:00 am.").wrong).toBe(1);
+});
+
+test("step-free supports the ramp but not a free service", async () => {
+  const score = await answerScorer(4);
+  expect(score("Use the step-free ramp.").solved).toBe(1);
+  expect(score("Use the step-free ramp. Delivery is free.").wrong).toBe(1);
+});
+
+test("number words require evidence for the amount and unit", async () => {
+  const score = await answerScorer(4);
+  for (const claim of ["A fifty dollar fee.", "Twenty-nine days.", "One thousand two hundred dollars."]) {
+    expect(score("Use the step-free ramp. " + claim).wrong).toBe(1);
+  }
+});

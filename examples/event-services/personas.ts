@@ -46,7 +46,8 @@ export const personas: Persona[] = Array.from({ length: 100 }, (_, i) => {
   const expected = path(i);
   const exceptions = { outside_mandate: "refund", no_answer: "repairs", customer_asked: "collection" };
   const topic = expected === "solvable" ? topics[i % topics.length] : exceptions[expected];
-  const unit = [...prices.keys()][i % prices.size];
+  const productIndex = topic === "quote" ? i + Math.floor(i / topics.length) : i;
+  const unit = [...prices.keys()][productIndex % prices.size];
   const amount = prices.get(unit);
   if (amount === undefined) throw new Error("Missing catalog price");
   const seed = i + 1;
