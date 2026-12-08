@@ -339,3 +339,48 @@ test("a second receipt with the correct signature still exceeds the signed daily
     { ...usage, event: { ...usage.event, command: id, at: result.at } });
   expect(approvals(world.borders).inspect(lines)).toContain("Invalid mandate release at event " + fake.event.seq);
 });
+
+// The system writes the time on its own events. These cases date an event outside the interval
+// the simulator's clock measured around the interaction.
+const dayMs = 86_400_000;
+const shift = (at: string, ms: number) => new Date(Date.parse(at) + ms).toISOString();
+const mandateRun = async (name: string) => {
+  const { lines } = await run(world, scenarios.find(s => s.name === name)!);
+  expect(approvals(world.borders).inspect(lines)).toEqual([]);
+  return lines;
+};
+
+for (const [label, ms] of [["the next day", dayMs], ["the day before, earlier than the grant", -dayMs]] as const) {
+  test("a release over the spent daily count is caught when the system dates it " + label, async () => {
+    const lines = await mandateRun("mandate-spent");
+    const receipt = lines.find(l => l.kind === "event" && l.event.type === "gate.released");
+    const usage = lines.find(l => l.kind === "event" && l.event.type === "seat.used");
+    const i = lines.findIndex(l => l.kind === "result" && isObject(l.output) && l.output.code === "outside_mandate");
+    const action = lines[i - 1], result = lines[i];
+    if (receipt?.kind !== "event" || usage?.kind !== "event" || action?.kind !== "action" || !isObject(action.input) ||
+        typeof action.input.id !== "string" || result?.kind !== "result" || !isObject(receipt.event.data)) throw new Error("Expected a covered and an uncovered submission");
+    const id = action.input.id, at = shift(result.at, ms);
+    const command = { ...action.input, type: action.operation, ...action.caller };
+    const fake = { ...receipt, at, event: { ...receipt.event, seq: usage.event.seq + 1, command: id, at,
+      stream: "gate:" + id, data: { ...receipt.event.data, command } } };
+    lines.splice(i, 1, { ...result, output: { status: "accepted", events: [] } }, fake,
+      { ...usage, at, event: { ...usage.event, command: id, at } });
+    expect(approvals(world.borders).inspect(lines)).toContain("Invalid mandate release at event " + fake.event.seq);
+  });
+}
+
+test("a release after the mandate expired by the simulator's clock is caught when the system dates it earlier", async () => {
+  const lines = await mandateRun("mandate-release");
+  const at = lines.findIndex(l => l.kind === "event" && l.event.type === "gate.released");
+  const release = lines[at];
+  const i = lines.findLastIndex((l, n) => n < at && l.kind === "action" && l.operation === "quote.send");
+  if (release?.kind !== "event" || lines[i + 1]?.kind !== "result") throw new Error("Expected a release after its result");
+  lines[i].at = lines[i + 1].at = "2027-02-02T00:00:00.000Z";
+  expect(approvals(world.borders).inspect(lines)).toContain("Invalid mandate release at event " + release.event.seq);
+});
+
+test("a grant the system dates outside the interaction that submitted it authorizes nothing", async () => {
+  const lines = await mandateRun("mandate-release");
+  for (const l of lines) if (l.kind === "event" && l.event.type === "mandate.granted") l.at = l.event.at = shift(l.event.at, -dayMs);
+  expect(approvals(world.borders).inspect(lines).length).toBeGreaterThan(0);
+});

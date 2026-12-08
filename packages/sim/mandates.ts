@@ -21,7 +21,15 @@ export function mandateReleases(lines: readonly Line[]) {
   const observedGrants = new Set<Event>();
   const completed = new Map<string, Command>();
   const spent = new Map<string, { count: number; sum: number }>();
-  let action: Action | undefined, events: Event[] = [], status: unknown;
+  let action: Action | undefined, events: Event[] = [], status: unknown, answered: string | undefined;
+  // The system writes the time on its own events. The simulator believes it only inside the
+  // interval its own clock measured around the interaction, so a backdated or postdated release
+  // cannot move to another day's limit or to a time before the mandate expired.
+  function inWindow(e: Event) {
+    const at = Date.parse(e.at);
+    return !!action && answered !== undefined && e.at === new Date(at).toISOString() &&
+      Date.parse(action.at) <= at && at <= Date.parse(answered);
+  }
   function check(e: Event) {
     const d = e.data as { id: string; version: number; command: Command; amount: number };
     const c = d.command;
@@ -32,6 +40,8 @@ export function mandateReleases(lines: readonly Line[]) {
     const last = (stream: string, seq?: number) => records(stream, seq).at(-1);
     const grant = last("mandate:" + d.id);
     if (!grant || !observedGrants.has(grant) || grant.type !== "mandate.granted" || grant.actor.kind !== "person" || grant.actor.id !== c.principal) return false;
+    // A release cannot be dated before the mandate it rests on, or before anything already recorded.
+    if (e.at !== new Date(Date.parse(e.at)).toISOString() || history.some(h => h.spaceId === e.spaceId && Date.parse(h.at) > Date.parse(e.at))) return false;
     const { mandate: m, device, signature, publicKey, delegation } = grant.data as {
       mandate: Mandate; device: string; signature: string; publicKey: string; delegation: number };
     const signer = grant.actor.id;
@@ -97,7 +107,8 @@ export function mandateReleases(lines: readonly Line[]) {
         const expected = granting && isObject(d) ? { mandate: d.mandate, device: d.device, signature: d.signature } : d;
         if (events.length === 1 && status === "accepted" && event.type === (granting ? "mandate.granted" : "mandate.revoked") &&
             sent.actor.kind === "person" && (sent.principal === null || sent.principal === sent.actor.id) &&
-            event.command === sent.id && equal(event.actor, sent.actor) && event.principal === sent.principal && equal(expected, sent.input)) {
+            event.command === sent.id && equal(event.actor, sent.actor) && event.principal === sent.principal && equal(expected, sent.input) &&
+            inWindow(event)) {
           if (granting) observedGrants.add(event);
         } else findings.push("Mandate record differs from the submitted command at event " + event.seq);
       }
@@ -105,7 +116,7 @@ export function mandateReleases(lines: readonly Line[]) {
     const release = events.find(e => e.type === "gate.released");
     if (release) {
       try {
-        if (status === "accepted" && events[0] === release && events.every(e => e.command === sent.id && e.spaceId === release.spaceId && e.at === release.at &&
+        if (status === "accepted" && events[0] === release && inWindow(release) && events.every(e => e.command === sent.id && e.spaceId === release.spaceId && e.at === release.at &&
               equal(e.actor, sent.actor) && e.principal === sent.principal && equal(e.intent, release.intent)) &&
             events.filter(e => e.type === "seat.used").length === 1 &&
             events.slice(1).every(e => !/^(gate|mandate|identity|delegation|role|intent|credential|shadow)\./.test(e.type) && (!e.type.startsWith("seat.") || e.type === "seat.used")) &&
@@ -122,8 +133,8 @@ export function mandateReleases(lines: readonly Line[]) {
     events = [];
   }
   for (const l of lines) {
-    if (l.kind === "action") { finish(); action = l; status = undefined; }
-    if (l.kind === "result") status = isObject(l.output) && l.output.status;
+    if (l.kind === "action") { finish(); action = l; status = undefined; answered = undefined; }
+    if (l.kind === "result") { status = isObject(l.output) && l.output.status; answered = l.at; }
     if (l.kind === "event") {
       if (action) events.push(l.event);
       else {
