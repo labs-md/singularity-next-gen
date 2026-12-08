@@ -8,18 +8,21 @@ export const reasons = ["no_answer", "outside_mandate", "customer_asked", "decli
 const number = { type: "number" } as const;
 const flag = { type: "boolean" } as const;
 const key = { id: string };
-const latest = { ...key, message: string, asked: flag };
+const assessment = object({ message: string, asked: flag });
+const latest = { ...key, ...assessment.properties, earlier: { type: "array", items: assessment } } as const;
+type Assessment = { message: string; asked: boolean };
+type Turn = Assessment & { earlier?: Assessment[] };
 const receive = { ...object({ ...key, channel: string, customer: string, message: string, text: string, values: { type: "json" } }), optional: ["values"] } as const;
 const reply = { ...object({ ...latest, kind: { type: "enum", values: ["answer", "question", "handover", "closing"] },
-  text: string, sources: { type: "array", items: object({ id: string, version: number }) } }), optional: ["sources"] } as const;
-const escalation = object({ ...latest, reason: { type: "enum", values: reasons } });
+  text: string, sources: { type: "array", items: object({ id: string, version: number }) } }), optional: ["sources", "earlier"] } as const;
+const escalation = { ...object({ ...latest, reason: { type: "enum", values: reasons } }), optional: ["earlier"] } as const;
 const hold = object({ seat: string, task: string, held: flag });
 const config = object({ seat: string, task: string, role: string, playbook: string, threshold: number, quietMs: number });
 type Config = { seat: string; task: string; role: string; playbook: string; threshold: number; quietMs: number };
 type State = "open" | "waiting" | "with_person" | "resolved";
 type Reason = typeof reasons[number];
 interface Conversation {
-  id: string; channel: string; customer: string; state: State; message: string; asks: number; handledAsks: number; asked?: boolean;
+  id: string; channel: string; customer: string; state: State; message: string; asks: number; handledAsks: number; windowStart: number; asked?: boolean;
   holder?: string; task?: string; role?: string; updated: number; waitingSince: number; waitMs: number;
   escalations: Reason[]; messages: Record<string, unknown>[]; handover: boolean;
 }
@@ -27,20 +30,28 @@ const conversations: Projection<Map<string, Conversation>> = {
   init: () => new Map(),
   apply(state, event) {
     if (!["contact.received", "contact.replied", "contact.escalated", "contact.taken", "contact.returned", "contact.resolved"].includes(event.type)) return state;
-    const data = event.data as Conversation & { text: string; kind: string; reason: Reason; values?: unknown };
+    const data = event.data as Conversation & Turn & { text: string; kind: string; reason: Reason; timeout?: boolean; values?: unknown };
     const at = Date.parse(event.at);
     const previous = state.get(data.id);
     const row: Conversation = previous ? { ...previous } : { id: data.id, customer: data.customer, channel: data.channel,
-      state: "open", message: "", asks: 0, handledAsks: 0, waitMs: 0, waitingSince: at, updated: at, escalations: [], messages: [], handover: false };
+      state: "open", message: "", asks: 0, handledAsks: 0, windowStart: 0, waitMs: 0, waitingSince: at, updated: at, escalations: [], messages: [], handover: false };
     if (event.type === "contact.received") {
       if (row.state !== "with_person") row.state = "open";
       row.message = data.message;
       delete row.asked;
-      row.handover = false;
       row.messages = [...row.messages, { direction: "in", message: data.message, at: event.at, customerData: { text: data.text, values: data.values ?? {} } }];
     }
     if (event.type === "contact.replied" || event.type === "contact.escalated") {
-      if (data.asked && row.asked === undefined) row.asks++;
+      const assessments = new Map([...data.earlier ?? [], data].map(a => [a.message, a.asked]));
+      row.messages = row.messages.map((m, index) => {
+        const asked = assessments.get(String(m.message));
+        if (m.direction !== "in" || m.asked !== undefined || asked === undefined) return m;
+        if (asked) {
+          row.asks++;
+          if (index < row.windowStart) row.handledAsks++;
+        }
+        return { ...m, asked };
+      });
       row.asked = data.asked;
     }
     if (event.type === "contact.replied") {
@@ -62,7 +73,10 @@ const conversations: Projection<Map<string, Conversation>> = {
       delete row.task;
       delete row.role;
       row.handover = false;
-      row.handledAsks = row.asks;
+      if (event.actor.kind === "person" && !data.timeout) {
+        row.handledAsks = row.asks;
+        row.windowStart = row.messages.length;
+      }
     }
     if (previous?.state === "open" && row.state !== "open") row.waitMs += at - row.waitingSince;
     if (previous?.state !== "open" && row.state === "open") row.waitingSince = at;
@@ -80,17 +94,29 @@ const holds: Projection<Map<string, boolean>> = { init: () => new Map(), apply(s
 } };
 function change<T extends { id: string }>(type: string, input: T) { return record(type, "contact:" + input.id, input); }
 const refuse = (refusal: string) => ({ refusal });
-function classification(row: Conversation, input: { message: string; asked: boolean }) {
-  return row.message === input.message && (row.asked === undefined || row.asked === input.asked);
+// A turn covers the latest inbound plus every still-unclassified earlier inbound.
+function requestCount(row: Conversation, input: Turn): number | undefined {
+  if (input.message !== row.message || (row.asked !== undefined && row.asked !== input.asked)) return;
+  const earlier = new Map(input.earlier?.map(a => [a.message, a.asked]));
+  if (earlier.size !== (input.earlier?.length ?? 0)) return;
+  let count = row.asks - row.handledAsks;
+  for (const [index, m] of row.messages.entries()) {
+    if (m.direction !== "in" || m.asked !== undefined) continue;
+    const message = String(m.message);
+    const asked = message === input.message ? input.asked : earlier.get(message);
+    if (asked === undefined) return;
+    if (message !== input.message) earlier.delete(message);
+    if (asked && index >= row.windowStart) count++;
+  }
+  return earlier.size ? undefined : count;
 }
-function requests(row: Conversation, asked: boolean) { return row.asks - row.handledAsks + Number(asked && row.asked === undefined); }
 const configuration = { ...config, optional: ["threshold"] } as const;
 const module = defineModule({
   name: "contact", projections: { conversations, policy, holds, crm: crm.projections.conversations, tasks: work.projections.tasks, assignments: work.projections.assignments },
   events: {
     "contact.configured": { v: 1, schema: config }, "contact.holdset": { v: 1, schema: hold },
     "contact.received": { v: 1, schema: receive }, "contact.replied": { v: 1, schema: reply },
-    "contact.escalated": { v: 1, schema: object({ ...escalation.properties, role: string, task: string }) },
+    "contact.escalated": { v: 1, schema: { ...object({ ...escalation.properties, role: string, task: string }), optional: ["earlier"] } },
     "task.routed": { v: 1, schema: object({ id: string, role: string, item: string, definitionOfDone: string }) },
     "contact.taken": { v: 1, schema: object(key) }, "contact.returned": { v: 1, schema: object(key) },
     "contact.resolved": { v: 1, schema: object({ ...key, timeout: flag }) },
@@ -113,31 +139,37 @@ const module = defineModule({
       const row = conversations.get(input.id);
       if (row && row.channel !== input.channel) return refuse("Conversation belongs to another channel.");
       for (const other of conversations.values()) {
-        if (other.channel === input.channel && other.messages.some(m => m.direction === "in" && m.message === input.message))
-          return other.id === input.id ? { events: [] } : refuse("Message belongs to another conversation.");
+        if (other.channel !== input.channel) continue;
+        const prior = other.messages.find(m => m.direction === "in" && m.message === input.message);
+        if (!prior) continue;
+        if (other.id !== input.id || !isObject(prior.customerData) || prior.customerData.text !== input.text) return refuse("message_conflict");
+        return { events: [] };
       }
       return change("contact.received", input);
     } },
     "contact.reply": { schema: reply, border: true, decide({ conversations, policy, holds }, { input, actor }) {
       const row = conversations.get(input.id);
       if (!policy || !row || row.state === "resolved" || !["agent", "person"].includes(actor.kind) || !input.text.trim() ||
-          (row.state === "with_person" && row.holder !== actor.id) || row.handover) return refuse("Conversation unavailable for reply.");
-      if (!classification(row, input)) return refuse("Expected a consistent classification of the latest message.");
-      if (!row.holder && input.kind !== "handover" && (requests(row, input.asked) >= policy.threshold ||
+          (row.state === "with_person" && row.holder !== actor.id) || (row.handover && input.kind !== "handover")) return refuse("Conversation unavailable for reply.");
+      const requests = requestCount(row, input);
+      if (requests === undefined) return refuse("Classify every pending message consistently.");
+      if (!row.holder && input.kind !== "handover" && (requests >= policy.threshold ||
           holds.get(JSON.stringify([policy.seat, policy.task])))) return refuse("Handover required.");
       return change("contact.replied", input);
     } },
     "contact.escalate": { schema: escalation, decide({ conversations, policy, holds, tasks }, { input, id, actor }) {
       const row = conversations.get(input.id);
-      if (!policy || !row?.handover || row.state === "with_person" || !["agent","person"].includes(actor.kind) || !classification(row, input)) return refuse("Send a handover for the latest message first.");
-      const forced = requests(row, input.asked) >= policy.threshold;
+      if (!policy || !row || row.state === "resolved" || row.state === "with_person" || !["agent","person"].includes(actor.kind)) return refuse("Conversation unavailable for escalation.");
+      const requests = requestCount(row, input);
+      if (requests === undefined) return refuse("Classify every pending message consistently.");
+      const forced = requests >= policy.threshold;
       const held = !!holds.get(JSON.stringify([policy.seat, policy.task]));
       if (forced !== (input.reason === "customer_asked") || (!forced && held !== (input.reason === "quality_hold"))) return refuse("Escalation reason differs from the recorded case.");
       const task = "handover-" + id;
       if (tasks.has(task)) return refuse("Task id already in use.");
       return { events: [...change("contact.escalated", { ...input, role: policy.role, task }).events,
         ...record("task.routed", "task:" + task, { id: task, role: policy.role, item: "conversation:" + row.id,
-          definitionOfDone: "Follow up with the customer and resolve or return the conversation." }).events] };
+          definitionOfDone: (row.handover ? "" : "Tell the customer a person will follow up. ") + "Follow up with the customer and resolve or return the conversation." }).events] };
     } },
     "contact.takeover": { schema: object({ ...key, assignment: string }), decide({ conversations, assignments }, { actor, input }) {
       const row = conversations.get(input.id), assignment = assignments.get(input.assignment);
@@ -153,6 +185,7 @@ const module = defineModule({
       const row = conversations.get(input.id);
       if (!row || !policy || row.state === "resolved" || row.handover || (row.state === "with_person" && row.holder !== actor.id) ||
           (!row.holder && (row.asks - row.handledAsks >= policy.threshold || holds.get(JSON.stringify([policy.seat, policy.task]))))) return refuse("Conversation unavailable for resolution.");
+      if ((actor.kind !== "person" || input.timeout) && row.messages.some(m => m.direction === "in" && m.asked === undefined)) return refuse("Classify every inbound before resolving.");
       if (input.timeout ? row.state !== "waiting" || now.getTime() - row.updated < policy.quietMs : !["person","agent"].includes(actor.kind)) return refuse("Resolution unavailable.");
       return change("contact.resolved", { ...input, timeout: input.timeout ?? false });
     } },
@@ -162,6 +195,7 @@ const configure = module.routes.get("contact.configure")!;
 module.routes.set("contact.configure", { ...configure, run(space, command, approved) {
   const { seat, task, role, playbook } = command.input as Config;
   const definition = space.read({ stream: "seat:" + seat })[0]?.data as { tasks: { type: string; alternatives?: string[] }[] } | undefined;
+  if (space.eventsOfType("seat.bound").some(e => (e.data as { task: string }).task === "contact.escalate")) return refuse("Keep contact.escalate outside seat tasks so routing is always available.");
   if (!definition?.tasks.some(t => t.type === task && [task, ...t.alternatives ?? []].includes("contact.reply")) ||
       !kernelRecords(space).role(role) || !readPage(space, playbook, command.actor, command.principal)) return refuse("Unknown seat task, role or playbook.");
   return configure.run(space, command, approved);

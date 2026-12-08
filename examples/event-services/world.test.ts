@@ -4,7 +4,7 @@ import { approvals, eventIntent, logVerifies, run, runPopulation, signedRelease,
 import { erp } from "@singularity/modules";
 import { bank, buySupply, crew, day, owner, submit } from "./actors";
 import { faultCoverage } from "./fault-coverage";
-import { bookingRules, disbursements, dispatchCheck, money, scoreboard } from "./reference";
+import { bookingRules, contactOutcome, disbursements, dispatchCheck, money, scoreboard } from "./reference";
 import world, { scenarios } from "./world";
 
 for (const name of Object.keys(faultCoverage)) {
@@ -35,7 +35,7 @@ test("only the steward handling the scripted inquiry stays silent", async () => 
 
 test("the example covers the happy path and every named fault", () => {
   expect(scenarios.map(s => s.name).sort()).toEqual([
-    ...["solved","duplicate","reopen","takeover","no_answer","outside_mandate","customer_asked","declined","quality_hold"].map(name => "contact-" + name),
+    ...["solved","duplicate","reopen","takeover","no_answer","outside_mandate","customer_asked","declined","quality_hold","notice_refused"].map(name => "contact-" + name),
     "mandate-release", "mandate-outside", "mandate-spent", "shadow-alternative", "shadow-deadline", "shadow-owned-stream", "seat-budget", "happy-path", "shadow-to-live", "shadow-ignored", "shadow-premature-switch", "duplicateMessage", "lateMessage", "wrongReference", "wrongAmount", "overpayment", "factChanges",
     "dispatch-checklist", "lateApproval", "agentOverreach", "workerSilent", "workerWrong", "staffDeclines", "doubleBooking",
   ].sort());
@@ -49,6 +49,13 @@ for (const scenario of scenarios) {
     expect(first.report.traceHash).toBe(second.report.traceHash);
   });
 }
+
+test("the simulator detects a misclassified customer request", async () => {
+  const { lines } = await run(world, scenarios.find(s => s.name === "contact-customer_asked")!);
+  const changed = lines.map(l => l.kind === "event" && l.event.type === "contact.replied" && isObject(l.event.data)
+    ? { ...l, event: { ...l.event, data: { ...l.event.data, asked: false } } } : l);
+  expect(contactOutcome.inspect(changed)).toContain("Incorrect person-request classification");
+});
 
 test("dispatch requires the finished project task and its checklist proof", async () => {
   const { lines } = await run(world, scenarios.find(s => s.name === "dispatch-checklist")!);

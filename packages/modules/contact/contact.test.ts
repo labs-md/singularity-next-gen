@@ -97,7 +97,6 @@ test("each message counts once and the threshold forces handover, routing and ex
   const latest = { ...reply, message: "next" };
   await reject("contact.reply", latest, worker);
   const escalate = { id, message: "next", asked: true, reason: "customer_asked" };
-  await reject("contact.escalate", escalate, worker);
   await accept("contact.reply", { ...latest, kind: "handover" }, worker);
   await reject("contact.resolve", { id }, worker);
   await reject("contact.escalate", { ...escalate, reason: "declined" }, worker);
@@ -136,16 +135,14 @@ test("the handover notice and classification must match the current inbound turn
   for (const reason of ["customer_asked", "quality_hold", "other"]) await reject("contact.escalate", { ...escalate, reason }, worker);
   await accept("contact.receive", { ...message, message: "m2" }, inbox);
   await reject("contact.escalate", escalate, worker);
-  await reject("contact.escalate", { ...escalate, message: "m2" }, worker);
-  const closing = { ...notice, message: "m2", kind: "closing" };
-  await accept("contact.reply", closing, worker);
-  await accept("contact.resolve", { id }, worker);
-  await accept("contact.receive", { ...message, message: "m3" }, inbox);
+  await reject("contact.reply", { ...notice, message: "m2", kind: "closing" }, worker);
+  await reject("contact.resolve", { id }, worker);
+  await accept("contact.reply", { ...notice, message: "m2" }, worker);
   await accept("contact.sethold", { seat: "desk", task: "contact.reply", held: true });
-  await accept("contact.reply", { ...notice, message: "m3" }, worker);
-  await reject("contact.escalate", { ...escalate, message: "m3" }, worker);
-  await accept("contact.escalate", { ...escalate, message: "m3", reason: "quality_hold" }, worker);
-  await reject("contact.escalate", { ...escalate, message: "m3", reason: "quality_hold" }, worker);
+  await accept("contact.reply", { ...notice, message: "m2" }, worker);
+  await reject("contact.escalate", { ...escalate, message: "m2" }, worker);
+  await accept("contact.escalate", { ...escalate, message: "m2", reason: "quality_hold" }, worker);
+  await reject("contact.escalate", { ...escalate, message: "m2", reason: "quality_hold" }, worker);
 });
 
 test("only a person changes a task hold and resolution by quiet time uses the decision clock", async () => {
@@ -171,4 +168,70 @@ test("only a person changes a task hold and resolution by quiet time uses the de
   await reject("contact.resolve", { id, timeout: true });
   clock += 5;
   expect(await read("contact.report")).toMatchObject({ value: { states: { open: 1 }, waitingMs: 25 } });
+});
+
+test("worker resolution needs classification of every inbound", async () => {
+  await accept("contact.receive", message, inbox);
+  await reject("contact.resolve", { id }, worker);
+});
+
+for (const timeout of [false, true]) test("request window survives resolution with timeout=" + timeout, async () => {
+  await accept("contact.receive", message, inbox);
+  await accept("contact.reply", { ...reply, kind: "closing" }, worker);
+  clock += policy.quietMs;
+  await accept("contact.resolve", { id, timeout }, timeout ? owner : worker);
+  await accept("contact.receive", { ...message, message: "again" }, inbox);
+  await reject("contact.reply", { ...reply, message: "again", kind: "closing" }, worker);
+  await accept("contact.escalate", { id, message: "again", asked: true, reason: "customer_asked" }, worker);
+  expect(await read("contact.conversation", { id })).toMatchObject({ value: { asks: 2 } });
+});
+
+test("a burst requires one classification for each inbound", async () => {
+  await accept("contact.receive", message, inbox);
+  await accept("contact.receive", { ...message, message: "second" }, inbox);
+  const latest = { ...reply, message: "second" };
+  await reject("contact.reply", latest, worker);
+  const earlier = [{ message: "m1", asked: true }];
+  await reject("contact.reply", { ...latest, earlier }, worker);
+  await reject("contact.escalate", { id, message: "second", asked: true, earlier: [...earlier, ...earlier], reason: "customer_asked" }, worker);
+  await accept("contact.escalate", { id, message: "second", asked: true, earlier, reason: "customer_asked" }, worker);
+  expect(await read("contact.conversation", { id })).toMatchObject({ value: { asks: 2, state: "with_person" } });
+});
+
+for (const failure of ["revoked", "spent", "budget"]) test("route without a handover notice when " + failure, async () => {
+  await accept("contact.receive", message, inbox);
+  if (failure === "revoked") await accept("mandate.revoke", { id: "support", version: 1 });
+  else {
+    const count = failure === "spent" ? 1 : 20;
+    if (failure === "spent") {
+      const mandate = { id: "support", seat: "desk", version: 2, intents: ["help"], expiresAt: "2027-02-01T00:00:00.000Z",
+        grants: [{ type: "contact.reply", conditions: [], count }] };
+      await accept("mandate.grant", { mandate, ...key.mandate(kernel.space.id, mandate) });
+    }
+    for (let i = 0; i < count; i++) await accept("contact.reply", reply, worker);
+  }
+  expect(await send("contact.reply", { ...reply, kind: "handover" }, worker)).toMatchObject({
+    status: "refused", code: failure === "budget" ? "budget_exhausted" : "outside_mandate",
+  });
+  await accept("contact.escalate", { id, message: "m1", asked: true, reason: "no_answer" }, worker);
+  expect(kernel.space.eventsOfType("task.routed").map(e => e.data)).toEqual([expect.objectContaining({
+    definitionOfDone: expect.stringContaining("Tell the customer"),
+  })]);
+});
+
+test("changed text on an inbound retry returns message_conflict", async () => {
+  await accept("contact.receive", message, inbox);
+  expect(await send("contact.receive", { ...message, text: "Different" }, inbox)).toMatchObject({
+    status: "refused", code: "refused_by_module", message: "message_conflict",
+  });
+  expect(kernel.space.eventsOfType("contact.received")).toHaveLength(1);
+});
+
+test("the CRM view requires Contact permission for a contact transcript", async () => {
+  await accept("contact.receive", message, inbox);
+  await accept("contact.reply", reply, worker);
+  await accept("role.set", { id: "viewer", permits: ["crm.conversations"] });
+  await accept("identity.assign", { id: person.id, roles: ["viewer"] });
+  expect(await read("crm.conversations", {}, person)).toEqual({ value: { [id]: { id, party: customer } } });
+  expect(await read("crm.conversations")).toMatchObject({ value: { [id]: { messages: [{ text: message.text }, { text: reply.text }] } } });
 });

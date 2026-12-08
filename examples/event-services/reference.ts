@@ -14,9 +14,18 @@ export const contactOutcome: Check = { name: "customer outcome", inspect(lines) 
   const count = (type: string) => events.filter(e => e.type === type).length;
   const reason = facts.asked && messages.size >= 2 ? "customer_asked" : facts.topic === "repairs" ? "no_answer" :
     facts.wantsQuote ? "outside_mandate" : facts.hold ? "quality_hold" : facts.declined ? "declined" : undefined;
+  const refusedNotice = events.some(e => e.type === "mandate.revoked") && lines.some(l =>
+    l.kind === "result" && l.operation === "contact.reply" && isObject(l.output) && l.output.code === "outside_mandate");
+  for (const event of events) {
+    if (!["contact.replied", "contact.escalated"].includes(event.type) || !isObject(event.data)) continue;
+    const earlier = Array.isArray(event.data.earlier) ? event.data.earlier : [];
+    for (const entry of [...earlier, event.data]) {
+      if (!isObject(entry) || messages.get(String(entry.message))?.asked !== entry.asked) return ["Incorrect person-request classification"];
+    }
+  }
   const escalations = events.filter(e => e.type === "contact.escalated");
   if (messages.size !== (facts.reopen || facts.asked ? 2 : 1) || count("contact.received") !== messages.size ||
-      count("contact.replied") !== messages.size || count("contact.taken") !== Number(facts.takeover) ||
+      count("contact.replied") !== messages.size - Number(refusedNotice) || count("contact.taken") !== Number(facts.takeover) ||
       count("contact.resolved") !== (reason ? Number(facts.takeover) : messages.size) ||
       count("task.routed") !== Number(!!reason) || escalations.length !== Number(!!reason)) return ["Incorrect conversation outcome"];
   if (reason && (escalations[0]!.data as { reason: string }).reason !== reason) return ["Incorrect escalation reason"];
@@ -24,10 +33,12 @@ export const contactOutcome: Check = { name: "customer outcome", inspect(lines) 
       isObject(l.output) && l.output.code === "outside_mandate")) return ["Expected a refusal outside the mandate"];
   const outcomes = events.filter(e => e.type.startsWith("contact.") && !["contact.configured","contact.holdset"].includes(e.type));
   const sequence = reason ? [...(facts.asked ? ["contact.received","contact.replied"] : []),
-    "contact.received","contact.replied","contact.escalated", ...(facts.takeover ? ["contact.taken","contact.resolved"] : [])] :
+    "contact.received",...(refusedNotice ? [] : ["contact.replied"]),"contact.escalated", ...(facts.takeover ? ["contact.taken","contact.resolved"] : [])] :
     [...messages.keys()].flatMap(() => ["contact.received","contact.replied","contact.resolved"]);
   if (!Bun.deepEquals(outcomes.map(e => e.type), sequence)) return ["Unexpected order of conversation events"];
-  if (reason && !events.some(e => e.type === "contact.replied" && isObject(e.data) && e.data.kind === "handover")) return ["Missing handover notice"];
+  if (refusedNotice && !events.some(e => e.type === "task.routed" && isObject(e.data) &&
+      String(e.data.definitionOfDone).includes("Tell the customer"))) return ["Missing notice instruction on routed task"];
+  if (reason && !refusedNotice && !events.some(e => e.type === "contact.replied" && isObject(e.data) && e.data.kind === "handover")) return ["Missing handover notice"];
   if (!reason && events.some(e => e.type === "contact.replied" && (!isObject(e.data) || e.data.kind !== "answer" ||
       !Array.isArray(e.data.sources) || e.data.sources[0]?.id !== "collection-guide"))) return ["Missing collection guidance"];
   return [];

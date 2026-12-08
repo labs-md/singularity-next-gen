@@ -18,7 +18,7 @@ async function setup(ctx: Context) {
   await submit(ctx, "party.create", { id: customer, name: "Visitor", kind: "person" }, intent);
   await submit(ctx, "conversation.open", { id, party: customer }, intent);
   const created = await ctx.command("seat.create", { id: seat, area: "Customer support", holder: worker, budget: 20,
-    intents: [intent], activation: "report", uncovered: "refuse", tasks: [{ type, alternatives: ["contact.escalate","contact.resolve","quote.send"], mode: "shadow" }] }, { intent });
+    intents: [intent], activation: "report", uncovered: "refuse", tasks: [{ type, alternatives: ["contact.resolve","quote.send"], mode: "shadow" }] }, { intent });
   if (!isObject(created) || !Array.isArray(created.events)) throw new Error("Expected a contact seat.");
   const report = "Scripted collection and handover evaluation";
   await submit(ctx, "seat.activate", { id: seat, task: type, report: { address: "evaluation:help-desk", sha256: new Bun.CryptoHasher("sha256").update(report).digest("hex") } }, intent);
@@ -27,12 +27,13 @@ async function setup(ctx: Context) {
   await submit(ctx, "mandate.grant", { mandate, ...ctx.key!.mandate(created.events[0].spaceId, mandate) }, intent);
   await submit(ctx, "contact.configure", { seat, task: type, role: "owner", playbook: "playbook", quietMs: 3600000 }, intent);
 }
-const cases = ["solved", "duplicate", "reopen", "takeover", "no_answer", "outside_mandate", "customer_asked", "declined", "quality_hold"];
+const cases = ["solved", "duplicate", "reopen", "takeover", "no_answer", "outside_mandate", "customer_asked", "declined", "quality_hold", "notice_refused"];
 export const contactScenarios = cases.map(name => {
   const steps: Step[] = [{ actor: "owner", after: 1, run: setup }];
-  const facts = { topic: name === "no_answer" || name === "takeover" ? "repairs" : "collection",
+  const facts = { topic: name === "no_answer" || name === "takeover" || name === "notice_refused" ? "repairs" : "collection",
     wantsQuote: name === "outside_mandate", declined: name === "declined", asked: name === "customer_asked",
     hold: name === "quality_hold", reopen: name === "reopen", takeover: name === "takeover" };
+  if (name === "notice_refused") steps.push({ actor: "owner", run: ctx => submit(ctx, "mandate.revoke", { id: seat, version: 1 }, intent) });
   if (facts.hold) steps.push({ actor: "owner", run: ctx => submit(ctx, "contact.sethold", { seat, task: type, held: true }, intent) });
   if (facts.wantsQuote) {
     steps.push({ actor: "inbox", run: ctx => submit(ctx, "inquiry.receive", { id, unit: "light-kit", date: "2027-02-14", customer, text: "Quote requested." }, intent) },
@@ -58,6 +59,10 @@ export const contactScenarios = cases.map(name => {
       const [result] = await runWorker(ctx, { ...task, intent, caseId: message, input: response }, request => [{
         caseId: message, input: request.input, expects: {},
       }]);
+      if (isObject(result) && result.status === "refused") {
+        await submit(ctx, "contact.escalate", { ...latest, reason: reason ?? "outside_mandate" }, intent);
+        return;
+      }
       if (!isObject(result) || result.status !== "accepted") throw new Error("Contact reply failed: " + JSON.stringify(result));
       if (reason) await submit(ctx, "contact.escalate", { ...latest, reason }, intent);
       else if (kind === "answer") await submit(ctx, "contact.resolve", { id }, intent);

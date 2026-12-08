@@ -1,4 +1,4 @@
-import { defineModule, isObject, type Projection } from "@singularity/kernel";
+import { defineModule, isObject, kernelRecords, type Projection } from "@singularity/kernel";
 import { object, record, string } from "../schema";
 import { entries } from "../entries";
 
@@ -98,3 +98,14 @@ export const crm = defineModule({
     } },
   },
 });
+
+const conversationView = crm.queries.get("crm.conversations")!;
+crm.queries.set("crm.conversations", { ...conversationView, run(space, input, actor, principal) {
+  const rows = conversationView.run(space, input, actor, principal) as Map<string, Conversation>;
+  const records = kernelRecords(space);
+  const allowed = actor.kind === "person" ? records.personPermits(actor.id, "contact.conversation")
+    : principal !== null && records.delegationPermits(actor.id, principal, "contact.conversation");
+  if (allowed) return rows;
+  const contactIds = new Set(space.eventsOfType("contact.received").map(e => (e.data as { id: string }).id));
+  return new Map([...rows].map(([id, row]) => [id, contactIds.has(id) ? { id, party: row.party } : row]));
+} });
