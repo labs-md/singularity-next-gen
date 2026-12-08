@@ -28,9 +28,12 @@ export interface RunOptions {
   usage?: { tokens: number; cost: number };
 }
 
+export function requestsPerson(text: string) {
+  return /\b(person|human|someone on your staff)\b/i.test(text);
+}
 function assessments(messages: Message[]) {
   const pending = messages.filter((m) => m.direction === "in" && m.asked === undefined);
-  const all = pending.map((m) => ({ message: m.message, asked: /\b(person|human|someone on your staff)\b/i.test(m.text) }));
+  const all = pending.map((m) => ({ message: m.message, asked: requestsPerson(m.text) }));
   const last = all.at(-1);
   if (!last) throw new Error("Missing pending customer message");
   return { ...last, earlier: all.slice(0, -1) };
@@ -101,7 +104,7 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
   const book = options.book ?? pages;
   const limit = options.quoteLimit ?? 3600;
   const declarations = new Map<string, { asked: boolean; turn: number }>();
-  const errors = { count: 0 };
+  const errors = { count: 0, customer: 0 };
   const metrics = contactMetrics(p, options.usage, declarations, errors);
   const id = p.id,
     worker = "contact-worker",
@@ -210,7 +213,15 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
           active = false;
           if (finished) return;
           let messages = customerTurn(p, turn, previous, ctx.random.draw);
-          if (messages.length && options.customer) messages = await options.customer(p, messages, history);
+          if (messages.length && options.customer) {
+            try {
+              messages = await options.customer(p, messages, history);
+            } catch {
+              errors.customer++;
+              finished = true;
+              return;
+            }
+          }
           active = messages.length > 0;
           for (const m of messages) {
             declarations.set(m.message, { asked: m.asked, turn });

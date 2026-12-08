@@ -30,6 +30,7 @@ export function hash(value: string) {
 }
 
 export const maxAttemptsPerCall = 3;
+export const maxValidatedGenerations = 2;
 export type RecordingOptions = {
   beforeLiveCall?: () => void;
   mode: "record" | "replay";
@@ -78,6 +79,65 @@ export class Recordings {
     return boundary + "\n" + body + "\n" + boundary;
   }
 
+  private async live(request: Request): Promise<Attempt> {
+    withoutCredential(canonicalJson(request));
+    this.options.beforeLiveCall?.();
+    try {
+      this.client ??= new Anthropic({ maxRetries: 0 });
+      return { response: await this.client.messages.create(request) };
+    } catch (error) {
+      return classify(error);
+    }
+  }
+
+  // Only a validated turn is reusable. Older attempt files can still supply a successful replay.
+  async validated<T>(request: Request, parse: (response: Anthropic.Message) => T): Promise<T> {
+    const json = canonicalJson(request);
+    const id = hash(json);
+    const path = join(this.options.directory, id + ".accepted.json");
+    if (await Bun.file(path).exists()) {
+      const record = JSON.parse(readFileSync(path, "utf8"));
+      if (canonicalJson(record.request) !== json) throw new Error("Recording request mismatch " + id);
+      const result = parse(record.response);
+      this.options.onUsage?.(id, record.response.usage);
+      return result;
+    }
+    if (this.options.mode === "replay" || await Bun.file(join(this.options.directory, id + ".1.json")).exists()) {
+      const legacy = new Recordings({ ...this.options, mode: "replay", onUsage: undefined });
+      try {
+        const response = await legacy.call(request);
+        const result = parse(response);
+        this.options.onUsage?.(id, response.usage);
+        return result;
+      } catch (error) {
+        if (this.options.mode === "replay") throw error;
+      }
+    }
+    let invalid = 0, failures = 0;
+    for (;;) {
+      const outcome = await this.live(request);
+      if ("failure" in outcome) {
+        if (!outcome.retryable || ++failures >= maxAttemptsPerCall) throw new Error("Model request failed: " + outcome.failure);
+        await Bun.sleep((1 + Math.random()) * 100 * 2 ** (failures - 1));
+        continue;
+      }
+      const { response } = outcome;
+      this.options.onUsage?.(id, response.usage);
+      let result: T;
+      try {
+        result = parse(response);
+      } catch (error) {
+        if (++invalid >= maxValidatedGenerations) throw error;
+        failures = 0;
+        continue;
+      }
+      const data = JSON.stringify({ request, response });
+      publish(path, data);
+      if (readFileSync(path, "utf8") !== data) throw new Error("Concurrent recordings differ for request " + id);
+      return result;
+    }
+  }
+
   async call(request: Request, maxAttempts = maxAttemptsPerCall) {
     const json = canonicalJson(request);
     const id = hash(json);
@@ -86,13 +146,7 @@ export class Recordings {
       const file = Bun.file(path);
       if (!(await file.exists())) {
         if (this.options.mode === "replay") throw new Error("Missing recording for request " + id + " attempt " + attempt);
-        withoutCredential(json);
-        this.options.beforeLiveCall?.();
-        let outcome: Attempt;
-        try {
-          this.client ??= new Anthropic({ maxRetries: 0 });
-          outcome = { response: await this.client.messages.create(request) };
-        } catch (error) { outcome = classify(error); }
+        const outcome = await this.live(request);
         const data = JSON.stringify({ request, outcome });
         publish(path, data);
         if (readFileSync(path, "utf8") !== data) throw new Error("Concurrent recordings differ for request " + id);

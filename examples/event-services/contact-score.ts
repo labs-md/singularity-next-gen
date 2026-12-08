@@ -104,13 +104,17 @@ export function contactMetrics(
   p: Persona,
   usage = { tokens: 0, cost: 0 },
   declarations = new Map<string, { asked: boolean; turn: number }>(),
-  errors = { count: 0 },
+  errors = { count: 0, customer: 0 },
 ): WorldMeasurements {
   const start = { ...usage };
   const counts = [
     "conversations",
     "kept",
     "workerErrors",
+    "customerErrors",
+    "not_run",
+    "notRunTokens",
+    "notRunCost",
     "turns",
     "responses",
     "responseMs",
@@ -128,6 +132,12 @@ export function contactMetrics(
     ]),
     count(lines: readonly Line[]) {
       const n: Record<string, number> = Object.fromEntries(counts.map((k) => [k, 0]));
+      if (errors.customer) {
+        return {
+          ...n, not_run: 1, customerErrors: errors.customer, workerErrors: errors.count,
+          notRunTokens: usage.tokens - start.tokens, notRunCost: usage.cost - start.cost,
+        };
+      }
       let first: number | undefined,
         asks = 0,
         solved = false,

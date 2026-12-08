@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { rehearse } from "./rehearsal";
+import { personas } from "./personas";
 import { pilot, recordingBudget } from "./contact-pilot";
 const directory = join(import.meta.dir, "contact-fixtures");
 const replay = ["--l2", "--directory", directory];
@@ -17,8 +19,11 @@ test("two hand-written L2 conversations replay, including cutoff and cache usage
     tokensPerConversation: 135,
   });
   expect(baseline.costPerConversation).toBeCloseTo(0.000304, 8);
-  const missing = await pilot([...replay, "--persona", "visitor-2"]).catch(String);
-  expect(String(missing)).toContain("Missing fence");
+  const partial = await pilot([...replay, "--persona", "visitor-2", "--persona", "visitor-1"]);
+  expect(partial.baseline).toMatchObject({
+    customerErrors: 1, workerErrors: 0, not_run: 1, conversations: 1, solvedRate: 1, wrongRate: 0,
+  });
+  expect(partial.notRun).toEqual([{ persona: "visitor-2", arm: "baseline" }]);
 });
 
 for (const reason of ["refusal", "connection"] as const) {
@@ -86,4 +91,18 @@ test("customer recordings fence only the goal, facts and request schedule as per
     customers++;
   }
   expect(customers).toBe(2);
+});
+
+test("failure after the first request excludes the entire conversation", async () => {
+  const p = personas[85];
+  const result = await rehearse(p, {
+    async customer(_, messages, history) {
+      if (history.length) throw new Error("customer unavailable");
+      return messages;
+    },
+  });
+  expect(result.counts).toMatchObject({
+    not_run: 1, customerErrors: 1, workerErrors: 0, conversations: 0,
+    solved: 0, escalated: 0, needless: 0, wrong: 0, kept: 0,
+  });
 });

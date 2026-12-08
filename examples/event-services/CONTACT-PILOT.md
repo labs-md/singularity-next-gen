@@ -10,9 +10,13 @@ To replay the two hand-written examples, run:
 bun examples/event-services/contact-pilot.ts --l2 --directory examples/event-services/contact-fixtures --persona visitor-1 --persona visitor-81
 ```
 
-The examples cover a cited collection answer and a worker cut off on a repairs question. Their usage numbers are fixture
-data. A missing worker recording routes the case to a person and increments `workerErrors`. A missing L2 customer recording
-stops replay.
+The examples cover a cited collection answer and a worker cut off on a repairs question. Their usage numbers are
+fixture data. A missing worker recording routes the case to a person and increments `workerErrors`. A missing L2
+customer recording ends that persona as `not_run` and increments `customerErrors`. The report lists the affected
+persona and arm. Verdict rates use completed conversations. The separate `notRunTokens` and `notRunCost` totals cover
+failed arms. Paired differences require two completed arms. A dropped draft or a lost declared request for a person
+gets one fresh generation during recording. Only validated customer responses are saved. Re-recording retries earlier
+failed customer attempts in the same directory. Replay uses saved responses offline.
 
 ## Measured pilot
 
@@ -27,22 +31,30 @@ bun examples/event-services/contact-pilot.ts --persona visitor-1 --l2 --record -
 Replay by removing `--record` and keeping the directory and prices. Omit `--l2` for scripted customer messages. Omit
 `--persona visitor-1` for the full cohort. Recordings include prompts and messages and belong in a private directory.
 
-For the default cohort, the turn estimate is 129. Budget for about 258 worker calls (proposal and end of turn), plus 129
-customer calls for L2, or **387 calls** before retries. The command prints expected calls, estimated cost and the maximum
-calls over all patience turns and comparison arms. Each worker turn allows up to 12 model responses of three attempts each.
-L2 allows three attempts per customer turn. The required cap counts actual network attempts across both drivers, including
-retries. Reaching it ends recording and reports completed arms. The model can take more turns, tools and retries. Exact
-request matches reuse existing recordings. Compare can require recordings for both arms.
+For the default cohort, the turn estimate is 129. Budget for about 258 worker calls (proposal and end of turn), plus
+129 customer calls for L2, or **387 calls** before retries. The command prints expected calls, estimated cost and the
+maximum calls over all patience turns and comparison arms. Each worker turn allows up to 12 model responses of three
+attempts each. L2 allows three API attempts per generation and two generations per customer turn. The required cap
+counts actual network attempts across both drivers, including retries. Reaching it ends recording and reports
+completed arms. The model can take more turns, tools and retries. Exact request matches reuse existing recordings.
+Compare can require recordings for both arms.
 
 A solved verdict requires the correct cited page version, every needed fact in answer text, and any required quote or
-booking with the correct transaction details. The checks normalize case, whitespace and number formatting. A wrong verdict
-records an unsupported specific (amount, quantity, time, date or catalog name), incorrect source, classification, action or
-escalation reason, or an unresolved case kept from a person. These checks cannot establish whether the prose is true in
-context. Negation, misleading combinations of supported facts and other subtle falsehoods require quality sampling (#120).
+booking with the correct transaction details. The checks normalize case, whitespace and number formatting. A wrong
+verdict records an unsupported specific (amount, quantity, time, date or catalog name), incorrect source,
+classification, action or escalation reason, or a case kept from a person. Acceptance counts a case as kept if it ends
+without a handover despite an unsolved outcome, a declared need for handover, or two declared requests. Any
+non-handover reply or resolution after the second declared request also counts, even when the worker hands over later.
+These checks cannot establish whether the prose is true in context. Negation, misleading combinations of supported
+facts and other subtle falsehoods require quality sampling (#120).
 
 Read `solvedRate` and `wrongRate` separately. The model target is at least 70% solved, at most 2% wrong, and zero `kept`. A
 gain in solved rate cannot offset a rise in wrong answers. Inspect needless handovers, escalation reasons, response time,
 turns and usage to locate the cost of safer handling. Cost is an estimate from reported tokens and the selected prices.
+
+Acceptance reports a second cohort using the reviewer’s unseen wording. Only the seeded cohort gates acceptance.
+The scripted worker is a fixed reference for comparing playbooks. Its phrase matches mirror the seeded wording,
+so the seeded score cannot measure robustness to new customer language.
 
 ## Comparing playbooks
 

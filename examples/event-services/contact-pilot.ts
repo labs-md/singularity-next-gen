@@ -6,7 +6,7 @@ import { pages, personas } from "./personas";
 import { rehearse } from "./rehearsal";
 
 import { maxWorkerTurns } from "../../packages/worker-claude";
-import { maxAttemptsPerCall } from "../../packages/worker-claude/recordings";
+import { maxAttemptsPerCall, maxValidatedGenerations } from "../../packages/worker-claude/recordings";
 
 export function recordingBudget(limit: number) {
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error("Supply --max-calls N with a positive integer");
@@ -74,7 +74,7 @@ export async function pilot(args: string[]) {
     const arms = values.compare ? 2 : 1;
     const patientTurns = cases.reduce((sum, p) => sum + p.patience, 0) * arms;
     const workerBound = model ? patientTurns * maxWorkerTurns * maxAttemptsPerCall : 0;
-    const customerBound = values.l2 ? patientTurns * maxAttemptsPerCall : 0;
+    const customerBound = values.l2 ? patientTurns * maxValidatedGenerations * maxAttemptsPerCall : 0;
     console.log(`Upper bound ${workerBound + customerBound} calls (${workerBound} worker, ${customerBound} L2 customer).`);
     console.log(
       "Estimated " +
@@ -105,6 +105,7 @@ export async function pilot(args: string[]) {
   const differences: Record<string, number[]> = { solvedRate: [], wrongRate: [] };
   const rows = [],
     changed = [];
+  const notRun: { persona: string; arm: string }[] = [];
   try {
     for (const p of cases) {
       async function arm(book: Record<string, string>) {
@@ -123,13 +124,17 @@ export async function pilot(args: string[]) {
       const a = await arm(before);
       if (budget?.blocked) break;
       rows.push(a.counts);
+      if (a.counts.not_run) notRun.push({ persona: p.id, arm: "baseline" });
       if (values.compare) {
         if (budget?.full) break;
         const b = await arm(after);
         if (budget?.blocked) break;
         changed.push(b.counts);
-        for (const v of pairedValues(a.report.measurements, b.report.measurements)) {
-          if (Object.hasOwn(differences, v.name) && v.difference !== null) differences[v.name].push(v.difference);
+        if (b.counts.not_run) notRun.push({ persona: p.id, arm: "changed" });
+        if (!a.counts.not_run && !b.counts.not_run) {
+          for (const v of pairedValues(a.report.measurements, b.report.measurements)) {
+            if (Object.hasOwn(differences, v.name) && v.difference !== null) differences[v.name].push(v.difference);
+          }
         }
       }
       if (budget?.full) break;
@@ -140,6 +145,7 @@ export async function pilot(args: string[]) {
   if (budget?.full) console.log("Recording stopped at --max-calls " + values["max-calls"] + ". Reporting completed arms.");
   const metrics = contactMetrics(cases[0]);
   return {
+    notRun,
     baseline: measurements(rows, metrics),
     ...(values.compare && {
       changed: measurements(changed, metrics),

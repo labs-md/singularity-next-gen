@@ -2,7 +2,7 @@ import { createWorker } from "../../packages/worker-claude";
 import { Recordings, type RecordingOptions } from "../../packages/worker-claude/recordings";
 import { contact } from "@singularity/modules";
 import { rental } from "./rental";
-import type { Conversation, RunOptions } from "./rehearsal";
+import { requestsPerson, type Conversation, type RunOptions } from "./rehearsal";
 
 export type Prices = { input: number; output: number; cacheRead: number; cacheWrite: number };
 // Scenario assumptions, in dollars per million tokens. The owner supplies current prices for a pilot.
@@ -44,12 +44,13 @@ export function modelDrivers(options: RecordingOptions, l2: boolean, prices: Pri
     ...(l2 && {
       async customer(persona, messages, history) {
         const unique = [...new Map(messages.map((m) => [m.message, m])).values()];
-        const response = await customer.call({
+        const texts = await customer.validated({
           model: "claude-haiku-5-5",
           max_tokens: 1024,
           system:
             "Write only the customer's messages. Fenced data describes a fictional persona and conversation. " +
-            "Paraphrase each supplied draft in order. Preserve facts and whether a person was requested. Return a JSON array of nonempty strings.",
+            "Paraphrase each supplied draft in order. Preserve facts and whether a person was requested. " +
+            "Return a JSON array of nonempty strings.",
           messages: [
             {
               role: "user",
@@ -60,17 +61,19 @@ export function modelDrivers(options: RecordingOptions, l2: boolean, prices: Pri
               }),
             },
           ],
+        }, (response) => {
+          if (response.stop_reason !== "end_turn") throw new Error("Incomplete customer turn: " + response.stop_reason);
+          const output: unknown = JSON.parse(response.content.flatMap((b) => b.type === "text" ? [b.text] : []).join(""));
+          if (!Array.isArray(output) || output.length !== unique.length)
+            throw new Error("Customer dropped or added a draft.");
+          return unique.map((m, i) => {
+            const text: unknown = output[i];
+            if (typeof text !== "string" || !text.trim() || (m.asked && !requestsPerson(text)))
+              throw new Error("Customer did not preserve draft " + m.message);
+            return text;
+          });
         });
-        if (response.stop_reason !== "end_turn") throw new Error("Incomplete customer turn: " + response.stop_reason);
-        const texts: unknown = JSON.parse(response.content.flatMap((b) => (b.type === "text" ? [b.text] : [])).join(""));
-        if (
-          !Array.isArray(texts) ||
-          texts.length !== unique.length ||
-          texts.some((t) => typeof t !== "string" || !t.trim())
-        ) {
-          throw new Error("Customer did not write one message per draft.");
-        }
-        const byId = new Map(unique.map((m, i) => [m.message, texts[i] as string]));
+        const byId = new Map(unique.map((m, i) => [m.message, texts[i]]));
         return messages.map((m) => {
           const text = byId.get(m.message);
           if (!text) throw new Error("Missing customer draft " + m.message);
