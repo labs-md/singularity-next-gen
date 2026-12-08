@@ -1,8 +1,9 @@
-import { isObject, kernelRecords, type openKernel } from "@singularity/kernel";
+import { isObject, kernelRecords, rebuild, type openKernel } from "@singularity/kernel";
 import { MissingRecording } from "../worker-claude/recordings";
 import { DailyCallCap, modelGrader } from "../grader-claude";
 import type { Operations } from "../interface";
-import { ruleGrade, type Evidence, type Kind } from "../modules/contact/quality";
+import { contact } from "../modules/contact";
+import { ruleGrade, type Evidence, type Kind, type QualityPolicy } from "../modules/contact/quality";
 
 export const graderActor = { id: "contact-grader", kind: "connector" } as const;
 export const graderCap = ["contact.samples", "contact.grade", "page.read"];
@@ -16,6 +17,35 @@ function configuredModel(directory: string | undefined, args: readonly string[])
       !/^[1-9]\d*$/.test(args[2])) throw new Error("Expected a recordings directory and --record --max-calls N.");
   return modelGrader(directory, { record: true, maxCalls: Number(args[2]) });
 }
+export function liveGraderWarnings(space: ReturnType<typeof openKernel>["space"], recording: boolean,
+  lastReported: Map<string, string>, log: (warning: string) => void) {
+  const configs = space.readLatest({ stream: "contact-policy:settings" });
+  const now = space.now();
+  const day = now.toISOString().slice(0, 10);
+  const policies = new Map<string, QualityPolicy>();
+  for (const { data } of configs) {
+    const policy = data as QualityPolicy;
+    policies.set(JSON.stringify([policy.seat, policy.task]), policy);
+  }
+  const samples = recording ? rebuild(space, contact.projections.samples).rows : undefined;
+  for (const [key, { seat, task }] of policies) {
+    if (lastReported.get(key) === day) continue;
+    const activation = space.read({ stream: "seat:" + seat }).findLast(e =>
+      (e.type === "seat.activated" || e.type === "seat.shadowed") && (e.data as { task: string }).task === task);
+    if (activation?.type !== "seat.activated") continue;
+    if (samples) {
+      const rows = [...samples.values()].filter(s => s.policy.seat === seat && s.policy.task === task);
+      if (!rows.some(s => !s.grades.model) ||
+          rows.some(s => s.modelAt !== undefined && s.modelAt > now.getTime() - 86_400_000)) continue;
+    }
+    const reason = recording ? "Samples are pending with no model grade in the past 24 hours." :
+      "Model recording is disabled.";
+    log("Live contact task " + seat + "/" + task + ": " + reason +
+      " No conversation can be graded bad and no quality hold can engage.");
+    lastReported.set(key, day);
+  }
+}
+
 export function contactGrader(kernel: ReturnType<typeof openKernel>, api: Operations, directory?: string,
   args: readonly string[] = [], log: (error: unknown) => void = console.error) {
   let model: ReturnType<typeof modelGrader> | undefined;
@@ -37,9 +67,11 @@ export function contactGrader(kernel: ReturnType<typeof openKernel>, api: Operat
     if (message && problem !== message) log(new Error(message));
     problem = message;
   }
+  const recording = !!model && args[0] === "--record";
   async function sweep() {
     const config = kernel.space.readLatest({ stream: "contact-policy:settings" }).at(-1);
     if (!config?.intent || !kernel.commands.has("contact.grade")) return;
+    liveGraderWarnings(kernel.space, recording, lastReported, log);
     const principal = config.actor.id;
     const cap = kernelRecords(kernel.space).delegation(graderActor.id, principal)?.cap ?? [];
     if (!graderCap.every(p => cap.includes(p))) {
@@ -74,6 +106,7 @@ export function contactGrader(kernel: ReturnType<typeof openKernel>, api: Operat
     try { await active; } finally { active = undefined; }
   }
   return { tick, start(interval = 60_000) {
+    void tick();
     const timer = setInterval(tick, interval);
     return async () => { stopped = true; clearInterval(timer); await active; };
   } };

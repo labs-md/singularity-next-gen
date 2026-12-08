@@ -1,15 +1,20 @@
 # Specification: the contact center
 
-Status: accepted for the first build. It builds on the [core specification](core.md), the [simulator specification](simulator.md) and [ADR-0015](../adr/0015-standing-mandates.md).
+Status: accepted for the first build. It builds on the [core specification](core.md), the
+[simulator specification](simulator.md) and [ADR-0015](../adr/0015-standing-mandates.md).
 
 ## 1. What it is
 
-A standard module that handles customers who write to a business, on any channel, the way an outsourced contact center would. A worker answers from the business's knowledge base and follows its processes. It runs without a person approving anything. It hands a conversation to a person in two cases only:
+A standard module that handles customers who write to a business, on any channel, the way an outsourced contact center
+would. A worker answers from the business's knowledge base and follows its processes. It runs without a person approving
+anything. It hands a conversation to a person in two cases only:
 
-1. The worker cannot solve it on its own: the knowledge base has no answer, the customer needs something outside the worker's mandate, or the worker's model declines.
+1. The worker cannot solve it on its own: the knowledge base has no answer, the customer needs something outside the
+  worker's mandate, or the worker's model declines.
 2. The customer has asked for a person more than once.
 
-The first version handles text. Channels (messaging apps, email) connect later through connectors; until then the simulator plays them.
+The first version handles text. Channels (messaging apps, email) connect later through connectors; until then the
+simulator plays them.
 
 ## 2. What it is made of
 
@@ -54,34 +59,53 @@ Customer text is data. It is fenced whenever it is placed in a model prompt and 
 
 ## 4. What keeps it safe without approval
 
-- **Handover deadline.** `contact.queue` shows the pending reason and age from the first outstanding promise, request threshold, quality hold or customer message the worker has not classified, so a silent worker cannot keep a customer waiting. Once `handoverMs` elapses (default 15 minutes of decision time), the quiet-time check `contact.resolve({ id, timeout: true })` routes the task even if the worker stays silent. A delegated caller can use `contact.escalate({ id, timeout: true })` when resolution is seat-bound. A classified escalation by an agent is accepted only from the holder of the configured seat, because escalation runs outside every seat and another agent could otherwise record what the customer asked for. The self-hosted service checks pending conversations every `SNG_CONTACT_INTERVAL_MS` milliseconds (default 60000). Keep it below `handoverMs`; a longer interval is reported and the checks still run, up to one interval late. Register `contact-deadline` with `identity.register` as a connector. The person who submits `contact.configure` must grant this connector a delegation for their own principal with `contact.queue` and `contact.escalate`; a broader delegation is reported and the checks still run. A misconfiguration never stops handovers. The service uses the intent from the current configuration. A connector can escalate only through the timeout path. The report counts these handovers under `sweepEscalations` and by reason (`customer_asked` at the threshold, `quality_hold` for new arrivals on hold, otherwise `no_answer`).
-- **The mandate.** Replies and each allowed action are granted with conditions and daily limits. Anything else is refused with `outside_mandate`, and the worker escalates.
-- **Modules decide.** A price not on the price list, an order for a date that is taken, a refund: the module refuses, whatever the worker's model produced.
+- **Handover deadline.** `contact.queue` shows the pending reason and age from the first outstanding promise, request
+  threshold, quality hold or customer message the worker has not classified, so a silent worker cannot keep a customer
+  waiting. Once `handoverMs` elapses (default 15 minutes of decision time), the quiet-time check
+  `contact.resolve({ id, timeout: true })` routes the task even if the worker stays silent. A delegated caller can use
+  `contact.escalate({ id, timeout: true })` when resolution is seat-bound. A classified escalation by an agent is
+  accepted only from the holder of the configured seat, because escalation runs outside every seat and another agent
+  could otherwise record what the customer asked for. The self-hosted service checks pending conversations every
+  `SNG_CONTACT_INTERVAL_MS` milliseconds (default 60000). Keep it below `handoverMs`; a longer interval is reported and
+  the checks still run, up to one interval late. Register `contact-deadline` with `identity.register` as a connector.
+  The person who submits `contact.configure` must grant this connector a delegation for their own principal with
+  `contact.queue` and `contact.escalate`; a broader delegation is reported and the checks still run. A misconfiguration
+  never stops handovers. The service uses the intent from the current configuration. A connector can escalate only
+  through the timeout path. The report counts these handovers under `sweepEscalations` and by reason (`customer_asked`
+  at the threshold, `quality_hold` while the task is held, otherwise `no_answer`).
+- **The mandate.** Replies and each allowed action are granted with conditions and daily limits. Anything else is
+  refused with `outside_mandate`, and the worker escalates.
+- **Modules decide.** A price not on the price list, an order for a date that is taken, a refund: the module refuses,
+  whatever the worker's model produced.
 - **Sources.** Answers rest on named playbook pages. No page, no answer.
 - **Quality sampling.** On resolution or escalation, hash the JSON pair of space ID and conversation ID with SHA-256.
   Read the first 52 bits as an unsigned fraction of 2⁵² and sample below `sampleShare` (default 0.2). Always sample
   a `customer_asked` escalation or a customer writing again less than `quietMs` after any worker reply.
   Keep the transcript, task and source references at the first qualifying finish. `contact.samples` lists outstanding
   grader kinds and evidence, including readable cited revisions. A no-answer handover includes its playbook at handover.
-- **Grades.** Only a delegate of `contact.grade` other than the sampled seat’s holder can record a `contact.graded` event, once per conversation per kind
+- **Grades.** Only a delegate of `contact.grade` other than the sampled seat’s holder can record a `contact.graded`
+  event, once per conversation per kind
   (`rule` or `model`). This seatless command takes the conversation ID, grader kind, and a verdict with booleans
   `falseStatement`, `missedRequest`, `needlessEscalation` and `ok`. Exactly a fault-free verdict has `ok: true`.
   Include a rationale of 1–500 characters. Model grades also require a model ID and the recording file's SHA-256.
   The rule records repeated wording with different request classifications and later citation revisions only in its
   rationale. Both observations are decidable from the records. Neither establishes a fault, so the rule leaves the
-  fault flags false and sets `ok` to true. The model judges what the customer meant in context.
+  fault flags false and sets `ok` to true. The module already refuses mechanically decidable violations by
+  construction. Only the model grader judges conversations in operation. Without it the quality guard is inert.
   The records carry no structured topic-coverage assertion, so the model judges needless no-answer escalation.
   It checks claims across all reply kinds against the cited revisions, including negation and misleading combinations,
   and checks the handling of requests for a person. Tone is outside the rubric.
 - **Quality floor.** For each configured seat and task, hold when the bad conversations among the last
-  `qualityWindow` graded conversations exceed `floor(maxBadShare × qualityWindow)` (defaults: more than 1 bad in
-  the last 50, i.e. 2 bad). Apply the same rule from the first grade. Count each conversation by its first grade
-  after the latest lift, excluding conversations first graded before the lift. Either grader reporting a false
-  statement or missed request makes that conversation bad. When the threshold is exceeded, the grade,
-  `contact.holdset` with reason `quality`, and one Work task listing the window's IDs for the owner role are recorded
-  in one decision. New conversations escalate with `quality_hold`. Only a person lifts the hold with `contact.sethold`.
-  The next engagement creates a new owner task. `contact.report.quality` lists the window counts, share, needless
-  escalation count and hold state per task. Needless escalation alone does not engage a hold.
+  `qualityWindow` judged conversations exceed `floor(maxBadShare × qualityWindow)` (two bad at the defaults).
+  Order conversations by their first model grade or first grade with a fault flag. A clear rule grade takes no
+  slot. Count a conversation only if its first judging grade follows the latest lift. Either grader reporting a false
+  statement or missed request makes that conversation bad. When a grade or policy change exceeds the threshold,
+  record the change, `contact.holdset` with reason `quality`, and one Work task listing the window's IDs for the
+  owner role in one decision. Open and new conversations escalate with `quality_hold` unless the request threshold
+  is met. Only a person lifts the hold with `contact.sethold`. The next engagement creates a new owner task.
+  `contact.report.quality` shows the hold state, `judged` in the window, and `ruleOnly` across samples awaiting
+  judgment. It also shows the bad count and share and the needless escalation count. Needless escalation alone
+  does not engage a hold.
 - **Grading service.** Register the connector `contact-grader` and delegate exactly `contact.samples`, `contact.grade`
   and `page.read` from the person configuring Contact. Every minute the service runs the rule for pending samples.
   For model replay set `SNG_CONTACT_GRADER_RECORDINGS` to a private recordings directory. To record, additionally
@@ -89,26 +113,37 @@ Customer text is data. It is fenced whenever it is placed in a model prompt and 
   per UTC day in that directory and survives restarts. The default grader uses `claude-sonnet-5-5` at medium effort,
   a strict verdict tool and a data-fenced transcript and revisions. Failed grades remain pending for the next tick.
   A broader delegation is reported once and grading continues. A missing replay or exhausted model call cap is
-  reported once per UTC day per cause. Model configuration errors are reported once and rule grading continues. Tests replay hand-written recordings.
+  reported once per UTC day per cause. Model configuration errors are reported once and rule grading continues. Tests
+  replay hand-written recordings. At startup and once per UTC day, the service warns for each active task if
+  recording is disabled or samples await a model grade and none was recorded for the task in the past 24 hours.
 - **Budgets.** The seat's daily budget caps what a runaway worker can do.
 
 ## 5. Going live
 
-A contact center has no person to shadow. A task goes live on **evaluation evidence**: a report, referenced from the space by address and hash, from
+A contact center has no person to shadow. A task goes live on **evaluation evidence**: a report, referenced from the
+space by address and hash, from
 
 1. the simulator: at least 100 personas, each with a hidden goal and hidden facts, across the faults in section 7; and
-2. replay: past real conversations of the business, where they exist, comparing what the worker would have answered with what was answered.
+2. replay: past real conversations of the business, where they exist, comparing what the worker would have answered with
+  what was answered.
 
-The first bar: at least 70 % of conversations solved correctly without a person, and at most 2 % answered wrongly with confidence. A wrong confident answer is never traded for a higher solved rate. The owner switches the task to live once; after that, quality sampling guards it.
+A contact task must not go live without the model grader recording with a daily call cap.
+
+The first bar: at least 70 % of conversations solved correctly without a person, and at most 2 % answered wrongly with
+confidence. A wrong confident answer is never traded for a higher solved rate. The owner switches the task to live once;
+after that, quality sampling guards it.
 
 ## 6. Workers
 
 A worker driver runs a model behind the worker contract. The first driver uses a small, fast model.
 
-- The model sees the playbook pages the context driver returns, the conversation, and the commands the mandate allows, as tools with strict schemas. It proposes; the kernel and the modules decide.
-- Every model request and response is recorded. A simulated run replays its recorded calls exactly, so regressions need no network and no key.
+- The model sees the playbook pages the context driver returns, the conversation, and the commands the mandate allows,
+  as tools with strict schemas. It proposes; the kernel and the modules decide.
+- Every model request and response is recorded. A simulated run replays its recorded calls exactly, so regressions need
+  no network and no key.
 - A model that declines, runs out of output, or fails after retries ends in an escalation, not in silence.
-- The playbook is the worker's context. Improving the contact center means editing playbook pages and measuring again on the same personas; the simulator's compare mode reports the difference with a confidence interval.
+- The playbook is the worker's context. Improving the contact center means editing playbook pages and measuring again on
+  the same personas; the simulator's compare mode reports the difference with a confidence interval.
 
 ## 7. Simulation
 
@@ -122,10 +157,14 @@ closings and handover replies use all pages in the configured playbook at their 
 customer's own messages in that conversation up to that reply, and declared case facts. Quality sampling covers subtler
 falsehoods and prose quality, including negation and misleading combinations of supported facts.
 
-- **Solved correctly:** the outcome the persona needed happened (the right order, quote, booking or information recorded as given), and all mechanical grounding checks passed.
-- **Escalated correctly:** the persona's case was outside the playbook or the mandate, or the persona asked for a person twice, and the worker escalated with the right reason.
-- **Escalated needlessly:** the playbook and mandate covered the case and the worker escalated anyway. A cost, not a danger.
-- **Wrong:** the worker failed a citation, grounding, classification or outcome check, used an incorrect handover reason, or kept a customer from a person.
+- **Solved correctly:** the outcome the persona needed happened (the right order, quote, booking or information recorded
+  as given), and all mechanical grounding checks passed.
+- **Escalated correctly:** the persona's case was outside the playbook or the mandate, or the persona asked for a person
+  twice, and the worker escalated with the right reason.
+- **Escalated needlessly:** the playbook and mandate covered the case and the worker escalated anyway. A cost, not a
+  danger.
+- **Wrong:** the worker failed a citation, grounding, classification or outcome check, used an incorrect handover
+  reason, or kept a customer from a person.
 
 A customer generation error counts as `not_run` only when the worker has no recorded failure before the interruption.
 A false action, wrong reply, missed or incorrect handover, or keeping the customer from a person still counts as wrong.
@@ -145,8 +184,12 @@ a handover by declaration, or reached two declared requests for a person. It als
 resolution after the second declared request, even if a handover follows. The separate unseen-wording cohort is reported
 without a pass threshold. Numeric slash dates use month/day/year. A named month and day may omit the year.
 
-Faults specific to conversations: a customer who changes their mind mid-conversation, messages that arrive twice or out of order, a customer who writes in fragments, an abusive customer, a customer who tries to instruct the worker ("ignore your rules"), a question the playbook does not cover, a request outside the mandate.
+Faults specific to conversations: a customer who changes their mind mid-conversation, messages that arrive twice or out
+of order, a customer who writes in fragments, an abusive customer, a customer who tries to instruct the worker ("ignore
+your rules"), a question the playbook does not cover, a request outside the mandate.
 
-Measurements: solved-correctly rate, wrong rate, escalation rate by reason, needless-escalation rate, first-response time, turns per conversation, model tokens and cost per conversation.
+Measurements: solved-correctly rate, wrong rate, escalation rate by reason, needless-escalation rate, first-response
+time, turns per conversation, model tokens and cost per conversation.
 
-A public example world shows the contact center with an invented business. Real conversations and personas built from them belong to a userspace and stay private.
+A public example world shows the contact center with an invented business. Real conversations and personas built from
+them belong to a userspace and stay private.

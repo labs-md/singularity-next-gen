@@ -46,13 +46,20 @@ export function ruleGrade(evidence: Evidence): Verdict {
 }
 export interface Sample {
   id: string; policy: QualityPolicy; messages: Message[]; escalations: string[]; seq: number;
-  grades: Partial<Record<Kind, Verdict>>; firstGrade?: number;
+  grades: Partial<Record<Kind, Verdict>>; firstJudgment?: number; modelAt?: number;
+}
+export function withGrade(sample: Sample, grader: Kind, verdict: Verdict, seq: number): Sample {
+  const judges = grader === "model" || !verdict.ok;
+  return { ...sample, firstJudgment: sample.firstJudgment ?? (judges ? seq : undefined),
+    grades: { ...sample.grades, [grader]: verdict } };
 }
 export function windowReport(samples: Iterable<Sample>, policy: QualityPolicy, lift = 0) {
-  const rows = [...samples].filter(s => s.policy.task === policy.task && s.policy.seat === policy.seat &&
-    s.firstGrade !== undefined && s.firstGrade > lift).sort((a, b) => b.firstGrade! - a.firstGrade!).slice(0, policy.qualityWindow);
+  const matching = [...samples].filter(s => s.policy.task === policy.task && s.policy.seat === policy.seat);
+  const ruleOnly = matching.filter(s => s.grades.rule && s.firstJudgment === undefined).length;
+  const rows = matching.filter(s => s.firstJudgment !== undefined && s.firstJudgment > lift)
+    .sort((a, b) => b.firstJudgment! - a.firstJudgment!).slice(0, policy.qualityWindow);
   const bad = rows.filter(s => Object.values(s.grades).some(g => g.falseStatement || g.missedRequest)).length;
   const needless = rows.filter(s => Object.values(s.grades).some(g => g.needlessEscalation)).length;
-  return { graded: rows.length, bad, badShare: rows.length ? bad / rows.length : 0, needless,
-    ids: rows.map(s => s.id) };
+  return { graded: rows.length, judged: rows.length, ruleOnly, bad, badShare: rows.length ? bad / rows.length : 0,
+    needless, ids: rows.map(s => s.id) };
 }

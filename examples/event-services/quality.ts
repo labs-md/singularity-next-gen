@@ -62,7 +62,8 @@ export async function qualityRun(degrades: boolean) {
         await send("contact.resolve", { id }, worker);
       }
       await service.tick();
-      if (errors.length) throw new Error(JSON.stringify(errors, (_k, v) => v instanceof Error ? v.message : v));
+      const failures = errors.filter(e => typeof e !== "string" || !e.includes("Model recording is disabled."));
+      if (failures.length) throw new Error(JSON.stringify(failures, (_k, v) => v instanceof Error ? v.message : v));
     }
     await visit("first");
     await visit("second", degrades);

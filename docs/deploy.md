@@ -1,6 +1,7 @@
 # Run a space on your machine
 
-Use Bun and a local disk that supports SQLite locking. Run these commands from a recursive checkout on `your-machine` as the account that will own the data.
+Use Bun and a local disk that supports SQLite locking. Run these commands from a recursive checkout on `your-machine` as
+the account that will own the data.
 
 ```sh
 umask 077
@@ -13,7 +14,10 @@ bun "$SNG_INSTALL/service.js" init "$SNG_DATA_DIR"
 bun "$SNG_INSTALL/service.js" bootstrap "$SNG_DATA_DIR" owner
 ```
 
-Choose installation and data directories outside the checkout for a permanent deployment. Alchemy installs the bundle, `service.env` and a systemd user unit. It creates the data folder and retains it on removal. Deployment state lives in `$SNG_INSTALL/.alchemy`. Keep a trusted offline copy of `identity.db` after initialization. It records which space belongs here.
+Choose installation and data directories outside the checkout for a permanent deployment. Alchemy installs the bundle,
+`service.env` and a systemd user unit. It creates the data folder and retains it on removal. Deployment state lives in
+`$SNG_INSTALL/.alchemy`. Keep a trusted offline copy of `identity.db` after initialization. It records which space
+belongs here.
 
 ## Serve and connect
 
@@ -24,15 +28,43 @@ systemctl --user daemon-reload
 systemctl --user enable --now team.service
 ```
 
-The unit restarts the service on failure. On SIGTERM the listener drains active requests and closes SQLite. To start at boot without a login, enable lingering for the service account. For a foreground run, use `bun --env-file="$SNG_INSTALL/service.env" "$SNG_INSTALL/service.js" serve`.
+The unit restarts the service on failure. On SIGTERM the listener drains active requests and closes SQLite. To start at
+boot without a login, enable lingering for the service account. For a foreground run, use
+`bun --env-file="$SNG_INSTALL/service.env" "$SNG_INSTALL/service.js" serve`.
 
-Each space is served by one service process and one listening port. Each has its own database lock and accepts credentials from its own space. A crash takes down only that listener. Other processes, such as the command line, may write to the same space while the service runs: each write waits briefly for the lock, and a command that still cannot write is refused with `space_busy` and nothing written, so it is safe to resend with the same id. There is no queue: while another process writes continuously, most command-line calls may be refused this way, so resend them or run them when the space is quieter. For another space, choose separate install and data directories, a different port and a distinct unit name.
+Each space is served by one service process and one listening port. Each has its own database lock and accepts
+credentials from its own space. A crash takes down only that listener. Other processes, such as the command line, may
+write to the same space while the service runs: each write waits briefly for the lock, and a command that still cannot
+write is refused with `space_busy` and nothing written, so it is safe to resend with the same id. There is no queue:
+while another process writes continuously, most command-line calls may be refused this way, so resend them or run them
+when the space is quieter. For another space, choose separate install and data directories, a different port and a
+distinct unit name.
 
-The listener binds to localhost. From a workstation on the private network, run `ssh -N -L 3000:localhost:3000 your-machine` and connect to `http://localhost:3000`. Restrict SSH access to trusted users on that network. A credential-free `GET /health` returns 204 with an empty body. The service delivers pending approval notifications to standard output with their event type and sequence. The subscription resumes at the last acknowledged sequence after a restart. Consumers can deduplicate by sequence within the space.
+The listener binds to localhost. From a workstation on the private network, run
+`ssh -N -L 3000:localhost:3000 your-machine` and connect to `http://localhost:3000`. Restrict SSH access to trusted
+users on that network. A credential-free `GET /health` returns 204 with an empty body. The service delivers pending
+approval notifications to standard output with their event type and sequence. The subscription resumes at the last
+acknowledged sequence after a restart. Consumers can deduplicate by sequence within the space.
+
+## Contact grader setup
+
+Before activating a contact task, register `contact-grader` as a connector. From the person who configured
+Contact, delegate exactly `contact.samples`, `contact.grade` and `page.read` to it. Set
+`SNG_CONTACT_GRADER_RECORDINGS` to a private writable directory and supply `ANTHROPIC_API_KEY` in the service
+environment. Run the service with an explicit daily cap, for example:
+
+```sh
+bun --env-file="$SNG_INSTALL/service.env" "$SNG_INSTALL/service.js" serve "$SNG_DATA_DIR" --record --max-calls 20
+```
+
+Use the same arguments in the service unit. New model calls cost money. The cap counts attempts per UTC day
+and persists across restarts in the recordings directory. Monitor the service log for live tasks without a working
+grader and check `judged` and `ruleOnly` in `contact.report`.
 
 ## Credentials
 
-Use the local CLI under the space owner's operating system account. Local file access grants administrative access. Issue one credential per caller.
+Use the local CLI under the space owner's operating system account. Local file access grants administrative access.
+Issue one credential per caller.
 
 ```sh
 export SNG_SPACE="$SNG_DATA_DIR/space.db"
@@ -40,13 +72,15 @@ export SNG_ACTOR='{"id":"owner","kind":"person"}'
 bun run sng --json credential.issue '{"id":"issue-session","intent":null,"expects":{},"input":{"id":"session","identity":"owner"}}'
 ```
 
-Save the returned token in the caller's secret store. Supply it as a bearer token when posting JSON to an operation. For example, with the token in `SNG_TOKEN`:
+Save the returned token in the caller's secret store. Supply it as a bearer token when posting JSON to an operation. For
+example, with the token in `SNG_TOKEN`:
 
 ```sh
 curl --fail -H "Authorization: Bearer $SNG_TOKEN" -d '{}' http://localhost:3000/kernel.verifyLog
 ```
 
-Use `credential.revoke` with the session id to revoke access. See the [interface guide](../packages/interface/README.md) for delegation, expiry and credential scope.
+Use `credential.revoke` with the session id to revoke access. See the [interface guide](../packages/interface/README.md)
+for delegation, expiry and credential scope.
 
 ## Backup and restore
 
@@ -54,19 +88,28 @@ Use `credential.revoke` with the session id to revoke access. See the [interface
 bun "$SNG_INSTALL/service.js" backup "$SNG_DATA_DIR" "$PWD/backup-1"
 ```
 
-Use a new backup directory each time. SQLite takes a consistent snapshot while writers continue. Store the snapshot and its sha256 manifest in trusted storage. Protect them like the live space. The manifest detects corruption. Its authenticity depends on who can write to the backup store.
+Use a new backup directory each time. SQLite takes a consistent snapshot while writers continue. Store the snapshot and
+its sha256 manifest in trusted storage. Protect them like the live space. The manifest detects corruption. Its
+authenticity depends on who can write to the backup store.
 
-Stop the service and all other clients that open the database file directly. With the original identity file in the data directory, run:
+Stop the service and all other clients that open the database file directly. With the original identity file in the data
+directory, run:
 
 ```sh
 bun "$SNG_INSTALL/service.js" restore "$SNG_DATA_DIR" "$PWD/backup-1"
 ```
 
-Restore checks a staged copy against the manifest, the saved identity and the kernel's event hash chain before renaming it into place. It also checks the identity of an existing target. Restart the service and call `kernel.verifyLog`. Restore rolls back credentials and revocations to the snapshot as well. Review and revoke any sessions that should no longer work before reconnecting clients.
+Restore checks a staged copy against the manifest, the saved identity and the kernel's event hash chain before renaming
+it into place. It also checks the identity of an existing target. Restart the service and call `kernel.verifyLog`.
+Restore rolls back credentials and revocations to the snapshot as well. Review and revoke any sessions that should no
+longer work before reconnecting clients.
 
 ## Upgrades
 
-Take a backup and retain the previous service bundle. Stop the service, check out the release, update submodules and run `bun install --frozen-lockfile`. Deploy again with the same `SNG_INSTALL`, then restart with the same data directory. Check health and make an authenticated read. If an upgrade fails, stop it and restore the previous bundle and matching backup before restarting.
+Take a backup and retain the previous service bundle. Stop the service, check out the release, update submodules and run
+`bun install --frozen-lockfile`. Deploy again with the same `SNG_INSTALL`, then restart with the same data directory.
+Check health and make an authenticated read. If an upgrade fails, stop it and restore the previous bundle and matching
+backup before restarting.
 
 Run the local deployment proof from a recursive checkout:
 
@@ -76,4 +119,6 @@ bun run verify
 bash scripts/deploy-check.sh
 ```
 
-The last command uses a temporary installation, an operating-system-assigned port and local Alchemy state. It checks credential refusals, subscription delivery and the restored log while excluding a write that was in progress at backup time.
+The last command uses a temporary installation, an operating-system-assigned port and local Alchemy state. It checks
+credential refusals, subscription delivery and the restored log while excluding a write that was in progress at backup
+time.
