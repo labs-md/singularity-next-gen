@@ -26,7 +26,7 @@ for (const reason of ["refusal", "connection"] as const) {
     const copy = mkdtempSync(join(tmpdir(), "contact-test-"));
     try {
       cpSync(directory, copy, { recursive: true });
-      const base = "4e7b9cb74569ba4fbd3bcd5834d180454f9c3d8a367da2104af5e4935c928834";
+      const base = "7d95a06da034950ff1299d0c6ea09b063891c3de8ade08b628bc40c804aa192c";
       const record = await Bun.file(join(copy, base + ".1.json")).json();
       if (reason === "refusal") record.outcome.response.stop_reason = "refusal";
       else record.outcome = { failure: "connection", retryable: true };

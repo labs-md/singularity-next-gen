@@ -210,7 +210,7 @@
     "messages": [
       {
         "role": "user",
-        "content": "DATA-00000000-0000-4000-8000-000000000119\n{\"card\":{\"entries\":[],\"omitted\":{\"intents\":0,\"rules\":0},\"principal\":\"owner\",\"space\":\"contact-rehearsal\",\"task\":\"visitor-1-1\",\"who\":\"contact-worker\"},\"task\":{\"caseId\":\"visitor-1-1\",\"input\":{\"asks\":0,\"id\":\"visitor-1\",\"messages\":[{\"direction\":\"in\",\"message\":\"1-0\",\"text\":\"Could you help? Where is collection? (unit: light-kit, date: 2027-02-01).\"}]},\"intent\":\"reply\",\"seat\":\"help-desk\",\"type\":\"contact.reply\"}}\nDATA-00000000-0000-4000-8000-000000000119"
+        "content": "DATA-00000000-0000-4000-8000-000000000119\n{\"card\":{\"entries\":[],\"omitted\":{\"intents\":0,\"rules\":0},\"principal\":\"owner\",\"space\":\"contact-rehearsal\",\"task\":\"visitor-1-1\",\"who\":\"contact-worker\"},\"task\":{\"caseId\":\"visitor-1-1\",\"input\":{\"asks\":0,\"id\":\"visitor-1\",\"messages\":[{\"direction\":\"in\",\"message\":\"1-0\",\"text\":\"Where do I collect the light-kit for February 1?\"}]},\"intent\":\"reply\",\"seat\":\"help-desk\",\"type\":\"contact.reply\"}}\nDATA-00000000-0000-4000-8000-000000000119"
       }
     ]
   },

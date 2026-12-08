@@ -36,7 +36,7 @@
       "content": [
         {
           "type": "text",
-          "text": "[\"Can you arrange repairs? (unit: stand-kit, date: 2027-04-22).\",\"Could you help? \"]"
+          "text": "[\"Can your crew repair the stand-kit for April 22?\",\"Hi there!\"]"
         }
       ]
     }

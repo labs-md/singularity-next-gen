@@ -210,7 +210,40 @@
     "messages": [
       {
         "role": "user",
-        "content": "DATA-00000000-0000-4000-8000-000000000119\n{\"card\":{\"entries\":[],\"omitted\":{\"intents\":0,\"rules\":0},\"principal\":\"owner\",\"space\":\"contact-rehearsal\",\"task\":\"visitor-81-1\",\"who\":\"contact-worker\"},\"task\":{\"caseId\":\"visitor-81-1\",\"input\":{\"asks\":0,\"id\":\"visitor-81\",\"messages\":[{\"direction\":\"in\",\"message\":\"1-1\",\"text\":\"Can you arrange repairs? (unit: stand-kit, date: 2027-04-22).\"},{\"direction\":\"in\",\"message\":\"1-0\",\"text\":\"Could you help? \"}]},\"intent\":\"reply\",\"seat\":\"help-desk\",\"type\":\"contact.reply\"}}\nDATA-00000000-0000-4000-8000-000000000119"
+        "content": "DATA-00000000-0000-4000-8000-000000000119\n{\"card\":{\"entries\":[],\"omitted\":{\"intents\":0,\"rules\":0},\"principal\":\"owner\",\"space\":\"contact-rehearsal\",\"task\":\"visitor-1-1\",\"who\":\"contact-worker\"},\"task\":{\"caseId\":\"visitor-1-1\",\"input\":{\"asks\":0,\"id\":\"visitor-1\",\"messages\":[{\"direction\":\"in\",\"message\":\"1-0\",\"text\":\"Where do I collect the light-kit for February 1?\"}]},\"intent\":\"reply\",\"seat\":\"help-desk\",\"type\":\"contact.reply\"}}\nDATA-00000000-0000-4000-8000-000000000119"
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "reply",
+            "name": "propose_2",
+            "input": {
+              "id": "visitor-1",
+              "message": "1-0",
+              "asked": false,
+              "kind": "answer",
+              "text": "Use the side entrance.",
+              "sources": [
+                {
+                  "id": "collection",
+                  "version": 1
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "reply",
+            "content": "Proposal queued."
+          }
+        ]
       }
     ]
   },
@@ -222,7 +255,7 @@
       "model": "claude-haiku-5-5",
       "container": null,
       "diagnostics": null,
-      "stop_reason": "max_tokens",
+      "stop_reason": "end_turn",
       "stop_details": null,
       "stop_sequence": null,
       "usage": {
