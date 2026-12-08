@@ -1,0 +1,11 @@
+{
+  "name": "@singularity/worker-claude",
+  "private": true,
+  "type": "module",
+  "exports": "./index.ts",
+  "dependencies": {
+    "@anthropic-ai/sdk": "1.18.0",
+    "@labs-md/unvrs": "file:../../vendor/unvrs",
+    "@singularity/kernel": "workspace:*"
+  }
+}

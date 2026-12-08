@@ -13,6 +13,7 @@
   "scripts": {
     "sim": "bun packages/sim/cli.ts",
     "sng": "bun packages/interface/cli.ts",
+    "worker:live-check": "bun packages/worker-claude/live-check.ts",
     "typecheck": "bun --bun tsc --noEmit",
     "acceptance": "bun scripts/acceptance.ts",
     "test": "bun test ./packages ./examples ./scripts/acceptance-report.test.ts",

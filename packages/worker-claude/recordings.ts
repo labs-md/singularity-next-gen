@@ -1,0 +1,108 @@
+import Anthropic from "@anthropic-ai/sdk";
+import { fenceRetrievedText } from "@labs-md/unvrs";
+import { canonicalJson } from "@singularity/kernel";
+import { mkdirSync, writeFileSync, readFileSync, linkSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+
+export type Request = Anthropic.MessageCreateParamsNonStreaming;
+export type Failure = "rate_limit" | "authentication" | "bad_request" | "api_error" | "connection";
+export class WorkerFailure extends Error {
+  constructor(readonly reason: Failure | "refusal" | "max_tokens" | "no_proposal" | "turn_limit" | "unexpected_stop",
+    readonly details?: Anthropic.Message["stop_details"]) {
+    super("Worker escalation required: " + reason);
+  }
+}
+
+type Attempt = { response: Anthropic.Message } | { failure: Failure; retryable: boolean };
+function classify(error: unknown): Attempt {
+  if (error instanceof Anthropic.RateLimitError) return { failure: "rate_limit", retryable: true };
+  if (error instanceof Anthropic.AuthenticationError) return { failure: "authentication", retryable: false };
+  if (error instanceof Anthropic.BadRequestError) return { failure: "bad_request", retryable: false };
+  if (error instanceof Anthropic.APIError) {
+    if (error instanceof Anthropic.APIConnectionError) return { failure: "connection", retryable: true };
+    const status = error.status ?? 0;
+    return { failure: "api_error", retryable: status === 408 || status === 409 || status >= 500 };
+  }
+  return { failure: "api_error", retryable: false };
+}
+export function hash(value: string) {
+  return new Bun.CryptoHasher("sha256").update(value).digest("hex");
+}
+
+export type RecordingOptions = {
+  mode: "record" | "replay";
+  directory: string;
+  onUsage?: (request: string, usage: Anthropic.Usage) => void;
+};
+
+function withoutCredential(value: string) {
+  const key = process.env.ANTHROPIC_API_KEY;
+  if (key && value.includes(key)) throw new Error("A recording contains the configured credential.");
+  return value;
+}
+
+// Publish only complete files. Concurrent readers can never see a partial response.
+function publish(path: string, value: string) {
+  const temporary = path + "." + crypto.randomUUID();
+  writeFileSync(temporary, withoutCredential(value), { flag: "wx", mode: 0o600 });
+  try {
+    linkSync(temporary, path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  } finally {
+    unlinkSync(temporary);
+  }
+}
+
+export class Recordings {
+  private client?: Anthropic;
+
+  constructor(private readonly options: RecordingOptions) {
+    if (options.mode === "record") mkdirSync(options.directory, { recursive: true, mode: 0o700 });
+  }
+
+  fence(value: unknown) {
+    const body = canonicalJson(value);
+    const id = hash(body);
+    const path = join(this.options.directory, id + ".boundary");
+    if (this.options.mode === "record") {
+      const fenced = fenceRetrievedText(body);
+      publish(path, fenced.slice(0, fenced.indexOf("\n")));
+    }
+    let boundary: string;
+    try { boundary = readFileSync(path, "utf8"); }
+    catch (error) { throw new Error("Missing fence for request data " + id, { cause: error }); }
+    if (!/^DATA-[a-f0-9-]{36}$/.test(boundary) || body.includes(boundary)) throw new Error("Invalid data fence " + id);
+    return boundary + "\n" + body + "\n" + boundary;
+  }
+
+  async call(request: Request, maxAttempts = 3) {
+    const json = canonicalJson(request);
+    const id = hash(json);
+    for (let attempt = 1; ; attempt++) {
+      const path = join(this.options.directory, id + "." + attempt + ".json");
+      const file = Bun.file(path);
+      if (!(await file.exists())) {
+        if (this.options.mode === "replay") throw new Error("Missing recording for request " + id + " attempt " + attempt);
+        withoutCredential(json);
+        let outcome: Attempt;
+        try {
+          this.client ??= new Anthropic({ maxRetries: 0 });
+          outcome = { response: await this.client.messages.create(request) };
+        } catch (error) { outcome = classify(error); }
+        const data = JSON.stringify({ request, outcome });
+        publish(path, data);
+        if (readFileSync(path, "utf8") !== data) throw new Error("Concurrent recordings differ for request " + id);
+      }
+      const record = JSON.parse(readFileSync(path, "utf8")) as { request: Request; outcome: Attempt };
+      if (canonicalJson(record.request) !== json) throw new Error("Recording request mismatch " + id);
+      const outcome = record.outcome;
+      if ("response" in outcome) {
+        this.options.onUsage?.(id, outcome.response.usage);
+        return outcome.response;
+      }
+      if (!outcome.retryable || attempt >= maxAttempts) throw new WorkerFailure(outcome.failure);
+      if (this.options.mode === "record") await Bun.sleep((1 + Math.random()) * 100 * 2 ** (attempt - 1));
+    }
+  }
+}
