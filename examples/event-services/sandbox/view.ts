@@ -1,4 +1,5 @@
 import type { overview } from "./module";
+import { money, readable } from "./desk";
 import { names } from "./setup";
 
 type Desk = ReturnType<typeof overview>;
@@ -8,8 +9,6 @@ export const escape = (v: unknown) =>
     /[&<>"']/g,
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!,
   );
-export const money = (n: number, currency: string) =>
-  new Intl.NumberFormat("en", { style: "currency", currency, currencyDisplay: "code" }).format(n / 100);
 const localTime = (v: number | string) => new Date(v).toISOString().slice(11, 16) + " UTC";
 const words = (s: string) => s.replaceAll("_", " ");
 const link = (title: string, view: string, id = "") =>
@@ -19,38 +18,6 @@ const field = (name: string, value: string) =>
 const form = (op: string, label: string, fields = "", id = "") =>
   '<form data-op="' + op + '">' + field("id", id) + fields + "<button>" + escape(label) + "</button></form>";
 const memo = '<textarea required name="text" placeholder="Write a message" aria-label="Message"></textarea>';
-const readable = (v: string, currency: string) =>
-  v.replace(/(\d+) minor units/g, (_, n) => money(Number(n), currency));
-// The scripted worker reads the rehearsal catalog in integer units. Edit the same data as currency.
-export function catalogEditor(body: string, currency: string, saving = false) {
-  const split = body.indexOf("{");
-  if (split < 0) throw new Error("Include the product catalog in braces.");
-  const list = JSON.parse(body.slice(split));
-  if (!list || Array.isArray(list) || typeof list !== "object") throw new Error("Expected a product catalog.");
-  for (const key of Object.keys(list)) {
-    if (saving) {
-      const value = String(list[key])
-        .replace(new RegExp("^" + currency + "\\s*", "i"), "")
-        .replaceAll(",", "");
-      if (!/^\d+(\.\d{1,2})?$/.test(value)) throw new Error("Use a currency amount for each product.");
-      list[key] = Math.round(Number(value) * 100);
-      if (!Number.isSafeInteger(list[key])) throw new Error("Amount is too large.");
-    } else list[key] = money(list[key], currency);
-  }
-  const intro = body.slice(0, split);
-  return (
-    (saving
-      ? intro
-          .replace("Quote prices in " + currency, "Quote prices in minor units")
-          .replace(/([:,]\\s+)(?=\\d)/g, (_, separator) => separator + currency + " ")
-          .replace(
-            new RegExp(currency + "\\s*(\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?)", "gi"),
-            (_, n) => Math.round(Number(n.replaceAll(",", "")) * 100) + " minor units",
-          )
-      : readable(intro.replace("Quote prices in minor units", "Quote prices in " + currency), currency)) +
-    JSON.stringify(list, null, saving ? 0 : 2)
-  );
-}
 function transcript(row: Row, currency: string) {
   return row.messages
     .map((m) => {
@@ -68,13 +35,7 @@ function transcript(row: Row, currency: string) {
         '<article class="bubble ' +
         (inbound ? "in" : "out") +
         '"><small>' +
-        escape(
-          inbound
-            ? row.sender
-            : m.actorKind === "person"
-              ? (names[String(m.actorId)] ?? "Staff")
-              : "Contact worker",
-        ) +
+        escape(inbound ? row.sender : m.actorKind === "person" ? "Staff" : "Contact worker") +
         " · " +
         localTime(String(m.at)) +
         "</small><p>" +
@@ -88,7 +49,7 @@ function transcript(row: Row, currency: string) {
     })
     .join("");
 }
-function card(row: Row, now: number) {
+function card(row: Row) {
   return (
     '<article class="card"><small>' +
     escape(words(row.state)) +
@@ -98,9 +59,7 @@ function card(row: Row, now: number) {
     link(row.sender ?? row.id, "conversation", row.id) +
     "</h3><p>" +
     escape(words(row.escalations.at(-1) ?? String((row.messages[0].customerData as { text: string }).text))) +
-    (row.state === "with_person"
-      ? (row.deadline < now ? " · Past deadline " : " · Deadline ") + localTime(row.deadline)
-      : "") +
+    (row.state === "with_person" ? " · Deadline " + localTime(row.deadline) : "") +
     "</p></article>"
   );
 }
@@ -110,10 +69,10 @@ export function content(
   desk: Desk,
   who: string,
   extras: {
-    held: { id: string; label: string; own: boolean; conversation?: string; customer?: string }[];
+    held: { id: string; label: string; own: boolean }[];
     quality: string[];
     page?: { title: string; body: string; version: number };
-    pages: { id: string; title: string }[];
+    pages: string[];
   },
 ) {
   const rows = desk.conversations;
@@ -154,7 +113,9 @@ export function content(
           form(
             "payment",
             "Create payment request",
-            '<label>Amount (\x27+escape(desk.currency)+\x27)<input required name="amount" type="number" min="0.01" step="0.01"></label>',
+            "<label>Amount (" +
+              escape(desk.currency) +
+              ')<input required name="amount" type="number" min="0.01" step="0.01"></label>',
             id,
           ) +
           form("handback", "Hand back", "", id) +
@@ -170,7 +131,7 @@ export function content(
       "</nav>" +
       rows
         .filter((r) => !id || r.state === id || (id === "open" && r.state === "waiting"))
-        .map((r) => card(r, desk.now))
+        .map(card)
         .join("")
     );
   if (view === "customer")
@@ -195,7 +156,7 @@ export function content(
     const p = extras.page;
     return (
       "<h1>Playbook</h1><nav>" +
-      extras.pages.map((v) => link(v.title.charAt(0).toUpperCase() + v.title.slice(1), "page", v.id)).join("") +
+      extras.pages.map((v) => link(v, "page", v)).join("") +
       "</nav>" +
       (p
         ? "<h2>" +
@@ -209,7 +170,7 @@ export function content(
             field("version", String(p.version)) +
               field("title", p.title) +
               '<textarea required rows="8" name="body">' +
-              escape(id === "quote" ? catalogEditor(p.body, desk.currency) : p.body) +
+              escape(p.body) +
               "</textarea>",
             id,
           )
@@ -229,10 +190,9 @@ export function content(
         .map(([k, v]) => '<article class="card"><small>' + k + "</small><h2>" + v + "</h2></article>")
         .join("") +
       "<h2>Handovers by reason</h2>" +
-      (Object.keys(d.reasons).length ? entries(d.reasons) : "<p>No handovers today.</p>") +
+      entries(d.reasons) +
       "<h2>Persona verdicts</h2>" +
-      entries(d.totals) +
-      (Object.keys(d.verdicts).length ? entries(d.verdicts) : "<p>No completed persona conversations today.</p>")
+      entries(d.verdicts)
     );
   }
   const handovers = rows
@@ -242,14 +202,13 @@ export function content(
     "<h1>Decision inbox</h1>" +
     start +
     "<h2>Handovers</h2>" +
-    (handovers.map((r) => card(r, desk.now)).join("") || "<p>No handovers waiting.</p>") +
+    (handovers.map(card).join("") || "<p>No handovers waiting.</p>") +
     "<h2>Held items</h2>" +
     (extras.held
       .map(
         (h) =>
           "<article><p>" +
-          (h.conversation ? link(h.customer ?? "Conversation", "conversation", h.conversation) + " · " : "") +
-          escape(h.label.replace(/https:\/\/[^\s]+\/checkout\/[a-f0-9-]+/gi, "Checkout link")) +
+          escape(h.label) +
           "</p>" +
           (h.own ? form("approve", "Approve and send", "", h.id) + form("discard", "Discard", "", h.id) : "") +
           "</article>",
@@ -275,11 +234,11 @@ function entries(values: Record<string, unknown>) {
   return items(Object.entries(values).map(([k, v]) => words(k) + " · " + v));
 }
 
-export const style = `*{box-sizing:border-box}body{margin:0;background:#f8f7f1;color:#193b33;font:16px/1.55 system-ui,sans-serif}header,main{max-width:880px;margin:auto;padding:20px clamp(18px,5vw,46px)}header{border-bottom:1px solid #c9d2c6}header b{letter-spacing:.15em}header span{float:right}nav{display:flex;flex-wrap:wrap;gap:8px 20px;margin:12px 0}a{color:#195641;text-underline-offset:4px}h1,h2,h3{font:normal 2rem/1.15 Georgia,serif;margin:20px 0 12px}h1{font-size:clamp(2.4rem,8vw,4rem)}h3{font-size:1.55rem}article,details{padding:17px 22px;margin:12px 0;border:1px solid #c3cfc3;border-radius:12px;background:#fffef8}p{margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}small{color:#526559}.bubble{max-width:84%;background:#e3ebdf}.out{margin-left:auto;background:white}button,input,textarea{font:inherit}input,textarea{width:100%;padding:10px;border:1px solid #8a9e91;border-radius:7px;background:white}input[type=checkbox]{width:auto}button{background:#184637;color:white;padding:10px 18px;border:0;border-radius:8px;cursor:pointer}form{margin:15px 0}label,textarea{display:block;margin:8px 0}#error{color:#963b23}details{margin-top:40px}[aria-current=page]{font-weight:bold;text-decoration-thickness:3px}form[data-op=resolve] button,#signout{background:#e5ebe5;color:#193b33}form[data-op=reset] button{background:#823e35}`;
+export const style = `*{box-sizing:border-box}body{margin:0;background:#f8f7f1;color:#193b33;font:16px/1.55 system-ui,sans-serif}header,main{max-width:880px;margin:auto;padding:20px clamp(18px,5vw,46px)}header{border-bottom:1px solid #c9d2c6}header b{letter-spacing:.15em}header span{float:right}nav{display:flex;flex-wrap:wrap;gap:8px 20px;margin:12px 0}a{color:#195641;text-underline-offset:4px}h1,h2,h3{font:normal 2rem/1.15 Georgia,serif;margin:20px 0 12px}h1{font-size:clamp(2.4rem,8vw,4rem)}h3{font-size:1.55rem}article,details{padding:17px 22px;margin:12px 0;border:1px solid #c3cfc3;border-radius:12px;background:#fffef8}p{margin:8px 0;white-space:pre-wrap;overflow-wrap:anywhere}small{color:#526559}.bubble{max-width:84%;background:#e3ebdf}.out{margin-left:auto;background:white}button,input,textarea{font:inherit}input,textarea{width:100%;padding:10px;border:1px solid #8a9e91;border-radius:7px;background:white}input[type=checkbox]{width:auto}button{background:#184637;color:white;padding:10px 18px;border:0;border-radius:8px;cursor:pointer}form{margin:15px 0}label,textarea{display:block;margin:8px 0}#error{color:#963b23}details{margin-top:40px}`;
 export const shell =
   '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Lantern Rental · LABS</title><style>' +
   style +
-  '</style><header><b>LABS</b> / Lantern Rental <span><b id="who"></b> <button id="signout" hidden>Sign out</button></span><nav>' +
+  '</style><header><b>LABS</b> / Lantern Rental <span id="who"></span> <button id="signout" hidden>Sign out</button><nav>' +
   [
     ["Inbox", "inbox"],
     ["Conversations", "all"],

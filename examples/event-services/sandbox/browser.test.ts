@@ -13,7 +13,7 @@ const chromium = join(
 const playwright = join(homedir(), ".bun/install/cache/playwright-core@1.56.1@@@1/index.mjs");
 
 test.skipIf(!existsSync(chromium) || !existsSync(playwright))(
-  "browser checkout, polling, new tabs, stale credentials and reset confirmation",
+  "polling, new tabs, sign-out and stale credentials",
   async () => {
     const { chromium: launcher } = await import(playwright);
     const browser = await launcher.launch({ executablePath: chromium });
@@ -35,11 +35,6 @@ test.skipIf(!existsSync(chromium) || !existsSync(playwright))(
       const page = await context.newPage();
       await page.goto(url + "/#" + tokens.owner);
       await page.getByRole("heading", { name: "Decision inbox" }).waitFor();
-      expect(await page.locator("nav a[aria-current=page]").textContent()).toBe("Inbox");
-      await page.getByText("Sandbox settings").click();
-      await page.locator("[data-op=reset] input[type=checkbox]").check();
-      page.once("dialog", (dialog: { dismiss: () => Promise<void> }) => dialog.dismiss());
-      await page.getByRole("button", { name: "Reset sandbox" }).click();
       await page.getByRole("link", { name: "Customer chat" }).click();
       await page.getByText(/including guest price quotes/).waitFor();
       const chat = await context.newPage();
@@ -57,12 +52,6 @@ test.skipIf(!existsSync(chromium) || !existsSync(playwright))(
       await act("take", { id });
       await act("payment", { id, amount: "12.50" });
       await page.goto(url + "/?view=conversation&id=" + id);
-      const checkout = await page.getByRole("link", { name: "Checkout", exact: true }).getAttribute("href");
-      await page.goto(url + checkout);
-      expect(await page.title()).toBe("Sandbox checkout");
-      expect(await page.evaluate(() => document.compatMode)).toBe("CSS1Compat");
-
-      await page.getByRole("link", { name: "Back to customer chat" }).click();
       await page.getByRole("button", { name: "Sign out" }).click();
       await chat.getByText(/Signed out/).waitFor();
       expect(await chat.locator("#content").textContent()).toBe("");

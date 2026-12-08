@@ -59,7 +59,7 @@ function emptyIndex() {
     events: new Map<string, Event[]>(),
     days: new Map<string, Event[]>(),
     deliveries: new Map<number, string>(),
-    scores: new Map<string, { verdict: string; kept: number }>(),
+    scores: new Map<string, string>(),
   };
 }
 const indexes = new WeakMap<Space, ReturnType<typeof emptyIndex>>();
@@ -145,9 +145,7 @@ export function overview(space: Space, view = "all", id = "") {
   const { rows, policy, deliveries, outcomes } = index;
 
   const day = space.now().toISOString().slice(0, 10);
-  const totals: Record<string, number> = Object.fromEntries([...verdicts, "kept"].map((v) => [v, 0]));
   const daily = {
-    totals,
     conversations: 0,
     solved: 0,
     reasons: {} as Record<string, number>,
@@ -219,12 +217,10 @@ export function overview(space: Space, view = "all", id = "") {
               .sort((a, b) => a.seq - b.seq)
               .map((event) => ({ kind: "event" as const, event, at: event.at }));
             const counts = contactMetrics({ ...p, id: row.id }, undefined, declarations).count(lines);
-            score = { verdict: verdicts.find((v) => counts[v])!, kept: counts.kept };
+            score = verdicts.find((v) => counts[v])!;
             index.scores.set(row.id, score);
           }
-          daily.verdicts[row.sender!] = score.verdict;
-          totals[score.verdict]++;
-          totals.kept += score.kept;
+          daily.verdicts[row.sender!] = score;
         }
       }
       return {
@@ -234,9 +230,7 @@ export function overview(space: Space, view = "all", id = "") {
           .map((id) => index.requests.get(id)!)
           .map((r) => ({ ...r, status: r.remaining ? (outcomes.get(r.id) ?? "Open") : "Paid" })),
         messages: (detail ? row.messages : row.messages.slice(0, 1)).map((m) =>
-          m.direction === "out"
-            ? { ...m, actorId: replies[reply]?.actor.id, delivery: deliveries.get(replies[reply++]?.seq) }
-            : m,
+          m.direction === "out" ? { ...m, delivery: deliveries.get(replies[reply++]?.seq) } : m,
         ),
       };
     });
@@ -245,7 +239,6 @@ export function overview(space: Space, view = "all", id = "") {
     conversations,
     daily,
     currency: index.currency,
-    now: space.now().getTime(),
     quality: [...index.holds].filter(([, held]) => held).map(([key]) => String(JSON.parse(key)[0])),
   };
 }

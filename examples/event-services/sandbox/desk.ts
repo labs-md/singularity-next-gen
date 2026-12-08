@@ -1,3 +1,9 @@
+import type { Command } from "@singularity/kernel";
+export type Held = {
+  command: Command<{ id?: string; text?: string }>;
+  spaceId: string;
+  display?: { text: string };
+};
 import { join } from "node:path";
 import { isObject, openKernel, checkpointProjections } from "@singularity/kernel";
 import { contact, erp } from "@singularity/modules";
@@ -11,7 +17,7 @@ import { contactDeadline } from "../../../packages/server/contact-deadline";
 import { customerTurn } from "../../../packages/sim/persona";
 import { referenceWorker } from "../rehearsal";
 import { generation, modules, updateDeskRole } from "./setup";
-import { visitor, deskIndex } from "./module";
+import { visitor, deskIndex, type overview } from "./module";
 import { prices } from "../rental";
 
 const simulator = { actor: { kind: "connector", id: "simulator" }, principal: "owner" } as const;
@@ -29,6 +35,37 @@ export async function openDesk(
   await updateDeskRole(kernel);
   checkpointProjections(space);
   const api = operations(kernel);
+  async function read<T>(who: Caller, op: string, input = {}) {
+    const result = await api.call(op, input, who);
+    if (!isObject(result) || !("value" in result)) throw new Error("Cannot read " + op);
+    return result.value as T;
+  }
+  async function staffView(who: Caller, view: string, id: string) {
+    const snapshot = await read<ReturnType<typeof overview>>(who, "sandbox.overview", { view, id });
+    const pages = view === "page" ? await read<{ id: string }[]>(who, "page.browse", { parent: "playbook" }) : [];
+    const page =
+      view === "page" && id
+        ? await read<{ history: { title: string; body: string; version: number }[] } | null>(who, "page.read", {
+            id,
+          })
+        : null;
+    const revision = page?.history.at(-1);
+    const held = view === "inbox" ? await read<Held[]>(who, "sandbox.held") : [];
+    return {
+      snapshot,
+      page: revision && {
+        ...revision,
+        body: id === "quote" ? catalogEditor(revision.body, snapshot.currency) : revision.body,
+      },
+      held: held.map((h) => ({
+        id: h.command.id,
+        label: h.display?.text ?? h.command.input.text ?? h.command.type,
+        own: h.command.actor.id === who.actor.id,
+      })),
+      quality: snapshot.quality,
+      pages: ["playbook", ...pages.map((p) => p.id)],
+    };
+  }
   async function command(caller: Caller, type: string, input: object, opts: Record<string, unknown> = {}) {
     const result = await api.call(
       type,
@@ -211,6 +248,8 @@ export async function openDesk(
   return {
     kernel,
     api,
+    read,
+    staffView,
     command,
     tick,
     payment,
@@ -224,4 +263,39 @@ export async function openDesk(
       space.close();
     },
   };
+}
+
+export const money = (n: number, currency: string) =>
+  new Intl.NumberFormat("en", { style: "currency", currency, currencyDisplay: "code" }).format(n / 100);
+export const readable = (v: string, currency: string) =>
+  v.replace(/(\d+) minor units/g, (_, n) => money(Number(n), currency));
+// The scripted worker reads the rehearsal catalog in integer units. Edit the same data as currency.
+export function catalogEditor(body: string, currency: string, saving = false) {
+  const split = body.indexOf("{");
+  if (split < 0) throw new Error("Include the product catalog in braces.");
+  const list = JSON.parse(body.slice(split));
+  if (!list || Array.isArray(list) || typeof list !== "object") throw new Error("Expected a product catalog.");
+  for (const key of Object.keys(list)) {
+    if (saving) {
+      const value = String(list[key])
+        .replace(new RegExp("^" + currency + "\\s*", "i"), "")
+        .replaceAll(",", "");
+      if (!/^\d+(\.\d{1,2})?$/.test(value)) throw new Error("Use a currency amount for each product.");
+      list[key] = Math.round(Number(value) * 100);
+      if (!Number.isSafeInteger(list[key])) throw new Error("Amount is too large.");
+    } else list[key] = money(list[key], currency);
+  }
+  const intro = body.slice(0, split);
+  return (
+    (saving
+      ? intro
+          .replace("Quote prices in " + currency, "Quote prices in minor units")
+          .replace(/([:,]\s+)(?=\d)/g, (_, separator) => separator + currency + " ")
+          .replace(
+            new RegExp(currency + "\\s*(\\d+(?:,\\d{3})*(?:\\.\\d{1,2})?)", "gi"),
+            (_, n) => Math.round(Number(n.replaceAll(",", "")) * 100) + " minor units",
+          )
+      : readable(intro.replace("Quote prices in minor units", "Quote prices in " + currency), currency)) +
+    JSON.stringify(list, null, saving ? 0 : 2)
+  );
 }

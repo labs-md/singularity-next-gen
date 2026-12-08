@@ -2,18 +2,14 @@ import { readFileSync, rmSync } from "node:fs";
 import { createPrivateKey } from "node:crypto";
 import { join } from "node:path";
 import { signingDevice } from "../../../packages/sim/keys";
-import type { Command } from "@singularity/kernel";
-type Held = { command: Command<{ id?: string; text?: string }>; spaceId: string; display?: { text: string } };
 import { isObject } from "@singularity/kernel";
 import type { Caller } from "../../../packages/interface";
 import { assessments, conversationTask, type ConversationRow } from "../../../packages/server/contact-turn";
-import { openDesk } from "./desk";
+import { openDesk, catalogEditor, money, type Held } from "./desk";
 import { generation, prepare, names } from "./setup";
 import { publicOrigin } from "./origin";
 class StaffNotice extends Error {}
-import { catalogEditor, content, money, shell, style } from "./view";
-import type { overview } from "./module";
-type Snapshot = ReturnType<typeof overview>;
+import { content, shell, style } from "./view";
 export async function serve(
   dir: string,
   port: number,
@@ -32,49 +28,13 @@ export async function serve(
     );
     return run;
   }
-  async function read<T>(who: Caller, op: string, input = {}) {
-    const result = await desk.api.call(op, input, who);
-    if (!isObject(result) || !("value" in result)) throw new Error("Cannot read " + op);
-    return result.value as T;
-  }
   async function action(who: Caller, data: Record<string, string>) {
     const id = data.id || "";
     const cmd = (op: string, input: object, opts = {}) => desk.command(who, op, input, opts);
     if (data.op === "view") {
       const view = data.view || "inbox";
-      const snapshot = await read<Snapshot>(who, "sandbox.overview", { view, id });
-      const pages =
-        view === "page"
-          ? await read<{ id: string; title: string }[]>(who, "page.browse", { parent: "playbook" })
-          : [];
-      const page =
-        data.view === "page" && id
-          ? await read<{ history: { title: string; body: string; version: number }[] }>(who, "page.read", { id })
-          : null;
-      const held = view === "inbox" ? await read<Held[]>(who, "sandbox.held") : [];
-      const customers = new Map(snapshot.conversations.map((r) => [r.id, r.sender]));
-      for (const h of held) {
-        const id = h.command.input.id;
-        if (h.command.type === "contact.reply" && id && !customers.has(id)) {
-          const row = await read<{ sender?: string } | null>(who, "contact.conversation", { id });
-          customers.set(id, row?.sender);
-        }
-      }
-      return {
-        name: names[who.actor.id],
-        html: content(data.view, id, snapshot, who.actor.id, {
-          page: page?.history.at(-1),
-          held: held.map((h) => ({
-            id: h.command.id,
-            label: h.display?.text ?? h.command.input.text ?? h.command.type,
-            conversation: h.command.type === "contact.reply" ? h.command.input.id : undefined,
-            customer: customers.get(h.command.input.id ?? ""),
-            own: h.command.actor.id === who.actor.id,
-          })),
-          quality: snapshot.quality,
-          pages: [{ id: "playbook", title: "Lantern Rental playbook" }, ...pages],
-        }),
-      };
+      const model = await desk.staffView(who, view, id);
+      return { name: names[who.actor.id], html: content(view, id, model.snapshot, who.actor.id, model) };
     }
     if (data.op === "reset") {
       await cmd("sandbox.reset", {});
@@ -100,7 +60,7 @@ export async function serve(
       return { ok: true };
     }
     if (data.op === "approve") {
-      const held = (await read<Held[]>(who, "sandbox.held")).find(
+      const held = (await desk.read<Held[]>(who, "sandbox.held")).find(
         (h) => h.command.id === id && h.command.actor.id === who.actor.id,
       );
       if (!held) throw new StaffNotice("This item is unavailable.");
@@ -109,7 +69,7 @@ export async function serve(
     } else if (data.op === "arrive") await cmd("sandbox.arrive", {});
     else if (data.op === "write") await cmd("sandbox.write", { customer: data.customer, text: data.text });
     else if (data.op === "revise") {
-      const page = await read<{ history: { version: number; body: string }[] }>(who, "page.read", { id });
+      const page = await desk.read<{ history: { version: number; body: string }[] }>(who, "page.read", { id });
       if (page.history.at(-1)?.version !== Number(data.version))
         throw new StaffNotice("Page changed. Reload before saving.");
       const original = page.history.at(-1)!.body;
@@ -132,7 +92,7 @@ export async function serve(
         },
       );
     } else {
-      const row = await read<
+      const row = await desk.read<
         ConversationRow & {
           state: string;
           task: string;
@@ -241,7 +201,7 @@ export async function serve(
                     : "Payment complete";
             }
             return html(
-              '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Sandbox checkout</title><style>' +
+              '<meta name="viewport" content="width=device-width"><title>Sandbox checkout</title><style>' +
                 style +
                 "</style><main><small>LABS / Sandbox checkout</small><h1>" +
                 money(row.amount, desk.currency) +
@@ -251,7 +211,7 @@ export async function serve(
                 (desk.checkout(url.pathname)?.remaining
                   ? '<form method="post"><button name="result" value="succeeded">Pay</button> <button name="result" value="failed">Decline</button></form>'
                   : "") +
-                '<p><a href="/?view=customer">Back to customer chat</a></p></main></html>',
+                "</main>",
             );
           });
         }

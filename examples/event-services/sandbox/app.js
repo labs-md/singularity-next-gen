@@ -80,23 +80,9 @@ document.querySelector("#signout").onclick = () => signOut();
 window.addEventListener("storage", (e) => {
   if (e.key === "credential") signOut(false);
 });
-const active = params.get("view") || "inbox";
-document
-  .querySelector(
-    'header nav a[href^="?view=' +
-      (["conversation", "all"].includes(active)
-        ? "all"
-        : ["inbox", "customer", "page", "score"].includes(active)
-          ? active
-          : "inbox") +
-      '&"]',
-  )
-  .setAttribute("aria-current", "page");
 content.addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.target;
-  if (form.dataset.op === "reset" && !confirm("Erase all sandbox conversations and issue new sign-in links?"))
-    return;
   const data = Object.fromEntries(new FormData(form));
   const button = form.querySelector("button");
   button.disabled = true;
