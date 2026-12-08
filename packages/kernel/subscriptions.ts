@@ -14,12 +14,12 @@ export function subscriptions<T extends { seq: number }>(db: Database, present: 
     const stored = db.query<{ filter: string }, [string]>(`SELECT filter FROM ${table} WHERE name = ?`).get(name)!;
     if (stored.filter !== filter) throw new Error("Subscriber already uses another filter");
 
-    const pending = db.query<{ envelope: string }, [string]>(`
+    const pending = db.query<{ envelope: string }, [string, number]>(`
       SELECT envelope FROM events, ${table}
-      WHERE name = ? AND seq > cursor AND json_extract(envelope, '$.type') IN (SELECT value FROM json_each(filter))
+      WHERE name = ? AND seq > max(cursor, ?) AND json_extract(envelope, '$.type') IN (SELECT value FROM json_each(filter))
       ORDER BY seq LIMIT 1`);
-    function next(): T | undefined {
-      const row = pending.get(name);
+    function next(after = 0): T | undefined {
+      const row = pending.get(name, after);
       return row ? present(JSON.parse(row.envelope)) : undefined;
     }
     const acknowledge = db.transaction((seq: number) => {

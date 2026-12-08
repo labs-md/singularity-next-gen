@@ -142,6 +142,9 @@ the service environment to their absolute paths, then restart the service after 
 Configure the contact policy, worker mandate, handover role and deadline connector as described in the
 [contact specification](spec/contact-center.md). Register `whatsapp` with kind `connector`. The person who
 configured Contact grants it exactly `party.create`, `conversation.open`, `contact.receive` and `contact.delivery`.
+Revoking this delegation stops the channel. People must handle its customers until service is restored.
+Inbound deliveries request a retry. Released replies remain pending if the connector cannot record their failure.
+The service reports the outage at startup or detection and daily while it persists.
 Expose GET and POST on `/connectors/whatsapp/webhook` through a public HTTPS reverse proxy with a trusted certificate.
 Keep other operations private. Disable request body, header and query-string logging at the proxy.
 Use that URL as the callback, verify it and subscribe the app to the business account's `messages` field.

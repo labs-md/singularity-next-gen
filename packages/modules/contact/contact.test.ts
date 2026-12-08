@@ -419,7 +419,7 @@ test("a misconfigured schedule warns once and still hands customers to a person"
 });
 test("legacy contact events upcast to the same value-free shape as new messages", async () => {
   const old = kernel.space.catalog.latest("contact.received", 1, { ...message, values: { secret: true } });
-  expect(old).toEqual({ v: 3, data: message });
+  expect(old).toEqual({ v: 4, data: message });
   await accept("contact.receive", message, inbox);
   expect(kernel.space.eventsOfType("contact.received")).toMatchObject([old]);
 });

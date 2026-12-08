@@ -17,19 +17,20 @@ export async function whatsapp(kernel: ReturnType<typeof openKernel>, api: Opera
     }));
     if (!/^\d+$/.test(phoneId)) throw new Error();
     const config = { appSecret, verifyToken, accessToken, phoneId };
-    const port = await channel(kernel, api, "whatsapp", graph(config));
+    const port = await channel(kernel, api, "whatsapp", graph(config), warn);
     let running = true;
-    let reported = false;
+    let nextWarning = 0;
     async function pump() {
       while (running) {
         try {
+          const more = await port.next(() => !running);
           port.authority();
-          const more = await port.next();
-          reported = false;
           if (more) continue;
         } catch {
-          if (!reported) warn("WhatsApp connector unavailable. Check contact policy and connector delegation.");
-          reported = true;
+          if (Date.now() >= nextWarning) {
+            warn("WhatsApp connector unavailable. People must handle customers until policy and delegation are restored.");
+            nextWarning = Date.now() + 86_400_000;
+          }
         }
         await Bun.sleep(250);
       }

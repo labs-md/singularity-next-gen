@@ -52,13 +52,20 @@ export function serveHttp(api: Operations, authenticate: (request: Request) => C
     webhooks?: ReadonlyMap<string, (request: Request) => Promise<Response>>) {
   const routes = new Map(api.list().map(({ name }) => ["/" + encodeURIComponent(name), name]));
   const allowAddress = rateLimit(limits.address);
+  const allowHookFailure = rateLimit(limits.address);
   const allowToken = rateLimit(limits.token);
   // Apply the limit while streaming so every oversized request gets a JSON response.
   return Bun.serve({ hostname, port, maxRequestBodySize: Number.MAX_SAFE_INTEGER,
     error: () => failure(500, "Internal error."),
     async fetch(request, server) {
       const hook = webhooks?.get(new URL(request.url).pathname);
-      if (hook) return hook(request);
+      if (hook) {
+        const response = await hook(request);
+        // Authenticate first so a noisy shared address cannot discard signed deliveries.
+        if (response.status === 403 && !allowHookFailure(server?.requestIP(request)?.address ?? "local"))
+          return failure(429, "Webhook authentication rate limit exceeded.");
+        return response;
+      }
       if (!allowAddress(server.requestIP(request)?.address ?? "local")) return failure(429, "Address rate limit exceeded.");
       if (request.method === "GET" && new URL(request.url).pathname === "/health") {
         return new Response(null, { status: 204 });

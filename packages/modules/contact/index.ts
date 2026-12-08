@@ -19,6 +19,8 @@ type Turn = Assessment & { earlier?: Assessment[] };
 const receive = object({ ...key, channel: string, customer: string, message: string, text: string });
 const inbound = { ...object({ ...receive.properties, sender: string, receivedAt: number, unsupported: flag }),
   optional: ["sender", "receivedAt", "unsupported"] } as const;
+const identified = { ...object({ ...inbound.properties, alias: string }),
+  optional: [...inbound.optional, "alias"] } as const;
 const delivery = { ...object({ id: string, reply: number, status: { type: "enum",
   values: ["attempt", "accepted", "sent", "delivered", "read", "failed"] }, external: string, reason: string }),
   optional: ["external", "reason"] } as const;
@@ -45,13 +47,19 @@ type Reason = typeof reasons[number];
 interface Conversation {
   id: string; channel: string; customer: string; state: State; message: string; asks: number; handledAsks: number;
   windowStart: number; asked?: boolean;
-  sender?: string; lastReply?: number; needsPerson?: boolean; pendingSince?: number; sweepEscalations?: number;
+  aliases?: string[]; sender?: string; lastReply?: number; needsPerson?: boolean; pendingSince?: number; sweepEscalations?: number;
   holder?: string; task?: string; role?: string; updated: number; waitingSince: number; waitMs: number;
   escalations: Reason[]; messages: Record<string, unknown>[]; handover: boolean;
 }
 const conversations: Projection<Map<string, Conversation>> = {
   init: () => new Map(),
   apply(state, event) {
+    if (event.type === "contact.senderlinked") {
+      const { id, alias } = event.data as { id: string; alias: string };
+      const row = state.get(id);
+      if (!row) return state;
+      return new Map(state).set(id, { ...row, aliases: [...row.aliases ?? [], alias] });
+    }
     if (!["contact.received", "contact.replied", "contact.escalated", "contact.taken", "contact.returned",
       "contact.resolved", "contact.undelivered"].includes(event.type)) return state;
     const data = event.data as Conversation & Turn & { text: string; kind: string; reason: Reason; timeout?: boolean };
@@ -69,7 +77,8 @@ const conversations: Projection<Map<string, Conversation>> = {
       row.handover = false;
     }
     if (event.type === "contact.received") {
-      const { sender } = event.data as { sender?: string };
+      const { sender, alias } = event.data as { sender?: string; alias?: string };
+      if (alias && !row.aliases?.includes(alias)) row.aliases = [...row.aliases ?? [], alias];
       if (sender) row.sender = sender;
       if (row.state !== "with_person") row.state = "open";
       row.message = data.message;
@@ -312,7 +321,8 @@ const module = defineModule({
       optional: ["reason"] }, upcast: data => data }],
     "contact.graded": { v: 1, schema: gradeSchema },
     "contact.received": [{ v: 1, schema: legacyReceive }, { v: 2, schema: receive, upcast: upgradeReceived },
-      { v: 3, schema: inbound, upcast: data => data }],
+      { v: 3, schema: inbound, upcast: data => data }, { v: 4, schema: identified, upcast: data => data }],
+    "contact.senderlinked": { v: 1, schema: object({ ...key, channel: string, sender: string, alias: string }) },
     "contact.deliveryrecorded": { v: 1, schema: delivery },
     "contact.undelivered": { v: 1, schema: delivery },
     "contact.delivered": { v: 1, schema: delivery },
@@ -363,7 +373,7 @@ const module = defineModule({
         return refuse("Expected a person and the configured task.");
       return record("contact.holdset", "contact-policy:holds", input);
     } },
-    "contact.receive": { schema: inbound, decide({ desk: { conversations }, crm }, { actor, input }) {
+    "contact.receive": { schema: identified, decide({ desk: { conversations }, crm }, { actor, input }) {
       if (actor.kind !== "connector") return refuse("Expected a channel connector.");
       if (input.sender !== undefined && (input.channel !== actor.id || !input.sender.trim() ||
           !Number.isSafeInteger(input.receivedAt))) return refuse("Invalid channel sender.");
@@ -377,9 +387,12 @@ const module = defineModule({
         if (!prior) continue;
         if (other.id !== input.id || !isObject(prior.customerData) || prior.customerData.text !== input.text)
           return refuse("message_conflict");
+        const { id, channel, sender, alias } = input;
+        if (sender && sender === other.sender && alias && !other.aliases?.includes(alias))
+          return change("contact.senderlinked", { id, channel, sender, alias });
         return { events: [] };
       }
-      return { events: [{ type: "contact.received", stream: "contact:" + input.id, v: 3, data: input }] };
+      return { events: [{ type: "contact.received", stream: "contact:" + input.id, v: 4, data: input }] };
     } },
     "contact.delivery": { schema: delivery, decide({ desk: { conversations } }, { actor, input }) {
       if (actor.kind !== "connector" || conversations.get(input.id)?.channel !== actor.id)

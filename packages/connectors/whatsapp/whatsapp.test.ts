@@ -64,8 +64,8 @@ async function post(body: string, signature: string | null = sign(body)) {
 }
 const body = batch({ messages: [message] });
 function received() { return kernel.space.eventsOfType("contact.received"); }
-function release() {
-  const { id } = received()[0]!.data as { id: string };
+function release(index = 0) {
+  const { id } = received()[index]!.data as { id: string };
   return kernel.space.append({ stream: "contact:" + id, type: "contact.replied", v: 1, actor: { id: "worker", kind: "agent" },
     principal: "owner", intent: { id: "help", v: 1 }, command: null,
     data: { id, message: message.id, asked: false, kind: "question", text: "reply text" } });
@@ -185,7 +185,7 @@ test("revoked authority prevents dispatch until the narrow delegation is restore
   expect(calls).toHaveLength(1);
 });
 
-test("configured service reads four files and serves the signed webhook on the API listener", async () => {
+async function connectorFiles() {
   const env: Record<string, string> = {};
   for (const [name, value] of Object.entries({ APP_SECRET: config.appSecret, VERIFY_TOKEN: config.verifyToken,
     ACCESS_TOKEN: config.accessToken, PHONE_NUMBER_ID: config.phoneId })) {
@@ -193,8 +193,28 @@ test("configured service reads four files and serves the signed webhook on the A
     await Bun.write(path, value + "\n");
     env["SNG_WHATSAPP_" + name + "_FILE"] = path;
   }
+  return env;
+}
+test("an outage reports the need for human coverage once per day", async () => {
+  await post(body);
+  release();
+  await accepted("delegation.revoke", { agent: "whatsapp", principal: "owner" });
+  const warnings: string[] = [];
+  const now = spyOn(Date, "now").mockImplementation(() => clock);
+  const service = await whatsapp(kernel, operations(kernel), await connectorFiles(), s => warnings.push(s));
+  try {
+    await Bun.sleep(300);
+    expect(warnings).toHaveLength(1);
+    clock += 86_400_000;
+    await Bun.sleep(300);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[1]).toContain("People must handle customers");
+    expect((await post(body)).status).toBe(503);
+  } finally { await service?.stop(); now.mockRestore(); }
+});
+test("configured service reads four files and serves the signed webhook on the API listener", async () => {
   const api = operations(kernel);
-  const service = await whatsapp(kernel, api, env);
+  const service = await whatsapp(kernel, api, await connectorFiles());
   expect(service).toBeDefined();
   const path = "/connectors/whatsapp/webhook";
   const server = serveHttp(api, () => null, 0, undefined, "localhost", new Map([[path, service!.handle]]));
@@ -220,4 +240,120 @@ test("an early receipt without a callback reference retries until the Graph id i
   seen.push((await post(receipt)).status);
   expect(seen).toEqual([503, 200]);
   expect(kernel.space.eventsOfType("contact.delivered")).toMatchObject([{ data: { status: "read" } }]);
+});
+
+test("a broad grant reports once, continues intake and dispatch, and hands over unanswered messages", async () => {
+  const warnings: string[] = [];
+  port = await channel(kernel, operations(kernel), "whatsapp", async () => {
+    calls.push(clock);
+    return { status: "accepted", external: "out" };
+  }, warning => warnings.push(warning));
+  await post(body);
+  release();
+  await accepted("delegation.grant", { agent: "whatsapp", principal: "owner", cap: [...channelCap, "contact.conversation"] });
+  expect((await post(batch({ messages: [{ ...message, id: "again" }] }))).status).toBe(200);
+  await port.next();
+  expect(calls).toHaveLength(1);
+  expect(warnings).toHaveLength(1);
+  await handover();
+});
+
+test("a partial grant records an unsendable reply for handover", async () => {
+  await post(body);
+  release();
+  await accepted("delegation.grant", { agent: "whatsapp", principal: "owner", cap: ["contact.delivery"] });
+  expect((await post(body)).status).toBe(503);
+  await port.next();
+  expect(calls).toHaveLength(0);
+  expect(kernel.space.eventsOfType("contact.undelivered")).toHaveLength(1);
+  await handover();
+});
+
+test("a receipt with both identifiers locates the outbound provider id", async () => {
+  await post(body);
+  release();
+  await port.next();
+  const status = { id: "wamid.out", recipient_user_id: "scoped", recipient_id: message.from, status: "failed" };
+  expect((await post(batch({ statuses: [status] }))).status).toBe(200);
+  expect(kernel.space.eventsOfType("contact.undelivered")).toHaveLength(1);
+  await handover();
+});
+
+test("a scoped sender joins the existing phone conversation across restarts", async () => {
+  await post(body);
+  await post(batch({ messages: [{ ...message, id: "both", from_user_id: "scoped" }] }));
+  kernel.space.close();
+  await open();
+  await post(batch({ messages: [{ ...message, id: "scoped-only", from: undefined, from_user_id: "scoped" }] }));
+  expect(received()).toHaveLength(3);
+  expect(new Set(received().map(e => e.stream)).size).toBe(1);
+  expect(kernel.space.eventsOfType("party.created")).toHaveLength(1);
+});
+
+test("a replay that introduces an alias links the sender without duplicating the message", async () => {
+  await post(body);
+  const replay = batch({ messages: [{ ...message, from_user_id: "scoped" }] });
+  await post(replay);
+  await post(replay);
+  await post(batch({ messages: [{ ...message, from: undefined, from_user_id: "scoped", id: "next" }] }));
+  expect(received()).toHaveLength(2);
+  expect(new Set(received().map(e => e.stream)).size).toBe(1);
+  expect(kernel.space.eventsOfType("contact.senderlinked")).toHaveLength(1);
+});
+
+test("another recipient sends while a pair waits for spacing or a retry", async () => {
+  const recipients: string[] = [];
+  const fake = async (_url: string, init: RequestInit) => {
+    recipients.push(JSON.parse(String(init.body)).to);
+    if (recipients.length === 1) return new Response(null, { status: 503 });
+    return Response.json({ messages: [{ id: "out-" + recipients.length }] });
+  };
+  port = await channel(kernel, operations(kernel), "whatsapp", graph(config, fake as typeof fetch,
+    () => clock, async ms => { await Bun.sleep(10); clock += ms; }));
+  await post(batch({ messages: [message, { ...message, from: "other", id: "other-in" }] }));
+  clock += 10_000;
+  release();
+  release();
+  release(1);
+  while (await port.next()) {}
+  expect(recipients).toEqual([message.from, "other", message.from, message.from]);
+});
+
+test("malformed items produce a handover note or one content-free warning and preserve siblings", async () => {
+  const handler = webhook(config, port);
+  const payload = batch({ messages: [null, {}, { ...message, timestamp: "invalid" },
+    { ...message, from: "other", id: "other" }] });
+  const warning = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    for (let i = 0; i < 2; i++) {
+      expect((await handler(new Request("https://fixture.invalid/", { method: "POST", body: payload,
+        headers: { "X-Hub-Signature-256": sign(payload) } }))).status).toBe(200);
+    }
+    expect(received()).toHaveLength(2);
+    expect(received()[0].data).toMatchObject({ unsupported: true });
+    expect(warning.mock.calls).toEqual([["WhatsApp webhook contains an unidentifiable update."]]);
+    await handover();
+  } finally { warning.mockRestore(); }
+});
+
+test("failed webhook authentication consumes a separate address budget and signed deliveries still arrive", async () => {
+  const server = serveHttp(operations(kernel), () => null, 0, { address: 1, token: 1 }, "localhost",
+    new Map([["/hook", webhook(config, port)]]));
+  try {
+    const codes = [];
+    for (const signature of [sign("invalid"), sign("invalid"), sign(body)]) {
+      codes.push((await server.fetch(new Request(new URL("/hook", server.url), { method: "POST", body,
+        headers: { "X-Hub-Signature-256": signature } }))).status);
+    }
+    expect(codes).toEqual([403, 429, 200]);
+    expect(received()).toHaveLength(1);
+  } finally { await server.stop(); }
+});
+
+test("a slightly future inbound timestamp permits an immediate reply", async () => {
+  await post(batch({ messages: [{ ...message, timestamp: String(Number(message.timestamp) + 10) }] }));
+  release();
+  await port.next();
+  expect(calls).toHaveLength(1);
+  expect(kernel.space.eventsOfType("contact.undelivered")).toHaveLength(0);
 });

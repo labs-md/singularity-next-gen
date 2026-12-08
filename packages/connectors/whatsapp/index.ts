@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import type { channel, Outcome, Send } from "../channel";
 
 export interface Settings { appSecret: string; verifyToken: string; accessToken: string; phoneId: string }
@@ -15,26 +15,61 @@ function reason(code: unknown, fallback: string) {
   if (code === 131047) return "window_closed";
   return Number.isSafeInteger(code) ? "api_" + code : fallback;
 }
-async function consume(update: Update, port: Port) {
-  for (const m of update.messages ?? []) {
-    const sender = m.from_user_id || m.from;
-    const receivedAt = Number(m.timestamp) * 1000;
-    if (!sender || !m.id || !/^\d+$/.test(m.timestamp) || !Number.isSafeInteger(receivedAt))
-      throw new Error("Invalid inbound message.");
-    const text = m.type === "text" && m.text?.body.trim() ? m.text.body : undefined;
-    await port.inbound({ sender, receivedAt, message: m.id, text: text ?? "Unsupported message. A person must follow up.",
-      ...(!text && { unsupported: true }) });
+function identifier(value: unknown) {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+function list(value: unknown): unknown[] {
+  if (value === undefined) return [];
+  return Array.isArray(value) ? value : [value];
+}
+async function consume(update: Update, port: Port, warn: () => void) {
+  let failed = false;
+  async function note(sender: string, raw: unknown, id?: string, alias?: string) {
+    const message = id ?? "unsupported-" + createHash("sha256").update(JSON.stringify(raw)).digest("hex");
+    await port.inbound({ sender, ...(alias && { alias }), message, receivedAt: 0, unsupported: true,
+      text: "Unsupported message. A person must follow up." });
   }
-  for (const s of update.statuses ?? []) {
-    const sender = s.recipient_user_id || s.recipient_id;
-    if (!sender || !s.id) throw new Error("Invalid delivery status.");
-    if (!["sent", "delivered", "read", "failed"].includes(s.status)) continue;
-    await port.status(sender, { status: s.status as Outcome["status"], external: s.id,
-      ...(s.status === "failed" && { reason: reason(s.errors?.[0]?.code, "delivery_failed") }) },
-    Number(s.biz_opaque_callback_data));
+  for (const raw of list(update.messages)) {
+    const m = raw as Partial<Message> | null;
+    const phone = identifier(m?.from);
+    const sender = identifier(m?.from_user_id) ?? phone;
+    if (!sender) { warn(); continue; }
+    const alias = phone !== sender ? phone : undefined;
+    const timestamp = identifier(m?.timestamp) ?? "";
+    const receivedAt = Number(timestamp) * 1000;
+    const id = identifier(m?.id);
+    const text = m?.type === "text" && identifier(m.text?.body);
+    try {
+      if (!id || !/^\d+$/.test(timestamp) || !Number.isSafeInteger(receivedAt)) {
+        await note(sender, raw, id, alias);
+      } else {
+        await port.inbound({ sender, ...(alias && { alias }), receivedAt, message: id,
+          text: text || "Unsupported message. A person must follow up.", ...(!text && { unsupported: true }) });
+      }
+    } catch { failed = true; }
   }
+  for (const raw of list(update.statuses)) {
+    const s = raw as Partial<Status> | null;
+    const sender = identifier(s?.recipient_user_id) ?? identifier(s?.recipient_id);
+    try {
+      if (!s || !identifier(s.id) || !identifier(s.status)) {
+        if (sender) await note(sender, raw);
+        else warn();
+      } else if (["sent", "delivered", "read", "failed"].includes(s.status!)) {
+        await port.status({ status: s.status as Outcome["status"], external: s.id,
+          ...(s.status === "failed" && { reason: reason(s.errors?.[0]?.code, "delivery_failed") }) },
+        Number(identifier(s.biz_opaque_callback_data)));
+      }
+    } catch { failed = true; }
+  }
+  return !failed;
 }
 export function webhook(config: Settings, port: Port) {
+  let reported = false;
+  function warn() {
+    if (!reported) console.warn("WhatsApp webhook contains an unidentifiable update.");
+    reported = true;
+  }
   return async (request: Request) => {
     const params = new URL(request.url).searchParams;
     if (request.method === "GET") {
@@ -65,11 +100,18 @@ export function webhook(config: Settings, port: Port) {
     try {
       const payload = JSON.parse(body.toString());
       if (payload.object !== "whatsapp_business_account") return new Response(null, { status: 400 });
-      for (const entry of payload.entry) for (const change of entry.changes) {
-        if (change.field === "messages" && change.value.metadata.phone_number_id === config.phoneId)
-          await consume(change.value, port);
+      let recorded = true;
+      for (const entry of list(payload.entry) as { changes?: unknown }[]) {
+        if (!entry?.changes) { warn(); continue; }
+        for (const change of list(entry.changes) as { field?: string; value?: Update }[]) {
+          if (!change?.field) { warn(); continue; }
+          if (change.field !== "messages") continue;
+          if (!change.value?.metadata?.phone_number_id) { warn(); continue; }
+          if (change.value.metadata.phone_number_id !== config.phoneId) continue;
+          if (!await consume(change.value, port, warn)) recorded = false;
+        }
       }
-      return new Response(null);
+      return new Response(null, { status: recorded ? 200 : 503 });
     } catch { return new Response(null, { status: 503 }); }
   };
 }
@@ -83,7 +125,7 @@ export function graph(config: Settings, post: typeof fetch = fetch, now = Date.n
       const delay = (last.get(sender) ?? started) + 6000 - now();
       if (delay > 0) await sleep(delay);
       const age = now() - lastInbound();
-      if (!(age >= 0 && age < 86_400_000)) return { status: "failed", reason: "window_closed" };
+      if (!(age >= -300_000 && age < 86_400_000)) return { status: "failed", reason: "window_closed" };
       authorize();
       last.set(sender, now());
       let response: Response;
