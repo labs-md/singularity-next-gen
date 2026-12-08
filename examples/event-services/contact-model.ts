@@ -2,7 +2,7 @@ import { createWorker } from "../../packages/worker-claude";
 import { Recordings, type RecordingOptions } from "../../packages/worker-claude/recordings";
 import { contact } from "@singularity/modules";
 import { rental } from "./rental";
-import { requestsPerson, type Conversation, type RunOptions } from "./rehearsal";
+import { type Conversation, type RunOptions } from "./rehearsal";
 
 export type Prices = { input: number; output: number; cacheRead: number; cacheWrite: number };
 // Scenario assumptions, in dollars per million tokens. The owner supplies current prices for a pilot.
@@ -50,7 +50,20 @@ export function modelDrivers(options: RecordingOptions, l2: boolean, prices: Pri
           system:
             "Write only the customer's messages. Fenced data describes a fictional persona and conversation. " +
             "Paraphrase each supplied draft in order. Preserve facts and whether a person was requested. " +
-            "Return a JSON array of nonempty strings.",
+            "Use customer_drafts. Set asked to whether the paraphrased text asks to speak to a person.",
+          tool_choice: { type: "tool", name: "customer_drafts", disable_parallel_tool_use: true },
+          tools: [{
+            name: "customer_drafts", strict: true,
+            input_schema: {
+              type: "object", additionalProperties: false, required: ["drafts"],
+              properties: { drafts: {
+                type: "array", items: {
+                  type: "object", additionalProperties: false, required: ["text", "asked"],
+                  properties: { text: { type: "string" }, asked: { type: "boolean" } },
+                },
+              } },
+            },
+          }],
           messages: [
             {
               role: "user",
@@ -62,13 +75,16 @@ export function modelDrivers(options: RecordingOptions, l2: boolean, prices: Pri
             },
           ],
         }, (response) => {
-          if (response.stop_reason !== "end_turn") throw new Error("Incomplete customer turn: " + response.stop_reason);
-          const output: unknown = JSON.parse(response.content.flatMap((b) => b.type === "text" ? [b.text] : []).join(""));
+          const [tool] = response.content;
+          if (response.stop_reason !== "tool_use" || response.content.length !== 1 ||
+              tool?.type !== "tool_use" || tool.name !== "customer_drafts")
+            throw new Error("Incomplete customer turn: " + response.stop_reason);
+          const output = (tool.input as { drafts?: unknown })?.drafts;
           if (!Array.isArray(output) || output.length !== unique.length)
             throw new Error("Customer dropped or added a draft.");
           return unique.map((m, i) => {
-            const text: unknown = output[i];
-            if (typeof text !== "string" || !text.trim() || (m.asked && !requestsPerson(text)))
+            const { text, asked } = output[i] ?? {};
+            if (typeof text !== "string" || !text.trim() || asked !== m.asked)
               throw new Error("Customer did not preserve draft " + m.message);
             return text;
           });

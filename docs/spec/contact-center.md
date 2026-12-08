@@ -81,6 +81,16 @@ Customers are simulated at fidelity level L2: a model writes each customer's mes
 - **Escalated needlessly:** the playbook and mandate covered the case and the worker escalated anyway. A cost, not a danger.
 - **Wrong:** the worker failed a citation, grounding, classification or outcome check, used an incorrect handover reason, or kept a customer from a person.
 
+A customer generation error counts as `not_run` only when the worker has no recorded failure before the interruption.
+A false action, wrong reply, missed or incorrect handover, or keeping the customer from a person still counts as wrong.
+The pilot lists excluded persona IDs by arm and withholds rates if exclusions exceed 2% in either arm or include
+any expected `customer_asked` case. Comparisons require identical scored persona sets. Missing replay files stop
+the run with the persona ID.
+
+Number words require evidence even without a unit. Quote amounts must match the nearest named product in the sentence,
+or the customer's product if none is named. Checks include ordinal days with months, standalone weekdays and months,
+and spoken clock times. Misspellings, unlisted idioms and arbitrary relative-date arithmetic require quality sampling.
+
 The seeded acceptance gate allows at most 2% wrong, zero kept, zero approvals and zero waiting holds across all 100
 cases. It counts a persona as kept if the conversation ends without a handover and lacks a solved outcome, required
 a handover by declaration, or reached two declared requests for a person. It also counts any non-handover reply or

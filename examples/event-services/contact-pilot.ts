@@ -29,6 +29,32 @@ export function recordingBudget(limit: number) {
   };
 }
 
+type ArmRow = { not_run?: number };
+export function checkCoverage(cases: typeof personas, baseline: ArmRow[], changed?: ArmRow[]) {
+  const notRun: { persona: string; arm: string }[] = [];
+  const reasons: string[] = [];
+  function scored(rows: ArmRow[], arm: string) {
+    const ids = [];
+    let missing = 0;
+    for (const [i, row] of rows.entries()) {
+      const p = cases[i];
+      if (row.not_run) {
+        notRun.push({ persona: p.id, arm });
+        missing++;
+        if (p.expected === "customer_asked") reasons.push(arm + " omitted customer_asked " + p.id);
+      } else ids.push(p.id);
+    }
+    if (missing > rows.length * 0.02) reasons.push(arm + " exceeds 2% not_run");
+    return ids.join(",");
+  }
+  const before = scored(baseline, "baseline");
+  if (changed && scored(changed, "changed") !== before) reasons.push("arms have different scored persona sets");
+  const notRunCount = notRun.length;
+  if (reasons.length) throw new Error("Rates withheld: " + reasons.join(". ") +
+    ". notRun=" + notRunCount + " " + JSON.stringify(notRun));
+  return { notRunCount, notRun };
+}
+
 export async function pilot(args: string[]) {
   const { values } = parseArgs({
     args,
@@ -105,7 +131,6 @@ export async function pilot(args: string[]) {
   const differences: Record<string, number[]> = { solvedRate: [], wrongRate: [] };
   const rows = [],
     changed = [];
-  const notRun: { persona: string; arm: string }[] = [];
   try {
     for (const p of cases) {
       async function arm(book: Record<string, string>) {
@@ -124,13 +149,11 @@ export async function pilot(args: string[]) {
       const a = await arm(before);
       if (budget?.blocked) break;
       rows.push(a.counts);
-      if (a.counts.not_run) notRun.push({ persona: p.id, arm: "baseline" });
       if (values.compare) {
         if (budget?.full) break;
         const b = await arm(after);
         if (budget?.blocked) break;
         changed.push(b.counts);
-        if (b.counts.not_run) notRun.push({ persona: p.id, arm: "changed" });
         if (!a.counts.not_run && !b.counts.not_run) {
           for (const v of pairedValues(a.report.measurements, b.report.measurements)) {
             if (Object.hasOwn(differences, v.name) && v.difference !== null) differences[v.name].push(v.difference);
@@ -145,7 +168,7 @@ export async function pilot(args: string[]) {
   if (budget?.full) console.log("Recording stopped at --max-calls " + values["max-calls"] + ". Reporting completed arms.");
   const metrics = contactMetrics(cases[0]);
   return {
-    notRun,
+    ...checkCoverage(cases, rows, values.compare ? changed : undefined),
     baseline: measurements(rows, metrics),
     ...(values.compare && {
       changed: measurements(changed, metrics),

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { rehearse } from "./rehearsal";
 import { personas } from "./personas";
+import * as reporting from "./contact-pilot";
 import { pilot, recordingBudget } from "./contact-pilot";
 const directory = join(import.meta.dir, "contact-fixtures");
 const replay = ["--l2", "--directory", directory];
@@ -19,11 +20,26 @@ test("two hand-written L2 conversations replay, including cutoff and cache usage
     tokensPerConversation: 135,
   });
   expect(baseline.costPerConversation).toBeCloseTo(0.000304, 8);
-  const partial = await pilot([...replay, "--persona", "visitor-2", "--persona", "visitor-1"]);
-  expect(partial.baseline).toMatchObject({
-    customerErrors: 1, workerErrors: 0, not_run: 1, conversations: 1, solvedRate: 1, wrongRate: 0,
-  });
-  expect(partial.notRun).toEqual([{ persona: "visitor-2", arm: "baseline" }]);
+});
+
+test("missing customer and worker recordings terminate replay and identify the persona", async () => {
+  for (const flags of [replay, ["--directory", directory]]) {
+    const cmd = ["bun", join(import.meta.dir, "contact-pilot.ts"), ...flags, "--persona", "visitor-2"];
+    const child = Bun.spawn(cmd, { stderr: "pipe" });
+    const error = await new Response(child.stderr).text();
+    expect(await child.exited).not.toBe(0);
+    expect(error).toMatch(/visitor-2.*Missing/);
+  }
+});
+
+test("coverage enforces both omission limits and identical paired sets", () => {
+  const { checkCoverage } = reporting;
+  const rows = personas.map(() => ({ not_run: 0 }));
+  const omitted = (ids: number[]) => rows.map((_, i) => ({ not_run: Number(ids.includes(i)) }));
+  expect(checkCoverage(personas, omitted([0, 1])).notRunCount).toBe(2);
+  expect(() => checkCoverage(personas, omitted([0, 1, 2]))).toThrow(/2%.*visitor-3/);
+  expect(() => checkCoverage(personas, omitted([85]))).toThrow(/customer_asked.*visitor-86/);
+  expect(() => checkCoverage(personas, omitted([0]), omitted([1]))).toThrow("different scored persona sets");
 });
 
 for (const reason of ["refusal", "connection"] as const) {
@@ -46,6 +62,26 @@ for (const reason of ["refusal", "connection"] as const) {
     }
   });
 }
+test("the CLI withholds rates and identifies an excluded replay", async () => {
+  const copy = mkdtempSync(join(tmpdir(), "contact-coverage-"));
+  try {
+    cpSync(directory, copy, { recursive: true });
+    for (const file of new Bun.Glob("*.1.json").scanSync(copy)) {
+      const path = join(copy, file);
+      const record = await Bun.file(path).json();
+      if (typeof record.request.system !== "string") continue;
+      record.outcome = { failure: "authentication", retryable: false };
+      await Bun.write(path, JSON.stringify(record));
+    }
+    const cmd = ["bun", join(import.meta.dir, "contact-pilot.ts"), "--directory", copy, "--l2", "--persona", "visitor-1"];
+    const child = Bun.spawn(cmd, { stdout: "pipe", stderr: "pipe" });
+    expect(await child.exited).not.toBe(0);
+    expect(await new Response(child.stderr).text()).toMatch(/Rates withheld:.*2%.*notRun=1.*visitor-1/);
+    expect(await new Response(child.stdout).text()).not.toContain("wrongRate");
+  } finally {
+    rmSync(copy, { recursive: true, force: true });
+  }
+});
 test("compare pairs identical personas across a playbook change", async () => {
   const r = await pilot(["--worker", "scripted", "--compare", "--persona", "visitor-4", "--persona", "visitor-10"]);
   expect(r.baseline.needlessRate).toBe(1);

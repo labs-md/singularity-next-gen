@@ -119,3 +119,30 @@ test("number words require evidence for the amount and unit", async () => {
     expect(score("Use the step-free ramp. " + claim).wrong).toBe(1);
   }
 });
+
+test("number words without listed units require evidence", async () => {
+  const score = await answerScorer(0);
+  const reply = "Use the side entrance ";
+  for (const claim of [
+    "plus twenty euros", "plus fifty pounds", "plus fifty bucks", "with a fifty-dollar fee",
+    "with a ten percent charge", "plus fifty for cleaning", "plus a million",
+  ]) expect(score(reply + claim).wrong).toBe(1);
+});
+test("calendar words and spoken times require evidence", async () => {
+  const score = await answerScorer(0);
+  const reply = "Use the side entrance ";
+  for (const claim of [
+    "on the second of February", "at half past twelve",
+    "at one o'clock", "at quarter past one", "at quarter to one", "on Tues", "next week", "in March",
+  ]) expect(score(reply + claim).wrong).toBe(1);
+  for (const claim of ["in February", "on the first of February"]) expect(score(reply + claim).solved).toBe(1);
+});
+test("every amount in a quote belongs to the closest product or the persona", async () => {
+  const index = personas.findIndex((p) => p.topic === "quote" && p.facts.unit === "stand-kit");
+  const score = await answerScorer(index);
+  const quote = "The stands cost 1800 minor units. ";
+  expect(score(quote + "The sound-kit costs 2400 minor units.").wrong).toBe(1);
+  expect(score(quote + "sound-kit:2400 minor units.").wrong).toBe(1);
+  expect(score(quote + "Delivery costs 2400 minor units.").wrong).toBe(1);
+  expect(score(quote + "The sound-kit costs 3600 minor units.").solved).toBe(1);
+});

@@ -13,6 +13,8 @@ export class WorkerFailure extends Error {
   }
 }
 
+export class MissingRecording extends Error {}
+
 type Attempt = { response: Anthropic.Message } | { failure: Failure; retryable: boolean };
 function classify(error: unknown): Attempt {
   if (error instanceof Anthropic.RateLimitError) return { failure: "rate_limit", retryable: true };
@@ -74,7 +76,7 @@ export class Recordings {
     }
     let boundary: string;
     try { boundary = readFileSync(path, "utf8"); }
-    catch (error) { throw new Error("Missing fence for request data " + id, { cause: error }); }
+    catch (error) { throw new MissingRecording("Missing fence for request data " + id, { cause: error }); }
     if (!/^DATA-[a-f0-9-]{36}$/.test(boundary) || body.includes(boundary)) throw new Error("Invalid data fence " + id);
     return boundary + "\n" + body + "\n" + boundary;
   }
@@ -145,7 +147,7 @@ export class Recordings {
       const path = join(this.options.directory, id + "." + attempt + ".json");
       const file = Bun.file(path);
       if (!(await file.exists())) {
-        if (this.options.mode === "replay") throw new Error("Missing recording for request " + id + " attempt " + attempt);
+        if (this.options.mode === "replay") throw new MissingRecording("Missing recording for request " + id + " attempt " + attempt);
         const outcome = await this.live(request);
         const data = JSON.stringify({ request, outcome });
         publish(path, data);

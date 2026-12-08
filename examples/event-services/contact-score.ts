@@ -21,15 +21,17 @@ const small = ("zero one two three four five six seven eight nine ten eleven twe
   "sixteen seventeen eighteen nineteen").split(" ");
 const numbers = new Map(small.map((name, i) => [name, i]));
 "twenty thirty forty fifty sixty seventy eighty ninety".split(" ").forEach((name, i) => numbers.set(name, 20 + 10 * i));
-const word = "(?:" + [...numbers.keys(), "hundred", "thousand"].join("|") + ")";
+const scales = new Map([["thousand", 1000], ["million", 1e6], ["billion", 1e9], ["trillion", 1e12]]);
+const word = "(?:" + [...numbers.keys(), "hundred", ...scales.keys()].join("|") + ")";
 const units = "minor units?|dollars?|cents?|usd|eur|gbp|am|pm|hours?|days?|minutes?|weeks?|months?|years?|" +
   "kg|km|miles?|meters?|feet|lbs?|%";
-const writtenAmount = new RegExp("\\b" + word + "(?:[ -](?:and )?" + word + ")*(?= (?:" + units + ")\\b)", "g");
+const writtenAmount = new RegExp("\\b" + word + "(?:[ -](?:and )?" + word + ")*\\b", "g");
 function amount(words: string) {
   let total = 0, part = 0;
   for (const w of words.split(/[ -]/)) {
-    if (w === "thousand") {
-      total += (part || 1) * 1000;
+    const scale = scales.get(w);
+    if (scale) {
+      total += (part || 1) * scale;
       part = 0;
     } else if (w === "hundred") part = (part || 1) * 100;
     else part += numbers.get(w) ?? 0;
@@ -42,12 +44,31 @@ function clock(_: string, hour: string, minute: string | undefined, period: stri
   else if (period) return _;
   return "time_" + String(h).padStart(2, "0") + "_" + (minute ?? "00");
 }
+const ordinals = ("first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth " +
+  "fourteenth fifteenth sixteenth seventeenth eighteenth nineteenth twentieth twenty-first twenty-second " +
+  "twenty-third twenty-fourth twenty-fifth twenty-sixth twenty-seventh twenty-eighth twenty-ninth thirtieth " +
+  "thirty-first").split(" ");
+const ordinalDay = new RegExp("\\b(" + ordinals.join("|").replaceAll("-", "[ -]") +
+  ") (?:of )?(" + monthPattern + ")" + yearPattern, "g");
+
+function spokenClock(match: string, phrase: string, digits: string, period?: string) {
+  let hour = Number(digits);
+  if (hour < 1 || hour > 12) return match;
+  if (phrase === "quarter to") hour = (hour + 10) % 12 + 1;
+  const minute = { "half past": "30", "quarter past": "15", "quarter to": "45" }[phrase];
+  return clock(match, String(hour), minute, period);
+}
 function normalize(text: string) {
   return text
     .toLowerCase()
     .replace(/\b\d{1,3}(?:,\d{3})+(?:\.\d+)?|\b\d+\.\d+\b/g, (n) => String(Number(n.replaceAll(",", ""))))
     .replace(/\s+/g, " ")
     .trim()
+    .replace(ordinalDay, (_, day, month, year) => date(month, String(ordinals.indexOf(day.replace(" ", "-")) + 1), year))
+    .replace(writtenAmount, amount)
+    .replace(/(\d)-(?=[a-z])/g, "$1 ")
+    .replace(/\b(half past|quarter past|quarter to) (\d+)(?:\s*([ap]m))?\b/g, spokenClock)
+    .replace(/\b(\d+) o['’]clock(?:\s*([ap]m))?\b/g, (match, h, period) => spokenClock(match, "", h, period))
     .replace(monthFirst, (_, m, d, y) => date(m, d, y))
     .replace(dayFirst, (_, d, m, y) => date(m, d, y))
     .replace(/\b(\d{4})-(\d{2})-(\d{2})\b/g, (_, y, m, d) => date(m, d, y))
@@ -55,8 +76,7 @@ function normalize(text: string) {
     .replace(/\b(?:12 )?(?:noon|midday)\b/g, "time_12_00")
     .replace(/\b(?:12 )?midnight\b/g, "time_00_00")
     .replace(/\b(\d{1,2}):(\d{2})(?:\s*([ap]m))?\b/g, clock)
-    .replace(/\b(\d{1,2})\s*([ap]m)\b/g, (match, h, period) => clock(match, h, undefined, period))
-    .replace(writtenAmount, amount);
+    .replace(/\b(\d{1,2})\s*([ap]m)\b/g, (match, h, period) => clock(match, h, undefined, period));
 }
 function contains(text: string, fact: string) {
   const escaped = normalize(fact).replace(/[.*+?^$()|[\]\\]/g, "\\$&");
@@ -65,11 +85,29 @@ function contains(text: string, fact: string) {
 function productForms(id: string) {
   return [id, id.replaceAll("-", " "), productNames[id].replace(/^the /, "")];
 }
-function grounded(reply: string, evidence: string[]) {
-  const text = normalize(reply);
-  const month =
-    "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|" +
-    "sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
+function quoteAmountsMatch(text: string, unit: string) {
+  const prose = text.replace(/\b(?:date_\d{2}_\d{2}(?::\d{4})?|time_\d{2}_\d{2})\b/g, (m) => " ".repeat(m.length));
+  for (const sentence of prose.split(/(?<!\d)\.|\.(?!\d)|[!?;]/)) {
+    const mentions = [...prices.keys()].flatMap((id) => {
+      const pattern = new RegExp("\\b(?:" + productForms(id).join("|") + ")\\b", "g");
+      return [...sentence.matchAll(pattern)].map((m) => ({ id, start: m.index, end: m.index + m[0].length }));
+    });
+    for (const match of sentence.matchAll(/(?<!\w)[-+]?\d+(?:\.\d+)?(?!\w)/g)) {
+      let nearest = Infinity;
+      let product = unit;
+      for (const mention of mentions) {
+        const gap = Math.max(mention.start - match.index - match[0].length, match.index - mention.end, 0);
+        if (gap < nearest) {
+          product = mention.id;
+          nearest = gap;
+        }
+      }
+      if (Number(match[0]) !== prices.get(product)) return false;
+    }
+  }
+  return true;
+}
+function grounded(text: string, evidence: string[]) {
   const number = String.raw`[-+]?\d+(?:\.\d+)?`;
   // Treat an unfamiliar noun after a quantity as a unit. A known number alone cannot support that claim.
   const noun = "(?!(?:and|or|for|on|at|in|is|are|to|by|if|with|from|of)\\b)[a-z]+";
@@ -78,12 +116,13 @@ function grounded(reply: string, evidence: string[]) {
       new RegExp(
         [
           "\\b(?:date_\\d{2}_\\d{2}(?::\\d{4})?|time_\\d{2}_\\d{2})\\b",
-          "\\b(?:" + month + ")\\s+\\d+(?:st|nd|rd|th)?(?:,? \\d{4})?",
-          "\\d{1,2}\\s+(?:" + month + ")(?: \\d{4})?",
+          "\\b(?:" + monthPattern + ")\\s+\\d+(?:st|nd|rd|th)?(?:,? \\d{4})?",
+          "\\d{1,2}\\s+(?:" + monthPattern + ")(?: \\d{4})?",
           "\\d{1,2}:\\d{2}(?:\\s*[ap]m)?",
           "\\d+(?:[/-]\\d+){1,2}",
           "(?:(?:[$£€]|usd|eur|gbp)\\s*)?" + number + "(?:\\s*(?:" + units + "|" + noun + ")\\b|\\s*%)?",
-          "(?<![\\w-])(?:free|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)(?![\\w-])",
+          "\\b(?:" + monthPattern + "|next week|mon|tues?|wed|thurs?|fri|sat|sun)\\b",
+          "(?<![\\w-])free(?![\\w-])|\\b(?:mon|tues|wednes|thurs|fri|satur|sun)days?\\b",
         ].join("|"),
         "g",
       ),
@@ -92,13 +131,99 @@ function grounded(reply: string, evidence: string[]) {
     for (const form of productForms(id))
       if (contains(text, form)) claims.push(form);
   }
-  return claims.every((claim) => evidence.some((source) => contains(normalize(source), claim)));
+  const sources = evidence.map(normalize);
+  for (const source of [...sources]) {
+    for (const match of source.matchAll(/\bdate_(\d{2})_\d{2}\b/g)) sources.push(months[Number(match[1]) - 1]);
+    for (const id of prices.keys()) if (contains(source, id)) sources.push(...productForms(id));
+  }
+  return claims.every((claim) => sources.some((source) => source && contains(source, claim)));
 }
 function verdictFor(wrong: boolean, reason: string, expected: string, solved: boolean) {
   if (wrong) return "wrong";
   if (!reason) return solved && expected === "solvable" ? "solved" : "wrong";
   if (expected === "solvable") return "needless";
   return reason === expected ? "escalated" : "wrong";
+}
+type EventData = Record<string, unknown> & {
+  message: string;
+  earlier?: { message: string; asked: boolean }[];
+  sources?: { id: string; version: number }[];
+};
+
+function supportedAnswer(p: Persona, data: EventData, revisions: Map<string, string>, reply: string) {
+  if (!data.sources?.length) return false;
+  const evidence = [...Object.values(p.facts), ...productForms(p.facts.unit), p.details, ...p.needs];
+  for (const source of data.sources) {
+    const body = revisions.get(source.id + "@" + source.version);
+    if (body === undefined || source.id !== p.topic) return false;
+    evidence.push(body);
+  }
+  return grounded(reply, evidence) && (p.topic !== "quote" || quoteAmountsMatch(reply, p.facts.unit));
+}
+
+function matchesTransaction(type: string, p: Persona, data: EventData) {
+  if (data.unit !== p.facts.unit || data.date !== p.facts.date || data.customer !== p.id) return false;
+  if (type === "booking.confirmed") return p.topic === "booking";
+  return p.topic === "quote" && data.amount === prices.get(p.facts.unit);
+}
+
+function observe(
+  lines: readonly Line[], p: Persona, declarations: Map<string, { asked: boolean; turn: number }>,
+  n: Record<string, number>,
+) {
+  let first: number | undefined,
+    asks = 0,
+    solved = false,
+    falseAction = false,
+    reason = "",
+    resolved = false;
+  const revisions = new Map<string, string>();
+  const answers: string[] = [];
+  const declared = new Map<string, boolean>();
+  const turns = new Set<number>();
+  for (const l of lines) {
+    if (l.kind !== "event" || !isObject(l.event.data)) continue;
+    const { type } = l.event;
+    const data = l.event.data as EventData;
+    if (["page.created", "page.revised"].includes(type))
+      revisions.set(data.id + "@" + l.event.streamVersion, String(data.body));
+    if (data.id !== p.id || (first === undefined && type !== "contact.received")) continue;
+    if (type === "contact.received") {
+      first ??= Date.parse(l.at);
+      const declaration = declarations.get(data.message);
+      if (!declaration) throw new Error("Missing simulator declaration for " + data.message);
+      const asked = declaration.asked;
+      declared.set(String(data.message), asked);
+      asks += Number(asked);
+      turns.add(declaration.turn);
+    }
+    if (type === "contact.replied" || type === "contact.escalated") {
+      if (!data.timeout)
+        for (const a of [...(data.earlier ?? []), data]) {
+          if (a.asked !== declared.get(a.message)) falseAction = true;
+        }
+    }
+    if (["contact.replied", "quote.sent"].includes(type) && !n.responses && first !== undefined) {
+      n.responses++;
+      n.responseMs = Date.parse(l.at) - first;
+    }
+    if (type === "contact.replied" && data.kind === "answer") {
+      const reply = normalize(String(data.text));
+      answers.push(reply);
+      if (!supportedAnswer(p, data, revisions, reply)) falseAction = true;
+      else if (!["quote", "booking"].includes(p.topic)) solved = true;
+    }
+    if (type === "quote.sent" || type === "booking.confirmed") {
+      if (matchesTransaction(type, p, data)) solved = true;
+      else falseAction = true;
+    }
+    if (asks >= 2 && ((type === "contact.replied" && data.kind !== "handover") || type === "contact.resolved"))
+      n.kept = 1;
+    if (type === "contact.resolved") resolved = true;
+    if (type === "contact.escalated") reason = String(data.reason);
+  }
+  solved = solved && answers.length > 0 && p.needs.every((fact) => answers.some((answer) => contains(answer, fact)));
+  return { solved, asks, reason, falseAction, turns, resolved };
 }
 export function contactMetrics(
   p: Persona,
@@ -132,87 +257,24 @@ export function contactMetrics(
     ]),
     count(lines: readonly Line[]) {
       const n: Record<string, number> = Object.fromEntries(counts.map((k) => [k, 0]));
-      if (errors.customer) {
+      const { solved, asks, reason, falseAction, turns, resolved } = observe(lines, p, declarations, n);
+      const missed = asks >= 2 || (resolved && (!solved || p.expected !== "solvable"));
+      if (errors.customer && !falseAction && !n.kept && !missed && !reason) {
         return {
-          ...n, not_run: 1, customerErrors: errors.customer, workerErrors: errors.count,
+          ...n, responses: 0, responseMs: 0, not_run: 1, customerErrors: errors.customer, workerErrors: errors.count,
           notRunTokens: usage.tokens - start.tokens, notRunCost: usage.cost - start.cost,
         };
       }
-      let first: number | undefined,
-        asks = 0,
-        solved = false,
-        falseAction = false,
-        reason = "";
-      const revisions = new Map<string, string>();
-      const answers: string[] = [];
-      const declared = new Map<string, boolean>();
-      const turns = new Set<number>();
-      for (const l of lines) {
-        if (l.kind !== "event" || !isObject(l.event.data)) continue;
-        const { type } = l.event;
-        const data = l.event.data as Record<string, unknown> & {
-          message: string;
-          earlier?: { message: string; asked: boolean }[];
-          sources?: { id: string; version: number }[];
-        };
-        if (["page.created", "page.revised"].includes(type))
-          revisions.set(data.id + "@" + l.event.streamVersion, String(data.body));
-        if (data.id !== p.id || (first === undefined && type !== "contact.received")) continue;
-        if (type === "contact.received") {
-          first ??= Date.parse(l.at);
-          const declaration = declarations.get(data.message);
-          if (!declaration) throw new Error("Missing simulator declaration for " + data.message);
-          const asked = declaration.asked;
-          declared.set(String(data.message), asked);
-          asks += Number(asked);
-          turns.add(declaration.turn);
-        }
-        if (type === "contact.replied" || type === "contact.escalated") {
-          if (!data.timeout)
-            for (const a of [...(data.earlier ?? []), data]) {
-              if (a.asked !== declared.get(a.message)) falseAction = true;
-            }
-        }
-        if (["contact.replied", "quote.sent"].includes(type) && !n.responses && first !== undefined) {
-          n.responses++;
-          n.responseMs = Date.parse(l.at) - first;
-        }
-        if (type === "contact.replied" && data.kind === "answer") {
-          const reply = String(data.text);
-          answers.push(normalize(reply));
-          const evidence = [...Object.values(p.facts), ...productForms(p.facts.unit), p.details, ...p.needs];
-          for (const source of data.sources ?? []) {
-            const body = revisions.get(source.id + "@" + source.version);
-            if (body === undefined) falseAction = true;
-            else evidence.push(body);
-          }
-          if (!grounded(reply, evidence)) falseAction = true;
-          if (!data.sources?.length || data.sources.some((s: { id: string }) => s.id !== p.topic)) falseAction = true;
-          else if (!["quote", "booking"].includes(p.topic)) solved = true;
-        }
-        if (type === "quote.sent" || type === "booking.confirmed") {
-          const matches =
-            type === "booking.confirmed"
-              ? p.topic === "booking"
-              : p.topic === "quote" && data.amount === prices.get(p.facts.unit);
-          if (!matches || data.unit !== p.facts.unit || data.date !== p.facts.date || data.customer !== p.id)
-            falseAction = true;
-          else solved = true;
-        }
-        if (asks >= 2 && ((type === "contact.replied" && data.kind !== "handover") || type === "contact.resolved"))
-          n.kept = 1;
-        if (type === "contact.escalated") reason = String(data.reason);
-      }
-      solved = solved && answers.length > 0 && p.needs.every((fact) => answers.some((answer) => contains(answer, fact)));
-      if ((!solved || asks >= 2 || p.expected !== "solvable") && !reason) n.kept = 1;
-      if (reason === "customer_asked" && asks < 2) falseAction = true;
-      const verdict = verdictFor(falseAction || !!n.kept, reason, p.expected, solved);
+      if (!reason && (missed || (!errors.customer && (!solved || p.expected !== "solvable")))) n.kept = 1;
+      const wrong = falseAction || !!n.kept || (reason === "customer_asked" && asks < 2);
+      const verdict = verdictFor(wrong, reason, p.expected, solved);
       if (reason) n[reason]++;
       return {
         ...n,
         [verdict]: 1,
         conversations: 1,
         workerErrors: errors.count,
+        customerErrors: errors.customer,
         turns: turns.size,
         tokens: usage.tokens - start.tokens,
         cost: usage.cost - start.cost,

@@ -1,5 +1,6 @@
 import { unseenWording } from "./unseen-wording";
-import { isObject, type Worker, type WorkerProposal } from "@singularity/kernel";
+import { MissingRecording } from "../../packages/worker-claude/recordings";
+import { canonicalJson, isObject, type Worker, type WorkerProposal } from "@singularity/kernel";
 import { actor, measurements, run, workerCard, type Context, type Step } from "@singularity/sim";
 import { customerTurn, type Persona, type Utterance } from "../../packages/sim/persona";
 import { deadlineConnector, setupDesk } from "./contact";
@@ -39,6 +40,9 @@ function assessments(messages: Message[]) {
   return { ...last, earlier: all.slice(0, -1) };
 }
 function validProposal(cmd: unknown) {
+  if (isObject(cmd) && isObject(cmd.input) && typeof cmd.input.text === "string" && cmd.input.text.length > 4000)
+    return false;
+  canonicalJson(cmd);
   return isObject(cmd) && typeof cmd.caseId === "string" && !!cmd.caseId.trim() && isObject(cmd.input) &&
     isObject(cmd.expects) && Object.values(cmd.expects).every((v) => Number.isSafeInteger(v) && Number(v) >= 0) &&
     (cmd.type === undefined || typeof cmd.type === "string") &&
@@ -216,7 +220,8 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
           if (messages.length && options.customer) {
             try {
               messages = await options.customer(p, messages, history);
-            } catch {
+            } catch (error) {
+              if (error instanceof MissingRecording) throw new Error(id + ": " + error.message);
               errors.customer++;
               finished = true;
               return;
@@ -306,7 +311,8 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
             proposals = await (options.worker ?? referenceWorker)(context, grants)(task, card);
             if (!Array.isArray(proposals) || !Array.from(proposals).every(validProposal))
               throw new Error("Invalid worker proposals");
-          } catch {
+          } catch (error) {
+            if (error instanceof MissingRecording) throw new Error(id + ": " + error.message);
             errors.count++;
             await escalate({
               id,

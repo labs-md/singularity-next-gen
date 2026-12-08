@@ -16,20 +16,23 @@ test("lost requests and dropped drafts retry once and leave a failed turn record
   const drafts = customerTurn(p, 1, "", () => 0);
   const fixture = Array.from(new Bun.Glob("*.1.json").scanSync(directory))[0];
   const sample: Anthropic.Message = (await Bun.file(join(directory, fixture)).json()).outcome.response;
-  const response = (texts: string[]): Anthropic.Message => ({
-    ...sample, stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify(texts), citations: [] }],
+  const response = (texts: string[], asked = true): Anthropic.Message => ({
+    ...sample, stop_reason: "tool_use", content: [{
+      type: "tool_use", id: "drafts", name: "customer_drafts", input: { drafts: texts.map((text) => ({ text, asked })) },
+      caller: { type: "direct" },
+    }],
   });
   const create = spyOn(Messages.prototype, "create")
-    .mockResolvedValueOnce(response(["Where is my order?"]))
+    .mockResolvedValueOnce(response(["Where is my order?"], false))
     .mockResolvedValueOnce(response([]))
-    .mockResolvedValueOnce(response(["Please get me a human."]));
+    .mockResolvedValueOnce(response(["Can I talk to a staff member?"]));
   try {
     const record = modelDrivers({ directory: copy, mode: "record" }, true, examplePrices).customer!;
     await expect(record(p, drafts, [])).rejects.toThrow();
     expect(create).toHaveBeenCalledTimes(2);
     expect(Array.from(new Bun.Glob("*.json").scanSync(copy))).toHaveLength(0);
     const recovered = await record(p, drafts, []);
-    expect(recovered[0]).toMatchObject({ asked: true, text: "Please get me a human." });
+    expect(recovered[0]).toMatchObject({ asked: true, text: "Can I talk to a staff member?" });
     const replayed = modelDrivers({ directory: copy, mode: "replay" }, true, examplePrices).customer!;
     expect(await replayed(p, drafts, [])).toEqual(recovered);
     expect(create).toHaveBeenCalledTimes(3);

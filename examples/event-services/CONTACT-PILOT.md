@@ -11,11 +11,13 @@ bun examples/event-services/contact-pilot.ts --l2 --directory examples/event-ser
 ```
 
 The examples cover a cited collection answer and a worker cut off on a repairs question. Their usage numbers are
-fixture data. A missing worker recording routes the case to a person and increments `workerErrors`. A missing L2
-customer recording ends that persona as `not_run` and increments `customerErrors`. The report lists the affected
-persona and arm. Verdict rates use completed conversations. The separate `notRunTokens` and `notRunCost` totals cover
-failed arms. Paired differences require two completed arms. A dropped draft or a lost declared request for a person
-gets one fresh generation during recording. Only validated customer responses are saved. Re-recording retries earlier
+fixture data. A customer generation error counts as `not_run` only when the worker has no recorded failure before the interruption.
+A false action, wrong reply, missed or incorrect handover, or keeping the customer from a person still counts as wrong.
+The pilot lists excluded persona IDs by arm and withholds rates if exclusions exceed 2% in either arm or include
+any expected `customer_asked` case. Comparisons require identical scored persona sets. Missing replay files stop
+the run with the persona ID.
+The separate `notRunTokens` and `notRunCost` totals cover excluded arms.
+A dropped draft or a request flag that differs from the declared schedule gets one fresh generation during recording. Only validated customer responses are saved. Re-recording retries earlier
 failed customer attempts in the same directory. Replay uses saved responses offline.
 
 ## Measured pilot
@@ -45,6 +47,9 @@ verdict records an unsupported specific (amount, quantity, time, date or catalog
 classification, action or escalation reason, or a case kept from a person. Acceptance counts a case as kept if it ends
 without a handover despite an unsolved outcome, a declared need for handover, or two declared requests. Any
 non-handover reply or resolution after the second declared request also counts, even when the worker hands over later.
+The scorer checks spelled-out numbers, prices against the nearest named product in each sentence, ordinal dates,
+weekday and month names, and spoken clock times. Typos such as “fiftty”, unlisted idioms, and arbitrary relative-date
+arithmetic remain outside its scope.
 These checks cannot establish whether the prose is true in context. Negation, misleading combinations of supported
 facts and other subtle falsehoods require quality sampling (#120).
 

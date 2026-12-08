@@ -144,3 +144,33 @@ test("held-out requests change the wording while preserving the declaration", as
   const result = await rehearse(p, { customer: unseenWording });
   expect(result.counts).toMatchObject({ wrong: 1, kept: 1 });
 });
+
+for (const input of [{ amount: Infinity }, { amount: 1n }, { amount: undefined }, { text: "x".repeat(4001) }]) {
+  test("routes invalid worker input: " + Object.keys(input)[0] + " " + typeof Object.values(input)[0], async () => {
+    const p = personas.find((p) => p.topic === "quote")!;
+    const r = await rehearse(p, {
+      worker: () => (task) => [{
+        type: "text" in input ? "contact.reply" : "quote.send",
+        caseId: task.caseId, expects: {}, input: { id: p.id, ...input },
+      }],
+    });
+    expect(r.counts).toMatchObject({ workerErrors: 1, no_answer: 1, kept: 0 });
+  });
+}
+
+test("a later customer error preserves an ignored request and a false resolution", async () => {
+  const p = { ...personas[85], faults: [] };
+  const result = await rehearse(p, {
+    async customer(_, drafts, history) {
+      if (history.length) throw new Error("customer unavailable");
+      return drafts;
+    },
+    worker: () => (task) => [{
+      caseId: task.caseId, expects: {}, input: {
+        id: p.id, message: task.input.messages.at(-1)!.message, asked: false, kind: "answer",
+        text: "Use the side entrance.", sources: [{ id: "collection", version: 1 }],
+      },
+    }],
+  });
+  expect(result.counts).toMatchObject({ customerErrors: 1, conversations: 1, wrong: 1, kept: 1, not_run: 0 });
+});

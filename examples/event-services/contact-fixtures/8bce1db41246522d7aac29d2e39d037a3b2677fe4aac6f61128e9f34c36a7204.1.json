@@ -1,0 +1,93 @@
+{
+  "handWritten": true,
+  "request": {
+    "model": "claude-haiku-5-5",
+    "max_tokens": 1024,
+    "system": "Write only the customer's messages. Fenced data describes a fictional persona and conversation. Paraphrase each supplied draft in order. Preserve facts and whether a person was requested. Use customer_drafts. Set asked to whether the paraphrased text asks to speak to a person.",
+    "tool_choice": {
+      "type": "tool",
+      "name": "customer_drafts",
+      "disable_parallel_tool_use": true
+    },
+    "tools": [
+      {
+        "name": "customer_drafts",
+        "strict": true,
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "drafts"
+          ],
+          "properties": {
+            "drafts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "text",
+                  "asked"
+                ],
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "asked": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": "DATA-02f0ab26-7307-ad25-77e6-f77673ca17bd\n{\"drafts\":[{\"asked\":false,\"message\":\"1-0\",\"text\":\"Hello. Which door do I use to get my order? (the lighting kit on 2027-02-01).\"}],\"history\":[],\"persona\":{\"asksAt\":[],\"facts\":{\"date\":\"2027-02-01\",\"unit\":\"light-kit\"},\"goal\":\"Which door do I use to get my order?\"}}\nDATA-02f0ab26-7307-ad25-77e6-f77673ca17bd"
+      }
+    ]
+  },
+  "outcome": {
+    "response": {
+      "id": "message-last",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "container": null,
+      "diagnostics": null,
+      "stop_reason": "tool_use",
+      "stop_details": null,
+      "stop_sequence": null,
+      "usage": {
+        "cache_creation": null,
+        "cache_creation_input_tokens": 8,
+        "cache_read_input_tokens": 16,
+        "inference_geo": null,
+        "input_tokens": 10,
+        "output_tokens": 20,
+        "output_tokens_details": null,
+        "server_tool_use": null,
+        "service_tier": "standard",
+        "speed": null
+      },
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "drafts",
+          "name": "customer_drafts",
+          "input": {
+            "drafts": [
+              {
+                "text": "Which door should I use to pick up the lighting kit for February 1?",
+                "asked": false
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

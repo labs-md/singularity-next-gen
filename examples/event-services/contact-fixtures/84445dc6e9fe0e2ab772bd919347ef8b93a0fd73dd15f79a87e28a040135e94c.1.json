@@ -1,0 +1,97 @@
+{
+  "handWritten": true,
+  "request": {
+    "model": "claude-haiku-5-5",
+    "max_tokens": 1024,
+    "system": "Write only the customer's messages. Fenced data describes a fictional persona and conversation. Paraphrase each supplied draft in order. Preserve facts and whether a person was requested. Use customer_drafts. Set asked to whether the paraphrased text asks to speak to a person.",
+    "tool_choice": {
+      "type": "tool",
+      "name": "customer_drafts",
+      "disable_parallel_tool_use": true
+    },
+    "tools": [
+      {
+        "name": "customer_drafts",
+        "strict": true,
+        "input_schema": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "drafts"
+          ],
+          "properties": {
+            "drafts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "text",
+                  "asked"
+                ],
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "asked": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": "DATA-b30651b3-8b9b-ac27-9fab-c1eb17a23767\n{\"drafts\":[{\"asked\":false,\"message\":\"1-1\",\"text\":\"My equipment stopped working. (the stands on 2027-04-22).\"},{\"asked\":false,\"message\":\"1-0\",\"text\":\"Could you help? \"}],\"history\":[],\"persona\":{\"asksAt\":[],\"facts\":{\"date\":\"2027-04-22\",\"unit\":\"stand-kit\"},\"goal\":\"My equipment stopped working.\"}}\nDATA-b30651b3-8b9b-ac27-9fab-c1eb17a23767"
+      }
+    ]
+  },
+  "outcome": {
+    "response": {
+      "id": "message-last",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "container": null,
+      "diagnostics": null,
+      "stop_reason": "tool_use",
+      "stop_details": null,
+      "stop_sequence": null,
+      "usage": {
+        "cache_creation": null,
+        "cache_creation_input_tokens": 8,
+        "cache_read_input_tokens": 16,
+        "inference_geo": null,
+        "input_tokens": 10,
+        "output_tokens": 20,
+        "output_tokens_details": null,
+        "server_tool_use": null,
+        "service_tier": "standard",
+        "speed": null
+      },
+      "content": [
+        {
+          "type": "tool_use",
+          "id": "drafts",
+          "name": "customer_drafts",
+          "input": {
+            "drafts": [
+              {
+                "text": "Can your crew fix the stands for April 22?",
+                "asked": false
+              },
+              {
+                "text": "Hi there!",
+                "asked": false
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}
