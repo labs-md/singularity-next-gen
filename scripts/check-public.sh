@@ -5,7 +5,15 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 
 fail=0
-files=$(git ls-files)
+# A private fork lists the paths it never publishes in .public-exclude, one per line.
+# Those paths are skipped here; the fork's own tooling keeps them out of the public repository.
+exclude=()
+if [ -f .public-exclude ]; then
+  while IFS= read -r path; do
+    case "$path" in ''|'#'*) ;; *) exclude+=(":(exclude)$path") ;; esac
+  done < .public-exclude
+fi
+files=$(git ls-files -- . "${exclude[@]}")
 
 # 1. Private userspaces live in private repositories, never here.
 if echo "$files" | grep -qE '^userspace/'; then
