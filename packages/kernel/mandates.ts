@@ -100,7 +100,8 @@ export function mandateUsage(space: Space) {
   const current = new Map(space.eventsOfType("mandate.granted").map(e => [(e.data as Stored).mandate.id, e]));
   return [...current.values()].flatMap(e => {
     const { mandate: m } = e.data as Stored;
-    return m.grants.map(g => ({ id: m.id, version: m.version, type: g.type, day, countLimit: g.count,
+    const revoked = space.read({ stream: e.stream }).at(-1)?.type === "mandate.revoked";
+    return m.grants.map(g => ({ id: m.id, version: m.version, revoked, type: g.type, day, countLimit: g.count,
       sumLimit: g.sum?.max ?? null, ...usage(space, m, g.type, day) }));
   });
 }

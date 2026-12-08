@@ -540,7 +540,9 @@ test("a new version shares the day's limits, and any permitted person can revoke
   const backup = { id: "backup", kind: "person" } as const;
   expect(await send("mandate.grant", { mandate: { ...mandate, version: 4 }, ...key.mandate("space", { ...mandate, version: 4 }) }, backup))
     .toHaveProperty("code", "outside_role");
+  expect(mandateUsage(kernel.space)).toMatchObject([{ id: "m", version: 3, revoked: false, count: 2 }]);
   expect(await send("mandate.revoke", { id: "m", version: 3 }, backup)).toHaveProperty("status", "accepted");
+  expect(mandateUsage(kernel.space)).toMatchObject([{ id: "m", version: 3, revoked: true }]);
   day++;
   expect(await change(11, worker)).toHaveProperty("status", "held");
 });

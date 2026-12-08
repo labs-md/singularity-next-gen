@@ -148,7 +148,7 @@ At grant the signer must be able to approve and delegate every granted command t
 
 All conditions must match. A path lists literal object keys. An empty path selects the whole input. A missing key fails. `eq` compares JSON values. `lte` and `gte` compare numbers without conversion. Limits and summed inputs are nonnegative safe integers. Reaching a limit exactly is allowed. A zero count allows no release. Limits apply per mandate id, command type and UTC day, shared across its versions and intents: signing a new version the same day counts what earlier versions already used. If several mandates cover a command, use the earliest recorded current grant with room.
 
-The first event of a covered execution is `gate.released`. It records the id, version, complete command and amount charged. It commits with the effects, seat usage and retry receipt. Refusals, holds and retries spend nothing. The UTC day comes from the decision time. Read `mandate.usage` with the permission of the same name for today's count, sum and limits of each mandate's current version.
+The first event of a covered execution is `gate.released`. It records the id, version, complete command and amount charged. It commits with the effects, seat usage and retry receipt. Refusals, holds and retries spend nothing. The UTC day comes from the decision time. Read `mandate.usage` with the permission of the same name for today's count, sum and limits of each mandate's current version, and whether it is revoked.
 
 ### Work module
 

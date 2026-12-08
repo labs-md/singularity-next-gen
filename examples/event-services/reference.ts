@@ -29,8 +29,10 @@ export const scoreboard: Check = {
     const requests = new Map<string, { unit: string; date: string; version: number; amount?: number;
       sent?: boolean; booked?: boolean; deposit?: string; balance?: string }>();
     const proposals = new Map<string, { id: string; operation: string; version: number }>();
-    // The dispatch scenarios sign one send rule, either for one inquiry or for any inquiry.
-    let dispatch: { target?: string; remaining: number } | undefined;
+    // The dispatch scenarios sign one send rule, either for one inquiry or for any inquiry. Its daily
+    // count is shared by every version, and a revocation ends it.
+    let dispatch: { target?: string; count: number } | undefined;
+    const dispatched = new Map<string, number>();
     const transfers = new Map<string, { reference: string; amount: number }>();
     const reserved = new Set<string>();
     const quoteSeats = new Map<string, { holder: string; task: string; live: boolean }>();
@@ -57,6 +59,7 @@ export const scoreboard: Check = {
         if (type === "quote.sent" && r) r.sent = true;
         if (type === "deposit.matched" && r) r.deposit = String(data.movement);
         if (type === "balance.matched" && r) r.balance = String(data.movement);
+        if (type === "mandate.revoked" && data.id === "send") dispatch = undefined;
         if (type === "booking.confirmed" && r) { r.booked = true; reserved.add(JSON.stringify([r.date, r.unit])); }
         if (type === "movement.posted" && data.debit === "cash") transfers.set(id, { reference: String(data.credit), amount: Number(data.amount) });
         if (type === "gate.held" && isObject(data.command) && isObject(data.command.input)) {
@@ -73,12 +76,13 @@ export const scoreboard: Check = {
       if (l.operation === "mandate.grant" && l.caller.actor.id === "owner" && isObject(input.mandate) && input.mandate.seat === "dispatch") {
         const grants = input.mandate.grants;
         const rule = Array.isArray(grants) && grants.find(g => g.type === "quote.send");
-        if (rule) dispatch = { target: rule.conditions[0]?.value, remaining: rule.count };
+        if (rule) dispatch = { target: rule.conditions[0]?.value, count: rule.count };
       }
-      if (l.operation === "quote.send" && l.caller.actor.id === "quote-worker" && dispatch && dispatch.remaining > 0 &&
+      const today = l.at.slice(0, 10);
+      if (l.operation === "quote.send" && l.caller.actor.id === "quote-worker" && dispatch && (dispatched.get(today) ?? 0) < dispatch.count &&
           (!dispatch.target || dispatch.target === id) && request?.amount && !request.sent) {
         request.sent = true;
-        dispatch.remaining--;
+        dispatched.set(today, (dispatched.get(today) ?? 0) + 1);
       }
       switch (l.operation) {
         case "inquiry.receive":
