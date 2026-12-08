@@ -1,11 +1,37 @@
 import { defineModule, kernelRecords, rebuild, type Actor, type ModuleRoute, type ContextContribution, type ProjectionEvent, type Projection, type Space } from "@singularity/kernel";
+import { BlockList, isIPv4 } from "node:net";
 import { object, record, string, strings } from "../schema";
+
+// URL canonicalizes numeric IPv4 spellings before this check. BlockList also
+// matches IPv4 subnets against their IPv4-mapped IPv6 representations.
+const localNetworks = new BlockList();
+function blockIPv4(prefix: number[], bits: number) {
+  const octets = [...prefix, 0, 0, 0, 0].slice(0, 4);
+  localNetworks.addSubnet(octets.join("."), bits, "ipv4");
+}
+blockIPv4([0], 8);
+blockIPv4([10], 8);
+blockIPv4([100, 64], 10);
+blockIPv4([127], 8);
+blockIPv4([169, 254], 16);
+blockIPv4([172, 16], 12);
+blockIPv4([192, 168], 16);
+localNetworks.addAddress("::", "ipv6");
+localNetworks.addAddress("::1", "ipv6");
+localNetworks.addSubnet("fc00::", 7, "ipv6");
+localNetworks.addSubnet("fe80::", 10, "ipv6");
+
+function localHost(hostname: string) {
+  if (hostname.startsWith("[")) return localNetworks.check(hostname.slice(1, -1), "ipv6");
+  const host = hostname.replace(/\.$/, "");
+  return host === "localhost" || host.endsWith(".localhost") || (isIPv4(host) && localNetworks.check(host));
+}
 
 function externalAddress(value: string) {
   if (value.length > 2048 || /[^\x21-\x7e]|\\/.test(value) || !/^https:\/\/[^/@?#]+(?:[/?#]|$)/i.test(value)) return false;
   try {
     const url = new URL(value);
-    return url.protocol === "https:" && !url.username && !url.password;
+    return url.protocol === "https:" && !url.username && !url.password && !localHost(url.hostname);
   } catch {
     return false;
   }
@@ -21,22 +47,33 @@ const target = { item: string, id: string };
 const key = object(target);
 const revision = { ...object({ ...target, body: string, mentions: strings }), optional: ["mentions"] } as const;
 const attachment = object({ ...target, address: string, sha256: string });
+const removal = object({ ...target, reason: string });
+const moderation = {
+  ...object({ ...target, kind: { type: "enum", values: ["attachment"] }, reason: string }),
+  optional: ["kind", "reason"],
+} as const;
 const mention = object({ ...target, recipient: string, principals: strings });
 interface Revision { body: string; mentions: string[]; version: number }
 interface Comment { id: string; author: string; principal: string; history: Revision[]; removed: boolean }
 interface Attachment { id: string; address: string; sha256: string }
-interface Thread { comments: Comment[]; attachments: Attachment[] }
+type StoredAttachment = { id: string; author: string; principal: string; file: Attachment | null };
+interface Thread { comments: Comment[]; attachments: StoredAttachment[] }
 const empty = (): Thread => ({ comments: [], attachments: [] });
 const threads: Projection<Map<string, Thread>> = {
   init: () => new Map(),
   apply(state, event) {
-    if (!["comment.added", "comment.edited", "comment.removed", "attachment.added"].includes(event.type)) return state;
+    if (!["comment.added", "comment.edited", "comment.removed", "attachment.added", "attachment.removed"]
+      .includes(event.type)) return state;
     const { item, id } = event.data as { item: string; id: string };
     const thread = state.get(item) ?? empty();
     let { comments, attachments } = thread;
     if (event.type === "attachment.added") {
       const { address, sha256 } = event.data as Attachment;
-      attachments = [...attachments, { id, address, sha256 }];
+      attachments = [...attachments, {
+        id, author: event.actor.id, principal: event.principal ?? event.actor.id, file: { id, address, sha256 },
+      }];
+    } else if (event.type === "attachment.removed") {
+      attachments = attachments.map(a => a.id === id ? { ...a, file: null } : a);
     } else if (event.type === "comment.removed") {
       comments = comments.map(c => c.id === id ? { ...c, removed: true } : c);
     } else {
@@ -49,6 +86,16 @@ const threads: Projection<Map<string, Thread>> = {
     return new Map(state).set(item, { comments, attachments });
   },
 };
+
+function removeAttachment(thread: Thread | undefined, item: string, id: string, reason: string | undefined,
+  author?: { id: string; principal: string }) {
+  const entry = thread?.attachments.find(a => a.id === id);
+  if (!entry?.file || (author && (entry.author !== author.id || entry.principal !== author.principal))) {
+    return { refusal: "Attachment unavailable." };
+  }
+  if (!reason?.trim()) return { refusal: "Expected a removal reason." };
+  return record("attachment.removed", stream("attachment", item, id), { item, id, reason, moderated: !author });
+}
 
 function stream(kind: string, item: string, id: string) {
   return kind + ":" + JSON.stringify([item, id]);
@@ -120,7 +167,11 @@ export function createDiscussion(readers: ReadonlyMap<string, ItemReader>) {
         const thread = rebuild(space, threads).get(item) ?? empty();
         const linked = item.startsWith("task:") && space.readLatest({ stream: item }).find(e => e.type === "task.routed");
         const related = linked && (linked.data as { item: string }).item;
-        return { ...(related && canRead(space, related, actor, principal) ? { related } : {}), comments: thread.comments.filter(c => !c.removed), attachments: thread.attachments };
+        return {
+          ...(related && canRead(space, related, actor, principal) ? { related } : {}),
+          comments: thread.comments.filter(c => !c.removed),
+          attachments: thread.attachments.flatMap(a => a.file ? [a.file] : []),
+        };
       },
     } },
     events: {
@@ -129,6 +180,7 @@ export function createDiscussion(readers: ReadonlyMap<string, ItemReader>) {
         upcast: old => ({ ...(old as object), moderated: false }) }], "attachment.added": { v: 1, schema: attachment },
       "comment.mentioned": [{ v: 1, schema: mention }, { v: 2, schema: object({ ...target, recipient: string }),
         upcast: old => { const { item, id, recipient } = old as Mention; return { item, id, recipient }; } }],
+      "attachment.removed": { v: 1, schema: object({ ...target, reason: string, moderated: { type: "boolean" } }) },
       "mention.read": { v: 1, schema: receipt },
     },
     commands: {
@@ -149,7 +201,15 @@ export function createDiscussion(readers: ReadonlyMap<string, ItemReader>) {
         if (!editable(threads.get(input.item), input.id, actor, principal)) return { refusal: "Comment unavailable." };
         return removed(input, false);
       } },
-      "comment.moderate": { schema: key, decide({ threads }, { input }) {
+      "attachment.remove": { schema: removal, decide({ threads }, { input, actor, principal }) {
+        return removeAttachment(threads.get(input.item), input.item, input.id, input.reason,
+          { id: actor.id, principal: principal ?? actor.id });
+      } },
+      "comment.moderate": { schema: moderation, decide({ threads }, { input }) {
+        if (input.kind === "attachment") {
+          return removeAttachment(threads.get(input.item), input.item, input.id, input.reason);
+        }
+        if (input.reason !== undefined) return { refusal: "Expected an attachment target." };
         if (!threads.get(input.item)?.comments.some(c => c.id === input.id && !c.removed)) return { refusal: "Comment unavailable." };
         return removed(input, true);
       } },
@@ -180,10 +240,16 @@ export function createDiscussion(readers: ReadonlyMap<string, ItemReader>) {
         if (permits) decision = module.routes.get("comment.moderate")!.run(space, command, approved);
       }
       if ("refusal" in decision || !mentions.length) return decision;
-      const previous = type === "comment.edit" ? rebuild(space, threads).get(item)?.comments.find(c => c.id === id)?.history.at(-1)?.mentions : [];
+      const previous = new Set<string>();
+      if (type === "comment.edit") {
+        const comment = rebuild(space, threads).get(item)?.comments.find(c => c.id === id);
+        for (const revision of comment?.history ?? []) {
+          for (const recipient of revision.mentions) previous.add(recipient);
+        }
+      }
       const events = [...decision.events];
       for (const recipient of new Set(mentions)) {
-        if (!previous?.includes(recipient)) events.push({ type: "comment.mentioned", v: 2,
+        if (!previous.has(recipient)) events.push({ type: "comment.mentioned", v: 2,
           stream: stream("mention", command.id, recipient), data: { item, id, recipient } });
       }
       return { ...decision, events };

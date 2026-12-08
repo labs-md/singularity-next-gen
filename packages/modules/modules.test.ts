@@ -123,6 +123,119 @@ test("attachments require an absolute HTTPS URL without credentials", async () =
   await refuse("attachment.add", { ...file, address: "https://example.org", sha256: "A".repeat(64) });
 });
 
+const fileKey = { item: "task:test", id: "file" };
+const sampleFile = { ...fileKey, address: "https://example.org/file?token=example", sha256: "a".repeat(64) };
+const reader = { id: "reader", kind: "person" } as const;
+
+async function prepareThread(permits: string[]) {
+  await accept("task.create", { id: "test", definitionOfDone: "Reviewed" });
+  await accept("identity.register", reader);
+  await accept("role.set", { id: "reader", permits });
+  await accept("identity.assign", { id: reader.id, roles: ["reader"] });
+}
+
+function cards(actor: Command["actor"]) {
+  return discussion.queries.get("discussion.mentions")!.run(kernel.space, {}, actor, null) as
+    { item: string; id: string; notice: string }[];
+}
+
+test("the attachment author can withdraw a link and must give a reason", async () => {
+  await prepareThread(["work.tasks", "attachment.add", "attachment.remove"]);
+  await accept("attachment.add", sampleFile, { actor: reader });
+  const removal = { ...fileKey, reason: "Replaced" };
+  await refuse("attachment.remove", { ...removal, reason: " " }, { actor: reader });
+  await accept("attachment.remove", removal, { actor: reader });
+  await refuse("attachment.remove", removal, { actor: reader });
+  await refuse("attachment.add", sampleFile, { actor: reader });
+  const read = discussion.queries.get("discussion.read")!;
+  expect(read.run(kernel.space, { item: fileKey.item }, owner, null)).toMatchObject({ attachments: [] });
+  const events = kernel.space.read().filter(e => e.type.startsWith("attachment."));
+  expect(events.map(e => e.data)).toEqual([sampleFile, { ...removal, moderated: false }]);
+  expect(events[1].actor).toEqual(reader);
+});
+
+test("attachment moderation requires authority and access to the item", async () => {
+  await prepareThread(["attachment.remove", "work.tasks"]);
+  await accept("attachment.add", sampleFile);
+  await accept("comment.add", { ...fileKey, body: "Same id" });
+  const removal = { ...fileKey, reason: "Outdated" };
+  await refuse("attachment.remove", removal, { actor: reader });
+  const moderate = { ...removal, kind: "attachment" };
+  await accept("role.set", { id: "reader", permits: ["comment.moderate"] });
+  await refuse("comment.moderate", moderate, { actor: reader });
+  await accept("role.set", { id: "reader", permits: ["comment.moderate", "work.tasks"] });
+  await accept("comment.moderate", moderate, { actor: reader });
+  expect(kernel.space.read().at(-1)).toMatchObject({ type: "attachment.removed", actor: reader });
+  expect(kernel.space.read().at(-1)?.data).toEqual({ ...removal, moderated: true });
+  const read = discussion.queries.get("discussion.read")!;
+  expect(read.run(kernel.space, { item: fileKey.item }, owner, null)).toMatchObject({
+    attachments: [], comments: [{ id: fileKey.id }],
+  });
+});
+
+test.each([
+  "LOCALHOST.", "files.localhost", "127.1", "169.254.0.1", "10.1", "172.16.1", "192.168.1",
+  "2130706433", "0x7f000001", "0177.0.0.1", "[::1]", "[fe80::1]", "[febf::1]", "[fc00::1]", "[fdff::1]",
+  "[::ffff:127.0.0.1]", "[::ffff:c0a8:1]",
+])("attachment.add refuses local host %s", async host => {
+  await prepareThread([]);
+  await refuse("attachment.add", { ...sampleFile, address: "https://" + host + "/file" });
+});
+
+test("attachments accept public IPv4, IPv6, mapped addresses and DNS names", async () => {
+  await prepareThread([]);
+  for (const host of ["192.0.2.1", "[2001:db8::1]", "[::ffff:c000:201]", "localhost.example.org"]) {
+    await accept("attachment.add", { ...sampleFile, id: host, address: "https://" + host });
+  }
+});
+
+test("dropping and restoring a mention only notifies once per comment", async () => {
+  await prepareThread(["work.tasks", "discussion.read"]);
+  const note = { ...fileKey, body: "Review", mentions: [reader.id] };
+  await accept("comment.add", note);
+  await accept("comment.edit", { ...note, mentions: [] });
+  await accept("comment.edit", note);
+  await accept("comment.add", { ...note, id: "second" });
+  expect(cards(reader).map(card => card.id)).toEqual([note.id, "second"]);
+});
+
+test("moderation respects the agent cap and moderator item access", async () => {
+  await prepareThread(["comment.moderate"]);
+  await accept("comment.add", { ...fileKey, body: "Review" });
+  await refuse("comment.moderate", fileKey, { actor: reader });
+  const grant = { agent: agent.id, principal: owner.id };
+  const acting = { actor: agent, principal: owner.id };
+  await accept("delegation.grant", { ...grant, cap: ["work.tasks", "comment.remove"] });
+  await refuse("comment.remove", fileKey, acting);
+  await refuse("comment.moderate", fileKey, acting);
+  await accept("delegation.grant", { ...grant, cap: ["work.tasks", "comment.moderate"] });
+  await accept("comment.moderate", fileKey, acting);
+});
+
+test("mention cards exclude self and deactivated recipients and only the recipient can acknowledge", async () => {
+  await prepareThread(["work.tasks", "discussion.read"]);
+  await accept("comment.add", { ...fileKey, body: "Review", mentions: [owner.id, reader.id] });
+  expect(cards(owner)).toEqual([]);
+  const [card] = cards(reader);
+  expect(card.id).toBe(fileKey.id);
+  await refuse("mention.read", card);
+  expect(cards(reader)).toEqual([card]);
+  await accept("identity.deactivate", { id: reader.id });
+  expect(cards(reader)).toEqual([]);
+});
+
+test("a restart preserves the acknowledged notice and an unchanged mention produces no duplicate", async () => {
+  await prepareThread(["work.tasks", "discussion.read", "mention.read"]);
+  const note = { ...fileKey, body: "Review", mentions: [reader.id] };
+  await accept("comment.add", note);
+  await accept("mention.read", cards(reader)[0], { actor: reader });
+  kernel.space.close();
+  kernel = openKernel(join(dir, "space.db"), [work, knowledge, crm, erp, discussion]);
+  await accept("comment.edit", note);
+  expect(cards(reader)).toEqual([]);
+  expect(kernel.space.read().filter(e => e.type === "comment.mentioned")).toHaveLength(1);
+});
+
 test("comment text has a size limit on add and edit", async () => {
   await accept("task.create", { id: "test", definitionOfDone: "Reviewed" });
   const note = { item: "task:test", id: "note", body: "a".repeat(16385) };
@@ -192,9 +305,12 @@ test("mention push checks the recipient and current parent access at delivery", 
   expect(await driver.recall({ id: "reader" }, "mention")).toEqual([]);
   await accept("comment.edit", { ...note, mentions: [agent.id] });
   await accept("comment.edit", { ...note, mentions: ["reader", agent.id] });
+  await context.flush();
+  expect(seen).toEqual(["worker/first"]);
+  await accept("comment.add", { ...note, id: "fresh", mentions: ["reader", agent.id] });
   await accept("delegation.revoke", { agent: agent.id, principal: owner.id });
   await context.flush();
-  expect(seen).toEqual(["worker/first", "reader/first"]);
+  expect(seen).toEqual(["worker/first", "reader/fresh"]);
   await accept("comment.add", { ...note, id: "second", mentions: ["reader"] });
   await accept("page.setpermissions", { id: "guide", readRoles: [] });
   await context.flush();
