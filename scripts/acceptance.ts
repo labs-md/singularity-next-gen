@@ -78,6 +78,8 @@ try {
       parts.push(await measurePart(world.name + " over " + days + " days", () => populationPeriod(world, days, 100)));
     }
   }
+  const { contactAcceptance } = await import("../examples/event-services/rehearsal");
+  parts.push(await measurePart("Contact center", contactAcceptance));
   parts.push(await measurePart("Scenario fault coverage", faults));
   parts.push(await measurePart("Replay, what-if and compare", copies));
   parts.push(await measurePart("Shadow to live", async () => {

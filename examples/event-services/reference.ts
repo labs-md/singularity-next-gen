@@ -1,14 +1,13 @@
 import { canonicalJson, isObject } from "@singularity/kernel";
 import type { Check, Line } from "@singularity/sim";
 
-export const contactOutcome: Check = { name: "customer outcome", inspect(lines) {
+export const contactOutcome = (facts: Record<string, unknown>): Check => ( { name: "customer outcome", inspect(lines) {
   const inputs = lines.filter(l => l.kind === "action" && l.operation === "contact.receive");
   const messages = new Map<string, Record<string, unknown>>();
   for (const line of inputs) {
-    if (line.kind !== "action" || !isObject(line.input) || !isObject(line.input.input) || !isObject(line.input.input.values)) return ["Missing declared values"];
-    messages.set(String(line.input.input.message), line.input.input.values);
+    if (line.kind !== "action" || !isObject(line.input) || !isObject(line.input.input)) return ["Missing declared values"];
+    messages.set(String(line.input.input.message), facts);
   }
-  const facts = [...messages.values()][0];
   if (!facts) return ["Missing customer"];
   const events = lines.flatMap(l => l.kind === "event" ? [l.event] : []);
   const count = (type: string) => events.filter(e => e.type === type).length;
@@ -42,7 +41,7 @@ export const contactOutcome: Check = { name: "customer outcome", inspect(lines) 
   if (!reason && events.some(e => e.type === "contact.replied" && (!isObject(e.data) || e.data.kind !== "answer" ||
       !Array.isArray(e.data.sources) || e.data.sources[0]?.id !== "collection-guide"))) return ["Missing collection guidance"];
   return [];
-} };
+} });
 
 function observation(lines: readonly Line[], name: string) {
   const last = lines.findLast(l => l.kind === "result" && l.operation === name);

@@ -13,7 +13,7 @@ const assessment = object({ message: string, asked: flag });
 const latest = { ...key, ...assessment.properties, earlier: { type: "array", items: assessment } } as const;
 type Assessment = { message: string; asked: boolean };
 type Turn = Assessment & { earlier?: Assessment[] };
-const receive = { ...object({ ...key, channel: string, customer: string, message: string, text: string, values: { type: "json" } }), optional: ["values"] } as const;
+const receive = object({ ...key, channel: string, customer: string, message: string, text: string });
 const reply = { ...object({ ...latest, kind: { type: "enum", values: ["answer", "question", "handover", "closing"] },
   text: string, sources: { type: "array", items: object({ id: string, version: number }) } }), optional: ["sources", "earlier"] } as const;
 const escalation = { ...object({ ...latest, reason: { type: "enum", values: reasons } }), optional: ["earlier"] } as const;
@@ -33,7 +33,7 @@ const conversations: Projection<Map<string, Conversation>> = {
   init: () => new Map(),
   apply(state, event) {
     if (!["contact.received", "contact.replied", "contact.escalated", "contact.taken", "contact.returned", "contact.resolved"].includes(event.type)) return state;
-    const data = event.data as Conversation & Turn & { text: string; kind: string; reason: Reason; timeout?: boolean; values?: unknown };
+    const data = event.data as Conversation & Turn & { text: string; kind: string; reason: Reason; timeout?: boolean };
     const at = Date.parse(event.at);
     const previous = state.get(data.id);
     const row: Conversation = previous ? { ...previous } : { id: data.id, customer: data.customer, channel: data.channel,
@@ -42,7 +42,7 @@ const conversations: Projection<Map<string, Conversation>> = {
       if (row.state !== "with_person") row.state = "open";
       row.message = data.message;
       delete row.asked;
-      row.messages = [...row.messages, { direction: "in", message: data.message, at: event.at, customerData: { text: data.text, values: data.values ?? {} } }];
+      row.messages = [...row.messages, { direction: "in", message: data.message, at: event.at, customerData: { text: data.text } }];
     }
     if (event.type === "contact.replied" || (event.type === "contact.escalated" && !data.timeout)) {
       const assessments = new Map([...data.earlier ?? [], data].map(a => [a.message, a.asked]));
@@ -182,7 +182,7 @@ const module = defineModule({
     } },
     "contact.receive": { schema: receive, decide({ desk: { conversations }, crm }, { actor, input }) {
       if (actor.kind !== "connector") return refuse("Expected a channel connector.");
-      if (!input.channel.trim() || !input.message.trim() || !input.text.trim() || (input.values !== undefined && !isObject(input.values))) return refuse("Invalid message.");
+      if (!input.channel.trim() || !input.message.trim() || !input.text.trim()) return refuse("Invalid message.");
       if (crm.get(input.id)?.party !== input.customer) return refuse("Unknown customer conversation.");
       const row = conversations.get(input.id);
       if (row && row.channel !== input.channel) return refuse("Conversation belongs to another channel.");
@@ -193,7 +193,8 @@ const module = defineModule({
         if (other.id !== input.id || !isObject(prior.customerData) || prior.customerData.text !== input.text) return refuse("message_conflict");
         return { events: [] };
       }
-      return change("contact.received", input);
+      const { id, channel, customer, message, text } = input;
+      return change("contact.received", { id, channel, customer, message, text });
     } },
     "contact.reply": { schema: reply, border: true, decide({ desk: { conversations, policy, holds } }, { input, actor }) {
       const row = conversations.get(input.id);

@@ -2,7 +2,7 @@ import { defineModule, rebuild, type Projection } from "@singularity/kernel";
 import { erp, work } from "@singularity/modules";
 import { object, record, string } from "../../packages/modules/schema";
 
-export const prices = new Map([["light-kit", 2400], ["sound-kit", 3600]]);
+export const prices = new Map([["light-kit", 2400], ["sound-kit", 3600], ["stand-kit", 1800]]);
 const number = { type: "number" } as const;
 const inquiry = object({ id: string, unit: string, date: string, customer: string });
 const incoming = object({ ...inquiry.properties, text: string });
@@ -68,9 +68,10 @@ export const rental = defineModule({
       if (input.amount !== undefined && input.amount !== amount) return { refusal: "Proposed amount differs from the price list." };
       return record("quote.prepared", "quote:" + input.id, { id: input.id, amount });
     } },
-    "quote.send": { schema: byId, border: true, decide({ requests }, { input, expects }) {
+    "quote.send": { schema: { ...quote, optional: ["amount"] }, border: true, decide({ requests }, { input, expects }) {
       const request = requests.get(input.id);
       if (!request?.amount || request.sent || !expects["inquiry:" + input.id]) return { refusal: "Expected a current prepared quote." };
+      if (input.amount !== undefined && input.amount !== request.amount) return { refusal: "Quote differs from prepared amount." };
       const { id, unit, date, customer, amount } = request;
       return record("quote.sent", "quote:" + id, { id, unit, date, customer, amount });
     } },

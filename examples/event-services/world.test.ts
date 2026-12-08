@@ -54,7 +54,7 @@ test("the simulator detects a misclassified customer request", async () => {
   const { lines } = await run(world, scenarios.find(s => s.name === "contact-customer_asked")!);
   const changed = lines.map(l => l.kind === "event" && l.event.type === "contact.replied" && isObject(l.event.data)
     ? { ...l, event: { ...l.event, data: { ...l.event.data, asked: false } } } : l);
-  expect(contactOutcome.inspect(changed)).toContain("Incorrect person-request classification");
+  expect(contactOutcome({ asked: true }).inspect(changed)).toContain("Incorrect person-request classification");
 });
 
 test("dispatch requires the finished project task and its checklist proof", async () => {
