@@ -386,6 +386,12 @@ const escalated = { ...object({ ...escalation.properties, role: string, task: st
 function positiveInteger(value: number) {
   return Number.isSafeInteger(value) && value > 0;
 }
+// A conversation awaits its worker while the customer has written something no reply or escalation has answered and
+// no person has it. An agent reads and replies only then; a further handover notice is the one exception.
+function awaitsWorker(row: Conversation, kind?: string) {
+  return row.state === "open" && !row.holder && !row.needsPerson && (!row.handover || kind === "handover") &&
+    row.messages.some(m => m.direction === "in" && m.asked === undefined);
+}
 function availableTo(row: Conversation | undefined, actor: Actor): row is Conversation {
   return !!row && row.state !== "resolved" && (row.state !== "with_person" || row.holder === actor.id);
 }
@@ -593,6 +599,7 @@ const module = defineModule({
           !input.text.trim() || row.needsPerson || (row.handover && input.kind !== "handover")) {
         return refuse("Conversation unavailable for reply.");
       }
+      if (actor.kind === "agent" && !awaitsWorker(row, input.kind)) return refuse("Conversation is not awaiting this worker.");
       let text = input.text;
       if (text.includes("{checkout}")) {
         const open = [...paymentRequests.values()].filter(r => r.party === row.customer && r.remaining > 0);
@@ -724,6 +731,13 @@ module.routes.set("contact.reply", { ...replyRoute, run(space, command, approved
     }
   }
   const outcome = replyRoute.run(space, command, approved);
+  if (approved && "events" in outcome && !("held" in outcome)) {
+    // The person approved the preview they were shown; a different link at release needs a new approval.
+    const held = space.read({ stream: "gate:" + command.id }).find(e => e.type === "gate.held");
+    const shown = (held?.data as { display?: { text: string } } | undefined)?.display?.text;
+    const sent = (outcome.events.find(e => e.type === "contact.replied")?.data as { text?: string } | undefined)?.text;
+    if (shown !== undefined && sent !== shown) return refuse("The checkout link changed since approval was requested.");
+  }
   if ("held" in outcome && (command.input as { text: string }).text.includes("{checkout}")) {
     const { text } = outcome.events[0].data as { text: string };
     return { ...outcome, display: { text } };
@@ -840,8 +854,7 @@ queries.set("contact.report", { schema: object({}), permission: "contact.report"
 function agentMayRead(space: Space, actor: Actor, principal: string | null, id: string) {
   const settings = rebuild(space, policy);
   const row = rebuild(space, conversations).get(id);
-  if (!settings || row?.state !== "open" || row.holder || row.needsPerson || row.handover ||
-      !row.messages.some(m => m.direction === "in" && m.asked === undefined)) return false;
+  if (!settings || !row || !awaitsWorker(row)) return false;
   return mandatePermitsField(space, actor.id, principal, { seat: settings.seat, task: settings.task,
     type: "contact.reply", field: "id", value: id });
 }

@@ -220,7 +220,7 @@ export const erp = defineModule({
 const allRequests = erp.queries.get("erp.requests")!;
 for (const internal of ["erp.parties", "erp.tasks", "erp.deliveries"]) erp.queries.delete(internal);
 erp.queries.delete("erp.requests");
-erp.queries.set("erp.openrequests", { ...allRequests, permission: "erp.openrequests", run(space, input, actor, principal) {
+erp.queries.set("erp.openrequests", { ...allRequests, refuseAgents: true, permission: "erp.openrequests", run(space, input, actor, principal) {
   const rows = allRequests.run(space, input, actor, principal) as ReturnType<typeof requests.init>;
   return new Map([...rows].filter(([, row]) => row.remaining > 0));
 } });

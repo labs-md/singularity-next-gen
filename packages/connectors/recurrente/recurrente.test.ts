@@ -231,6 +231,7 @@ test("a delegated worker without a signed case cannot select a conversation", as
   expect(await view({ party: "other" })).not.toHaveProperty("value");
   expect(await view({ conversation: "case-customer", party: "other" })).not.toHaveProperty("value");
   expect(await operations(kernel).call("erp.partyopenrequests", { party: "other" }, caller)).not.toHaveProperty("value");
+  expect(await operations(kernel).call("erp.openrequests", {}, caller)).not.toHaveProperty("value");
 });
 
 test("party view includes only that party's outstanding requests", async () => {

@@ -224,7 +224,9 @@ The desk worker reads `contact.conversation`. Both this view and `erp.conversati
 conversation ID as their subject. Contact allows the agent holding the configured seat to read an open conversation
 with an unclassified inbound message while it awaits the worker. The configured task must be live. A pending handover,
 a conversation with a person, or resolution ends access. A reply classifies the pending messages and ends access until
-another inbound message awaits the worker.
+another inbound message awaits the worker. The same rule governs an agent's replies: an agent replies only to a
+conversation that awaits it, so it sends one reply per customer turn (a further handover notice is the one exception
+while a handover is pending) and can never reply into another customer's conversation that does not await it.
 
 The acting principal must have signed a current mandate on that seat with a positive-count `contact.reply` grant.
 Every condition on the reply's `id` must admit this conversation. A general grant covers all awaiting conversations.
@@ -233,15 +235,16 @@ delegation, approval and reply authority must remain current and a mandate inten
 
 Two customers awaiting the same worker are both readable by that identity. The worker driver isolates a model turn
 by supplying one conversation in the task and exposing only proposal tools. The model has no conversation lookup tool.
-Agents see only conversation IDs and party IDs in `crm.conversations`. The staff view `erp.partyopenrequests`
-refuses agent callers, including those delegated that query.
+Agents see only conversation IDs and party IDs in `crm.conversations`. The staff views `erp.partyopenrequests` and
+`erp.openrequests` refuse agent callers, including those delegated those queries.
 
 The ERP view resolves the party from that conversation. The deposit flow grants no ERP view. A reply containing
 `{checkout}` requires exactly one outstanding request for the conversation's customer and a link on that request.
 Contact substitutes its URL at decision time and checks the resulting text for another customer's checkout.
 For a held reply, `gate.held` includes the expanded preview in `display.text`. The person signs the command with
 the placeholder. On release Contact expands it again using the same customer's current request and link. Release
-fails if there is no longer exactly one open request with a link.
+fails if there is no longer exactly one open request with a link, or if the expanded text differs from the preview
+the person was shown.
 
 The other desk reads are `page.read` for shared playbook pages under page visibility rules and `context.boot` for
 the caller's permission-filtered boot card. The desk also receives `contact.reply`, `contact.resolve`,

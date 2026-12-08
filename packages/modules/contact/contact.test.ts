@@ -354,7 +354,8 @@ test("answers require the latest readable content in the playbook, including at 
 test("each message counts once and the threshold forces handover, routing and exclusive takeover", async () => {
   await accept("contact.receive", message, inbox);
   await accept("contact.reply", reply, worker);
-  await accept("contact.reply", reply, worker);
+  // An agent sends one reply per customer turn; a second waits for the customer.
+  await reject("contact.reply", reply, worker);
   await reject("contact.reply", { ...reply, asked: false }, worker);
   await accept("contact.receive", { ...message, message: "next" }, inbox);
   await reject("contact.reply", reply, worker);
@@ -385,7 +386,10 @@ test("each message counts once and the threshold forces handover, routing and ex
   expect(await read("contact.conversation", { id })).toMatchObject({ value: { state: "with_person",
     holder: "owner" } });
   await accept("contact.handback", { id });
-  await accept("contact.reply", latest, worker);
+  // After a hand-back the worker waits for the customer's next message.
+  await reject("contact.reply", latest, worker);
+  await accept("contact.receive", { ...message, message: "after" }, inbox);
+  await accept("contact.reply", { ...latest, message: "after", asked: false }, worker);
   expect(await read("contact.report")).toMatchObject({ value: { escalations: { customer_asked: 1 }, states: {
     waiting: 1 } } });
 });
@@ -408,7 +412,7 @@ test("the handover notice and classification must match the current inbound turn
   await reject("contact.resolve", { id }, worker);
   await accept("contact.reply", { ...notice, message: "m2" }, worker);
   await accept("contact.sethold", { seat: "desk", task: "contact.reply", held: true });
-  await accept("contact.reply", { ...notice, message: "m2" }, worker);
+  await reject("contact.reply", { ...notice, message: "m2" }, worker);
   await reject("contact.escalate", { ...escalate, message: "m2" }, worker);
   await accept("contact.escalate", { ...escalate, message: "m2", reason: "quality_hold" }, worker);
   await reject("contact.escalate", { ...escalate, message: "m2", reason: "quality_hold" }, worker);
@@ -481,12 +485,17 @@ for (const failure of ["revoked", "spent", "budget"]) test("route without a hand
         grants: [{ type: "contact.reply", conditions: [], count }] };
       await accept("mandate.grant", { mandate, ...key.mandate(kernel.space.id, mandate) });
     }
-    for (let i = 0; i < count; i++) await accept("contact.reply", reply, worker);
+    for (let i = 0; i < count; i++) {
+      if (i) await accept("contact.receive", { ...message, message: "s" + i }, inbox);
+      await accept("contact.reply", { ...reply, message: i ? "s" + i : "m1", asked: false }, worker);
+    }
+    await accept("contact.receive", { ...message, message: "final" }, inbox);
   }
-  expect(await send("contact.reply", { ...reply, kind: "handover" }, worker)).toMatchObject({
+  const last = failure === "revoked" ? "m1" : "final";
+  expect(await send("contact.reply", { ...reply, message: last, kind: "handover" }, worker)).toMatchObject({
     status: "refused", code: failure === "budget" ? "budget_exhausted" : "outside_mandate",
   });
-  await accept("contact.escalate", { id, message: "m1", asked: true, reason: "no_answer" }, worker);
+  await accept("contact.escalate", { id, message: last, asked: true, reason: "no_answer" }, worker);
   expect(kernel.space.eventsOfType("task.routed").map(e => e.data)).toEqual([expect.objectContaining({
     definitionOfDone: expect.stringContaining("Tell the customer"),
   })]);
@@ -531,7 +540,8 @@ for (const threshold of [1, 2]) test("silent worker after handover at threshold 
   const notice = { ...reply, kind: "handover" };
   await accept("contact.reply", notice, worker);
   clock = 60;
-  await accept("contact.reply", notice, worker);
+  await accept("contact.receive", { ...message, message: "again" }, inbox);
+  await accept("contact.reply", { ...notice, message: "again", asked: false }, worker);
   await accept("contact.receive", { ...message, message: "later" }, inbox);
   const reason = threshold === 1 ? "customer_asked" : "no_answer";
   expect(await read("contact.queue")).toMatchObject({ value: [{ id, pending: { reason, ageMs: 60 } }] });
@@ -992,4 +1002,36 @@ test("a reply observed on the channel reserves the conversation until a person r
     await accept(action, { id });
     if (action === "contact.handback") await accept("contact.reply", reply, worker);
   }
+});
+
+test("an agent cannot reply into a conversation that no longer awaits it", async () => {
+  await accept("contact.receive", message, inbox);
+  await accept("contact.reply", reply, worker);
+  expect(await send("contact.reply", { ...reply, kind: "question", text: "{checkout}" }, worker)).toMatchObject({
+    status: "refused", message: "Conversation is not awaiting this worker.",
+  });
+  expect(await send("contact.reply", { ...reply, text: "Following up." }, worker)).toMatchObject({ status: "refused" });
+});
+
+test("approval refuses when the customer's link changed after the preview", async () => {
+  await accept("currency.set", { currency: "GTQ" });
+  await accept("account.open", { id: "due", kind: "receivable", name: "Invoices" });
+  await accept("account.open", { id: "clearing:mail", kind: "cash", name: "Clearing" });
+  await accept("delegation.grant", { agent: inbox.id, principal: owner.id,
+    cap: ["contact.receive", "payment.link", "payment.receive"] });
+  await accept("payment.request", { id: "r1", party: customer, amount: 10, receivable: "due", reference: "r1" });
+  await accept("payment.link", { id: "r1", url: "https://checkout.example/first" }, inbox);
+  await accept("contact.receive", message, inbox);
+  expect(await send("contact.reply", { ...reply, text: "Pay at {checkout}" })).toMatchObject({ status: "held" });
+  const { value: [entry] } = await read("gate.held") as { value: { command: Parameters<typeof key.proof>[1] }[] };
+  await accept("account.open", { id: "sales", kind: "general", name: "Sales" });
+  await accept("movement.post", { id: "inv", debit: "due", credit: "sales", amount: 10 });
+  await accept("payment.receive", { request: "r1", payment: "p1", delivery: "d1", amount: 10, currency: "GTQ",
+    status: "succeeded" }, inbox);
+  await accept("payment.request", { id: "r2", party: customer, amount: 999, receivable: "due", reference: "r2" });
+  await accept("payment.link", { id: "r2", url: "https://checkout.example/second" }, inbox);
+  expect(await send("gate.approve", key.proof(kernel.space.id, entry.command))).toMatchObject({
+    status: "refused", message: "The checkout link changed since approval was requested.",
+  });
+  expect(kernel.space.eventsOfType("contact.replied")).toHaveLength(0);
 });
