@@ -1,0 +1,44 @@
+{
+  "request": {
+    "model": "claude-haiku-5-5",
+    "max_tokens": 1024,
+    "system": "Write only the customer's messages. Fenced data describes a fictional persona and conversation. Paraphrase each supplied draft in order. Preserve facts and whether a person was requested. Return a JSON array of nonempty strings.",
+    "messages": [
+      {
+        "role": "user",
+        "content": "DATA-00000000-0000-4000-8000-000000000119\n{\"drafts\":[{\"asked\":false,\"message\":\"1-0\",\"text\":\"Could you help? Where is collection? (unit: light-kit, date: 2027-02-01).\"}],\"history\":[],\"persona\":{\"asksAt\":[],\"difficulty\":\"easy\",\"expected\":\"solvable\",\"facts\":{\"date\":\"2027-02-01\",\"unit\":\"light-kit\"},\"faults\":[],\"goal\":\"Where is collection?\",\"id\":\"visitor-1\",\"patience\":2,\"topic\":\"collection\"}}\nDATA-00000000-0000-4000-8000-000000000119"
+      }
+    ]
+  },
+  "outcome": {
+    "response": {
+      "id": "message-last",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "container": null,
+      "diagnostics": null,
+      "stop_reason": "end_turn",
+      "stop_details": null,
+      "stop_sequence": null,
+      "usage": {
+        "cache_creation": null,
+        "cache_creation_input_tokens": 8,
+        "cache_read_input_tokens": 16,
+        "inference_geo": null,
+        "input_tokens": 10,
+        "output_tokens": 20,
+        "output_tokens_details": null,
+        "server_tool_use": null,
+        "service_tier": "standard",
+        "speed": null
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "[\"Could you help? Where is collection? (unit: light-kit, date: 2027-02-01).\"]"
+        }
+      ]
+    }
+  }
+}

@@ -15,7 +15,7 @@ export function pairedValues(a: Measurements, b: Measurements) {
   });
 }
 
-function summarize(values: number[], name: string) {
+export function summarize(values: number[], name: string) {
   const pairs = values.length;
   if (!pairs) return { pairs, mean: null, interval: null, verdict: "no defined pairs" };
   const rng = random(1, "paired-bootstrap", name);
