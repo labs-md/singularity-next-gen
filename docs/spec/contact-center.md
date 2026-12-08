@@ -225,8 +225,10 @@ conversation ID as their subject. Contact allows the agent holding the configure
 with an unclassified inbound message while it awaits the worker. The configured task must be live. A pending handover,
 a conversation with a person, or resolution ends access. A reply classifies the pending messages and ends access until
 another inbound message awaits the worker. The same rule governs an agent's replies: an agent replies only to a
-conversation that awaits it, so it sends one reply per customer turn (a further handover notice is the one exception
-while a handover is pending) and can never reply into another customer's conversation that does not await it.
+conversation that awaits it, so it sends one reply per customer turn and can never reply into another customer's
+conversation that does not await it. A pending handover does not await the worker: if the customer writes again, the
+deadline sweep routes the conversation to a person. A worker that proposes several replies in one turn has only its
+last one sent (the rehearsal applies this; a production worker loop must do the same).
 
 The acting principal must have signed a current mandate on that seat with a positive-count `contact.reply` grant.
 Every condition on the reply's `id` must admit this conversation. A general grant covers all awaiting conversations.

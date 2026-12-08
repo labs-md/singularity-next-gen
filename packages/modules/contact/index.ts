@@ -387,9 +387,10 @@ function positiveInteger(value: number) {
   return Number.isSafeInteger(value) && value > 0;
 }
 // A conversation awaits its worker while the customer has written something no reply or escalation has answered and
-// no person has it. An agent reads and replies only then; a further handover notice is the one exception.
-function awaitsWorker(row: Conversation, kind?: string) {
-  return row.state === "open" && !row.holder && !row.needsPerson && (!row.handover || kind === "handover") &&
+// no person has it. An agent reads and replies only then. A pending handover is not awaiting the worker: the deadline
+// sweep routes it to a person.
+function awaitsWorker(row: Conversation) {
+  return row.state === "open" && !row.holder && !row.needsPerson && !row.handover &&
     row.messages.some(m => m.direction === "in" && m.asked === undefined);
 }
 function availableTo(row: Conversation | undefined, actor: Actor): row is Conversation {
@@ -599,7 +600,10 @@ const module = defineModule({
           !input.text.trim() || row.needsPerson || (row.handover && input.kind !== "handover")) {
         return refuse("Conversation unavailable for reply.");
       }
-      if (actor.kind === "agent" && !awaitsWorker(row, input.kind)) return refuse("Conversation is not awaiting this worker.");
+      if (actor.kind === "agent" && !awaitsWorker(row)) return refuse("Conversation is not awaiting this worker.");
+      // Classify before expanding a link, so a refusal never says whether another conversation has one.
+      const requests = requestCount(row, input);
+      if (requests === undefined) return refuse("Classify every pending message consistently.");
       let text = input.text;
       if (text.includes("{checkout}")) {
         const open = [...paymentRequests.values()].filter(r => r.party === row.customer && r.remaining > 0);
@@ -609,8 +613,6 @@ const module = defineModule({
       if (mentionsForeignCheckout(text, row.customer, paymentRequests.values())) {
         return refuse("Payment link belongs to another customer.");
       }
-      const requests = requestCount(row, input);
-      if (requests === undefined) return refuse("Classify every pending message consistently.");
       if (input.kind !== "handover" && needsHandover(row, policy, holds, requests)) return refuse("Handover required.");
       return change("contact.replied", { ...input, text });
     } },

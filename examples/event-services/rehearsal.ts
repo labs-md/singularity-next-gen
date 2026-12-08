@@ -325,6 +325,9 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
             });
             return;
           }
+          // An agent sends one reply per customer turn: keep only the last reply a worker proposes.
+          const lastReply = proposals.findLastIndex(p => (p.type ?? task.type) === task.type);
+          proposals = proposals.filter((p, i) => (p.type ?? task.type) !== task.type || i === lastReply);
           for (const cmd of proposals) {
             const type = cmd.type ?? task.type;
             if ((!grants.includes(type) && type !== "contact.escalate") || !isObject(cmd.input) || cmd.input.id !== id) {

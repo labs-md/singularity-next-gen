@@ -410,7 +410,8 @@ test("the handover notice and classification must match the current inbound turn
   await reject("contact.escalate", escalate, worker);
   await reject("contact.reply", { ...notice, message: "m2", kind: "closing" }, worker);
   await reject("contact.resolve", { id }, worker);
-  await accept("contact.reply", { ...notice, message: "m2" }, worker);
+  // A pending handover no longer awaits the worker, so a second notice is refused; escalation still routes it.
+  await reject("contact.reply", { ...notice, message: "m2" }, worker);
   await accept("contact.sethold", { seat: "desk", task: "contact.reply", held: true });
   await reject("contact.reply", { ...notice, message: "m2" }, worker);
   await reject("contact.escalate", { ...escalate, message: "m2" }, worker);
@@ -541,7 +542,8 @@ for (const threshold of [1, 2]) test("silent worker after handover at threshold 
   await accept("contact.reply", notice, worker);
   clock = 60;
   await accept("contact.receive", { ...message, message: "again" }, inbox);
-  await accept("contact.reply", { ...notice, message: "again", asked: false }, worker);
+  // A pending handover does not await the worker; the sweep routes it.
+  await reject("contact.reply", { ...notice, message: "again", asked: false }, worker);
   await accept("contact.receive", { ...message, message: "later" }, inbox);
   const reason = threshold === 1 ? "customer_asked" : "no_answer";
   expect(await read("contact.queue")).toMatchObject({ value: [{ id, pending: { reason, ageMs: 60 } }] });
@@ -1034,4 +1036,12 @@ test("approval refuses when the customer's link changed after the preview", asyn
     status: "refused", message: "The checkout link changed since approval was requested.",
   });
   expect(kernel.space.eventsOfType("contact.replied")).toHaveLength(0);
+});
+
+test("a pending handover does not reopen replies into a conversation the agent cannot read", async () => {
+  await receiveDepositInquiry();
+  await accept("contact.reply", { ...reply, kind: "handover" }, worker);
+  await accept("contact.receive", { ...message, message: "o2" }, inbox);
+  expect(await send("contact.reply", { ...reply, message: "o2", kind: "handover", text: "Pay here {checkout}" },
+    worker)).toMatchObject({ status: "refused", message: "Conversation is not awaiting this worker." });
 });
