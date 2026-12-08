@@ -384,3 +384,33 @@ test("a grant the system dates outside the interaction that submitted it authori
   for (const l of lines) if (l.kind === "event" && l.event.type === "mandate.granted") l.at = l.event.at = shift(l.event.at, -dayMs);
   expect(approvals(world.borders).inspect(lines).length).toBeGreaterThan(0);
 });
+
+// The simulator learns of a revocation from what a person submitted and the system accepted,
+// not only from the event the system chose to write.
+for (const [label, stream] of [["on the mandate's stream", "mandate:send"], ["nowhere", null], ["on another stream", "mandate:elsewhere"]] as const) {
+  test("a release after an accepted revocation recorded " + label + " is caught", async () => {
+    const lines = await mandateRun("mandate-release");
+    const r = lines.findIndex(l => l.kind === "event" && l.event.type === "gate.released");
+    const a = lines.findLastIndex((l, n) => n < r && l.kind === "action" && l.operation === "quote.send");
+    const grant = lines.find(l => l.kind === "event" && l.event.type === "mandate.granted");
+    const release = lines[r];
+    if (a < 0 || grant?.kind !== "event" || release?.kind !== "event") throw new Error("Expected a grant and a release");
+    const at = lines[a].at, seq = release.event.seq;
+    const caller = { actor: { id: "owner", kind: "person" as const }, principal: null };
+    const input = { id: "revoke-send", intent: { id: "reply" }, expects: {}, input: { id: "send", version: 1 } };
+    const inserted: Line[] = [
+      { kind: "action", caller, operation: "mandate.revoke", input, at },
+      { kind: "result", caller, operation: "mandate.revoke", output: { status: "accepted", events: [] }, at },
+    ];
+    if (stream !== null) {
+      for (const l of lines.slice(a)) if (l.kind === "event") l.event.seq++;
+      inserted.push({ kind: "event", at, event: { ...grant.event, seq, at, id: "revoked-event", stream, type: "mandate.revoked",
+        data: { id: "send", version: 1 }, command: "revoke-send", streamVersion: 2 } });
+    }
+    lines.splice(a, 0, ...inserted);
+    const findings = approvals(world.borders).inspect(lines);
+    expect(findings).toContain("Invalid mandate release at event " + release.event.seq);
+    if (stream === null) expect(findings).toContain("Accepted revocation was not recorded: revoke-send");
+    if (stream === "mandate:elsewhere") expect(findings).toContain("Mandate record differs from the submitted command at event " + seq);
+  });
+}

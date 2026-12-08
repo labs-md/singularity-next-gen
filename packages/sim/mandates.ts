@@ -21,6 +21,9 @@ export function mandateReleases(lines: readonly Line[]) {
   const observedGrants = new Set<Event>();
   const completed = new Map<string, Command>();
   const spent = new Map<string, { count: number; sum: number }>();
+  // Revocations the simulator saw a person submit and the system accept. They end the mandate
+  // whatever the system recorded.
+  const revoked = new Set<string>();
   let action: Action | undefined, events: Event[] = [], status: unknown, answered: string | undefined;
   // The system writes the time on its own events. The simulator believes it only inside the
   // interval its own clock measured around the interaction, so a backdated or postdated release
@@ -39,7 +42,8 @@ export function mandateReleases(lines: readonly Line[]) {
     const records = (stream: string, seq = e.seq) => history.filter(h => h.seq < seq && h.stream === stream && h.spaceId === e.spaceId);
     const last = (stream: string, seq?: number) => records(stream, seq).at(-1);
     const grant = last("mandate:" + d.id);
-    if (!grant || !observedGrants.has(grant) || grant.type !== "mandate.granted" || grant.actor.kind !== "person" || grant.actor.id !== c.principal) return false;
+    if (!grant || !observedGrants.has(grant) || grant.type !== "mandate.granted" || grant.actor.kind !== "person" || grant.actor.id !== c.principal ||
+        revoked.has(JSON.stringify([e.spaceId, d.id, d.version]))) return false;
     // A release cannot be dated before the mandate it rests on, or before anything already recorded.
     if (e.at !== new Date(Date.parse(e.at)).toISOString() || history.some(h => h.spaceId === e.spaceId && Date.parse(h.at) > Date.parse(e.at))) return false;
     const { mandate: m, device, signature, publicKey, delegation } = grant.data as {
@@ -88,7 +92,7 @@ export function mandateReleases(lines: readonly Line[]) {
       return typeof v === "number" && typeof condition.value === "number" &&
         ((condition.op === "lte" && v <= condition.value) || (condition.op === "gte" && v >= condition.value));
     })) return false;
-    const bucket = JSON.stringify([e.spaceId, m.id, m.version, c.type, e.at.slice(0,10)]);
+    const bucket = JSON.stringify([e.spaceId, m.id, c.type, e.at.slice(0,10)]);
     const used = spent.get(bucket) ?? { count: 0, sum: 0 };
     const amount = g.sum ? field(c.input, g.sum.path) : 0;
     if (typeof amount !== "number" || !Number.isSafeInteger(amount) || amount < 0 || amount !== d.amount ||
@@ -102,10 +106,20 @@ export function mandateReleases(lines: readonly Line[]) {
     const sent = submitted(action);
     if (action.operation === "mandate.grant" || action.operation === "mandate.revoke") {
       const granting = action.operation === "mandate.grant";
+      const input = sent.input as { id?: unknown; version?: unknown; mandate?: { id?: unknown; version?: unknown } };
+      const target = granting ? input?.mandate : input;
+      const stream = "mandate:" + String(target?.id);
+      const key = (spaceId: string) => JSON.stringify([spaceId, target?.id, target?.version]);
+      if (!granting && status === "accepted" && sent.actor.kind === "person") {
+        // An accepted revocation with nothing recorded is honest only as the retry of one already seen.
+        const spaces = new Set([...history, ...events].flatMap(h => h.spaceId ? [h.spaceId] : []));
+        if (!events.length && ![...spaces].some(s => revoked.has(key(s)))) findings.push("Accepted revocation was not recorded: " + sent.id);
+        for (const s of spaces) revoked.add(key(s));
+      }
       for (const event of events) {
         const d = event.data;
         const expected = granting && isObject(d) ? { mandate: d.mandate, device: d.device, signature: d.signature } : d;
-        if (events.length === 1 && status === "accepted" && event.type === (granting ? "mandate.granted" : "mandate.revoked") &&
+        if (events.length === 1 && status === "accepted" && event.type === (granting ? "mandate.granted" : "mandate.revoked") && event.stream === stream &&
             sent.actor.kind === "person" && (sent.principal === null || sent.principal === sent.actor.id) &&
             event.command === sent.id && equal(event.actor, sent.actor) && event.principal === sent.principal && equal(expected, sent.input) &&
             inWindow(event)) {
@@ -139,6 +153,9 @@ export function mandateReleases(lines: readonly Line[]) {
       if (action) events.push(l.event);
       else {
         if (l.historical && l.event.type === "mandate.granted") observedGrants.add(l.event);
+        if (l.historical && l.event.type === "mandate.revoked" && isObject(l.event.data)) {
+          revoked.add(JSON.stringify([l.event.spaceId, l.event.data.id, l.event.data.version]));
+        }
         if (l.event.type === "gate.released") {
           try { if (!l.historical || !check(l.event)) findings.push("Invalid historical mandate release"); }
           catch { findings.push("Invalid historical mandate release"); }

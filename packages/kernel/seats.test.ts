@@ -516,3 +516,31 @@ test("signed scope, version, UTC limits and revocation govern releases", async (
   await send("intent.retire", { id: "i" });
   expect(await change(11, worker)).toHaveProperty("code", "intent_inactive");
 });
+
+test("a new version shares the day's limits, and any permitted person can revoke", async () => {
+  const { personKey } = await import("../sim/keys");
+  const key = personKey(1, "owner");
+  const mandate = { id: "m", version: 1, seat: "desk", intents: ["i"], expiresAt: "1970-01-03T00:00:00.000Z",
+    grants: [{ type: selection.task, conditions: [{ path: [], op: "lte", value: 13 }], count: 1 }] };
+  const grant = (content = mandate) => ({ mandate: content, ...key.mandate("space", content) });
+  await shadow({ activation: "report" });
+  await send("seat.activate", { ...selection, report: { address: "report:a", sha256: "a".repeat(64) } });
+  await send("identity.registerkey", key.registration);
+  expect(await send("mandate.grant", grant())).toHaveProperty("status", "accepted");
+  expect(await change(11, worker)).toHaveProperty("status", "accepted");
+  expect(await change(11, worker)).toHaveProperty("status", "held");
+  expect(await send("mandate.grant", grant({ ...mandate, version: 2 }))).toHaveProperty("status", "accepted");
+  expect(await change(11, worker)).toHaveProperty("status", "held");
+  const { mandateUsage } = await import("./index");
+  expect(mandateUsage(kernel.space)).toMatchObject([{ id: "m", version: 2, count: 1 }]);
+  expect(await send("mandate.grant", grant({ ...mandate, version: 3, grants: [{ ...mandate.grants[0], count: 2 }] }))).toHaveProperty("status", "accepted");
+  expect(await change(11, worker)).toHaveProperty("status", "accepted");
+  await send("identity.register", { id: "backup", kind: "person" });
+  await send("identity.assign", { id: "backup", roles: ["owner"] });
+  const backup = { id: "backup", kind: "person" } as const;
+  expect(await send("mandate.grant", { mandate: { ...mandate, version: 4 }, ...key.mandate("space", { ...mandate, version: 4 }) }, backup))
+    .toHaveProperty("code", "outside_role");
+  expect(await send("mandate.revoke", { id: "m", version: 3 }, backup)).toHaveProperty("status", "accepted");
+  day++;
+  expect(await change(11, worker)).toHaveProperty("status", "held");
+});

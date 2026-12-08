@@ -54,7 +54,9 @@ export function manageMandate(space: Space, command: Command, intentVersion: num
   const history = space.read({ stream });
   const last = history.findLast(e => e.type === "mandate.granted");
   const previous = (last?.data as Stored | undefined)?.mandate.version ?? 0;
-  if (last && last.actor.id !== actor.id) return denied("Only the signer can change this mandate.");
+  // Revoking only removes authority, so any person permitted to revoke may do it. Replacing a
+  // mandate stays with its signer.
+  if (!revoke && last && last.actor.id !== actor.id) return denied("Only the signer can change this mandate.");
   if (version !== previous + (revoke ? 0 : 1)) return { status: "refused", code: "stale", message: "Unexpected mandate version." };
   function record(type: string, data: unknown): CommandResult {
     return { status: "accepted", events: [space.append({ stream, type, data, v: 1, actor, principal: command.principal,
@@ -81,11 +83,13 @@ export function manageMandate(space: Space, command: Command, intentVersion: num
     return { status: "refused", code: "approval_invalid", message: "Expected the signer's device signature." };
   return record("mandate.granted", { ...proof, publicKey: key.publicKey, delegation: delegation.version });
 }
+// A day's limits are shared by every version of a mandate: signing a new version the same day
+// never adds to what was already used.
 function usage(space: Space, m: Mandate, type: string, day: string) {
   let count = 0, sum = 0;
   for (const e of space.eventsOfType("gate.released")) {
     const r = e.data as Release;
-    if (r.id === m.id && r.version === m.version && r.command.type === type && e.at.startsWith(day)) {
+    if (r.id === m.id && r.command.type === type && e.at.startsWith(day)) {
       count++; sum += r.amount;
     }
   }
@@ -93,7 +97,8 @@ function usage(space: Space, m: Mandate, type: string, day: string) {
 }
 export function mandateUsage(space: Space) {
   const day = space.now().toISOString().slice(0, 10);
-  return space.eventsOfType("mandate.granted").flatMap(e => {
+  const current = new Map(space.eventsOfType("mandate.granted").map(e => [(e.data as Stored).mandate.id, e]));
+  return [...current.values()].flatMap(e => {
     const { mandate: m } = e.data as Stored;
     return m.grants.map(g => ({ id: m.id, version: m.version, type: g.type, day, countLimit: g.count,
       sumLimit: g.sum?.max ?? null, ...usage(space, m, g.type, day) }));
