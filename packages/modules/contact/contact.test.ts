@@ -382,3 +382,9 @@ test("a misconfigured schedule warns once and still hands customers to a person"
     expect.stringContaining("should be shorter than handoverMs")]);
   await stop();
 });
+test("legacy contact events upcast to the same value-free shape as new messages", async () => {
+  const old = kernel.space.catalog.latest("contact.received", 1, { ...message, values: { secret: true } });
+  expect(old).toEqual({ v: 2, data: message });
+  await accept("contact.receive", message, inbox);
+  expect(kernel.space.eventsOfType("contact.received")).toMatchObject([old]);
+});

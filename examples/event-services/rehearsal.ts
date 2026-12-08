@@ -347,7 +347,7 @@ export async function rehearse(p: Persona, options: RunOptions = {}) {
   });
   if (!result.report.passed)
     throw new Error(id + ": " + JSON.stringify(result.report.checks.filter((c) => c.findings.length)));
-  return result;
+  return { ...result, score: metrics.count };
 }
 
 export async function cohort(cases = personas, options: RunOptions = {}) {

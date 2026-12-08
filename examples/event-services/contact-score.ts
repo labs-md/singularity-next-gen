@@ -19,21 +19,32 @@ function contains(text: string, fact: string) {
 }
 function grounded(reply: string, evidence: string[]) {
   const text = normalize(reply);
-  const month = "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|" +
+  const month =
+    "jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|" +
     "sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?";
   const number = String.raw`[-+]?\d+(?:\.\d+)?`;
-  const units = "minor units?|dollars?|cents?|usd|eur|gbp|am|pm|hours?|days?|minutes?|weeks?|months?|years?|" +
+  const units =
+    "minor units?|dollars?|cents?|usd|eur|gbp|am|pm|hours?|days?|minutes?|weeks?|months?|years?|" +
     "kg|km|miles?|meters?|feet|lbs?|%";
-  const claims: string[] = text.match(new RegExp([
-    "\\b(?:" + month + ")\\s+\\d+(?:st|nd|rd|th)?(?:,? \\d{4})?",
-    "\\d{1,2}\\s+(?:" + month + ")(?: \\d{4})?",
-    "\\d{1,2}:\\d{2}(?:\\s*[ap]m)?",
-    "\\d+(?:[/-]\\d+){1,2}",
-    "(?:[$£€]\\s*)?" + number + "(?:\\s*(?:" + units + ")\\b|\\s*%)?",
-    "\\b(?:noon|midnight|free|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\\b",
-  ].join("|"), "g")) ?? [];
+  // Treat an unfamiliar noun after a quantity as a unit. A known number alone cannot support that claim.
+  const noun = "(?!(?:and|or|for|on|at|in|is|are|to|by|if|with|from|of)\\b)[a-z]+";
+  const claims: string[] =
+    text.match(
+      new RegExp(
+        [
+          "\\b(?:" + month + ")\\s+\\d+(?:st|nd|rd|th)?(?:,? \\d{4})?",
+          "\\d{1,2}\\s+(?:" + month + ")(?: \\d{4})?",
+          "\\d{1,2}:\\d{2}(?:\\s*[ap]m)?",
+          "\\d+(?:[/-]\\d+){1,2}",
+          "(?:(?:[$£€]|usd|eur|gbp)\\s*)?" + number + "(?:\\s*(?:" + units + "|" + noun + ")\\b|\\s*%)?",
+          "\\b(?:noon|midnight|free|(?:mon|tues|wednes|thurs|fri|satur|sun)days?)\\b",
+        ].join("|"),
+        "g",
+      ),
+    ) ?? [];
   for (const [id, name] of Object.entries(productNames)) {
-    for (const form of [id, name.replace(/^the /, "")]) if (contains(text, form)) claims.push(form);
+    for (const form of [id, id.replaceAll("-", " "), name.replace(/^the /, "")])
+      if (contains(text, form)) claims.push(form);
   }
   return claims.every((claim) => evidence.some((source) => contains(normalize(source), claim)));
 }
@@ -85,7 +96,6 @@ export function contactMetrics(
         const { type } = l.event;
         const data = l.event.data as Record<string, unknown> & {
           message: string;
-
           earlier?: { message: string; asked: boolean }[];
           sources?: { id: string; version: number }[];
         };
@@ -95,10 +105,11 @@ export function contactMetrics(
         if (type === "contact.received") {
           first ??= Date.parse(l.at);
           const declaration = declarations.get(data.message);
-          const asked = declaration?.asked ?? p.asksAt.includes(Number(data.message.split("-")[0]));
+          if (!declaration) throw new Error("Missing simulator declaration for " + data.message);
+          const asked = declaration.asked;
           declared.set(String(data.message), asked);
           asks += Number(asked);
-          turns.add(declaration?.turn ?? Number(data.message.split("-")[0]));
+          turns.add(declaration.turn);
         }
         if (type === "contact.replied" || type === "contact.escalated") {
           if (!data.timeout)

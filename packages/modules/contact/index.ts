@@ -14,6 +14,13 @@ const latest = { ...key, ...assessment.properties, earlier: { type: "array", ite
 type Assessment = { message: string; asked: boolean };
 type Turn = Assessment & { earlier?: Assessment[] };
 const receive = object({ ...key, channel: string, customer: string, message: string, text: string });
+// Retain the historical schema so existing logs still validate before projection.
+const legacyReceive = { ...object({ ...receive.properties, values: { type: "json" } }), optional: ["values"] } as const;
+function upgradeReceived(data: unknown) {
+  if (!isObject(data)) throw new Error("Invalid historical contact message");
+  const { id, channel, customer, message, text } = data;
+  return { id, channel, customer, message, text };
+}
 const reply = { ...object({ ...latest, kind: { type: "enum", values: ["answer", "question", "handover", "closing"] },
   text: string, sources: { type: "array", items: object({ id: string, version: number }) } }), optional: ["sources", "earlier"] } as const;
 const escalation = { ...object({ ...latest, reason: { type: "enum", values: reasons } }), optional: ["earlier"] } as const;
@@ -162,7 +169,8 @@ const module = defineModule({
   name: "contact", projections: { desk, crm: crm.projections.conversations, tasks: work.projections.tasks, assignments: work.projections.assignments },
   events: {
     "contact.configured": [{ v: 1, schema: config }, { v: 2, schema: settingsSchema, upcast: data => ({ ...data as Config, threshold: Math.min((data as Config).threshold, 2), handoverMs: defaultHandoverMs }) }], "contact.holdset": { v: 1, schema: hold },
-    "contact.received": { v: 1, schema: receive }, "contact.replied": { v: 1, schema: reply },
+    "contact.received": [{ v: 1, schema: legacyReceive }, { v: 2, schema: receive, upcast: upgradeReceived }],
+    "contact.replied": { v: 1, schema: reply },
     "contact.escalated": [{ v: 1, schema: escalated }, { v: 2, schema: { ...object({ ...escalated.properties, timeout: flag }), optional: ["earlier", "timeout", "message", "asked"] }, upcast: data => data }],
     "task.routed": { v: 1, schema: object({ id: string, role: string, item: string, definitionOfDone: string }) },
     "contact.taken": { v: 1, schema: object(key) }, "contact.returned": { v: 1, schema: object(key) },
@@ -194,7 +202,7 @@ const module = defineModule({
         return { events: [] };
       }
       const { id, channel, customer, message, text } = input;
-      return change("contact.received", { id, channel, customer, message, text });
+      return { events: [{ type: "contact.received", stream: "contact:" + id, v: 2, data: { id, channel, customer, message, text } }] };
     } },
     "contact.reply": { schema: reply, border: true, decide({ desk: { conversations, policy, holds } }, { input, actor }) {
       const row = conversations.get(input.id);

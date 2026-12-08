@@ -111,3 +111,14 @@ test("worker exceptions and unknown quote products route a task", async () => {
   const missing = await rehearse({ ...quote, details: "an unlisted item" });
   expect(missing.counts).toMatchObject({ no_answer: 1, kept: 0 });
 });
+test("a worker crash on the second request still routes customer_asked", async () => {
+  const p = personas.find((p) => p.expected === "customer_asked");
+  if (!p) throw new Error("Missing repeated request persona");
+  const result = await rehearse(p, {
+    worker: (pages, grants) => async (task, card) => {
+      if (task.input.asks) throw new Error("failed during handover");
+      return referenceWorker(pages, grants)(task, card);
+    },
+  });
+  expect(result.counts).toMatchObject({ workerErrors: 1, customer_asked: 1, escalated: 1, kept: 0 });
+});
