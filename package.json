@@ -17,7 +17,8 @@
     "typecheck": "bun --bun tsc --noEmit",
     "acceptance": "bun scripts/acceptance.ts",
     "test": "bun test ./packages ./examples ./scripts/acceptance-report.test.ts",
-    "verify": "bun run typecheck && bun run test && bun run sim regress --world event-services && bun run sim regress --world personal-training --out sim-output/regress-studio && bash scripts/check-public.sh"
+    "verify": "bun run typecheck && bun run test && bun run sim regress --world event-services && bun run sim regress --world personal-training --out sim-output/regress-studio && bash scripts/check-public.sh",
+    "prototype:app": "bun prototype/server.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",
