@@ -11,7 +11,7 @@ import { contactGrader, graderActor, graderCap, liveGraderWarnings } from "../..
 import { qualityDefaults, ruleGrade } from "./quality";
 import { deadlineActor, deadlineCap } from "./deadline";
 import { personKey } from "../../sim/keys";
-import { contact, crm, discussion, knowledge, work } from "../index";
+import { contact, crm, erp, discussion, knowledge, work } from "../index";
 
 const owner: Actor = { id: "owner", kind: "person" };
 const worker: Actor = { id: "worker", kind: "agent" };
@@ -40,7 +40,7 @@ function read(name: string, input = {}, actor = owner) {
 }
 beforeEach(async () => {
   seq = clock = 0;
-  kernel = openKernel(":memory:", [contact, crm, work, discussion, knowledge], { clock: () => new Date(clock) });
+  kernel = openKernel(":memory:", [contact, crm, erp, work, discussion, knowledge], { clock: () => new Date(clock) });
   kernel.bootstrap(owner.id);
   await accept("intent.set", { id: "help", goal: "Answer customers", why: "Help", check: "Review replies",
     owner: "owner", whatWouldChange: "New topics" });
@@ -64,6 +64,20 @@ beforeEach(async () => {
   await accept("conversation.open", { id, party: customer });
 });
 afterEach(() => kernel.space.close());
+
+test("even a mandated reply refuses another party's checkout link", async () => {
+  await accept("currency.set", { currency: "GTQ" });
+  await accept("party.create", { id: "other", kind: "person", name: "Other" });
+  await accept("account.open", { id: "due", kind: "receivable", name: "Invoices" });
+  await accept("delegation.grant", { agent: inbox.id, principal: owner.id, cap: ["payment.link", "contact.receive"] });
+  for (const party of [customer, "other"]) {
+    await accept("payment.request", { id: party, party, amount: 10, receivable: "due", reference: party });
+    await accept("payment.link", { id: party, url: "https://checkout.example/" + party }, inbox);
+  }
+  await accept("contact.receive", message, inbox);
+  await reject("contact.reply", { ...reply, text: "Pay at https://checkout.example/other today." }, worker);
+  await accept("contact.reply", { ...reply, text: "Pay at https://checkout.example/" + customer }, worker);
+});
 
 test("scheduled checks route a silent conversation and drain before shutdown", async () => {
   await accept("contact.configure", { ...policy, handoverMs: 25 });

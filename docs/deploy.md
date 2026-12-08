@@ -176,12 +176,19 @@ their paths in the service environment. Restart the service after changing them.
    active. The driver reads the configured identity from the space and rechecks delegation for each operation.
 3. Register the public HTTPS endpoint `/connectors/recurrente/webhook` in that Sandbox's webhook dashboard. Select
    `intent.succeeded` and `intent.failed`. Forward POST bodies and Svix headers unchanged. Synchronize the server clock.
-4. Open a `payment.request` above the provider minimum (GTQ 5 or USD 1). Read its URL from `erp.openrequests`.
+4. Open a `payment.request` at or above Recurrente’s minimum (GTQ 5 or USD 1). Read its URL from `erp.openrequests`.
    Use Recurrente's test cards **only in its Sandbox** to exercise a success and a decline. Confirm the success posts
    one clearing movement, a replay posts none, and an excess or foreign-currency payment appears in the owner task list.
    Confirm the contact worker sends the recorded URL only under its reply mandate. Treat links and backups as customer data.
 5. After the Sandbox check, configure the live account's own credentials and webhook registration. Verify the live
    endpoint signing secret and the opening ledger balances before enabling customer traffic.
+
+The rental example authorizes one reply to the deposit inquiry. The worker reads the customer's open requests
+through `erp.partyopenrequests`. The reply has no amount limit because it only sends an existing link. The
+steward sets the 1,200-minor-unit deposit on the request, and the worker cannot create or change that amount.
+
+Checkout creation errors in the HTTP 400–499 range, except 409 and 429, immediately route the open request to
+the owner. Check the amount and the provider configuration before arranging a replacement.
 
 A restart reuses the recorded link. Before the link is recorded, the connector retries the original checkout body
 and request id within the provider's 24-hour idempotency window. If that window expires with the outcome unknown,

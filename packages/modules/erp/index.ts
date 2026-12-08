@@ -1,8 +1,9 @@
-import { defineModule, type Projection } from "@singularity/kernel";
+import { defineModule, rebuild, type Projection } from "@singularity/kernel";
 import { crm } from "../crm";
 import { work } from "../work";
 import {
   currency, currencyInput, deliveries, linkInput, receiptEvent, receiptInput, received, requestInput, requests,
+  samePaymentTerms, type Receipt,
 } from "./payments";
 import { isPointer } from "../reference";
 import { entries } from "../entries";
@@ -97,10 +98,15 @@ function checkPosting({ ledger, movements }: Books, input: Movement) {
 }
 
 
-function reviewTask(tasks: ReadonlyMap<string, unknown>, item: string, definitionOfDone: string) {
-  let id = item;
+function reviewTask(tasks: ReadonlyMap<string, unknown>, item: string, definitionOfDone: string, id = item) {
   while (tasks.has(id)) id += "-review";
   return record("payment.reviewrouted", "task:" + id, { id, role: "owner", item, definitionOfDone });
+}
+
+function unmatched(tasks: ReadonlyMap<string, unknown>, stream: string, receipt: Receipt) {
+  const review = reviewTask(tasks, stream, "Reconcile the unmatched payment with the provider and the receivable.",
+    "payment-review-" + receipt.provider + "-" + receipt.payment);
+  return { events: [...record("payment.unmatched", stream, receipt).events, ...review.events] };
 }
 
 export const erp = defineModule({
@@ -160,20 +166,24 @@ export const erp = defineModule({
           !Number.isSafeInteger(input.amount)) return { refusal: "Invalid payment notification." };
       const key = JSON.stringify([actor.id, input.payment]);
       if (state.deliveries.has(JSON.stringify([actor.id, input.delivery]))) return { events: [] };
-      if (state.received.has(key)) return record("payment.redelivered", "payment:" + key,
-        { provider: actor.id, payment: input.payment, delivery: input.delivery });
       const data = { ...input, provider: actor.id };
       const stream = "payment:" + key;
       const row = state.requests.get(input.request);
-      if (input.status === "failed" && row) return record("payment.failed", stream, data);
+      const previous = state.received.get(key);
+      if (previous) {
+        if (!samePaymentTerms(previous, data)) return unmatched(state.tasks, stream, data);
+        if (previous.status === input.status) return record("payment.redelivered", stream,
+          { provider: actor.id, payment: input.payment, delivery: input.delivery });
+        if (previous.status === "succeeded") return unmatched(state.tasks, stream, data);
+      }
+      if (input.status === "failed") return record("payment.failed", row ? "payment-request:" + row.id : stream, data);
       const posting = { id: stream, debit: "clearing:" + actor.id, credit: row?.receivable ?? "", amount: input.amount };
       if (input.status === "succeeded" && row && input.currency === state.currency && input.amount <= row.remaining &&
           state.ledger.accounts.get(posting.debit)?.kind === "cash" && !checkPosting(state, posting)) {
         return { events: [...record("payment.received", stream, data).events,
           ...record("movement.posted", "movement:" + stream, posting).events] };
       }
-      return { events: [...record("payment.unmatched", stream, data).events, ...reviewTask(state.tasks, stream,
-        "Reconcile the unmatched payment with the provider and the receivable.").events] };
+      return unmatched(state.tasks, stream, data);
     } },
     "account.open": { schema: account, decide({ ledger }, { input }) {
       if (!input.id.trim() || ledger.accounts.has(input.id)) return { refusal: "Expected a new account id." };
@@ -200,7 +210,8 @@ export const erp = defineModule({
   },
 });
 
-// Expose only outstanding requests through the public view. Retain settled ids for duplicate checks.
+// defineModule publishes a query for every projection. Hide decision-only inputs and replace the raw request
+// map with open-request views. Decisions still need settled requests for replay and ownership checks.
 const allRequests = erp.queries.get("erp.requests")!;
 for (const internal of ["erp.parties", "erp.tasks", "erp.deliveries"]) erp.queries.delete(internal);
 erp.queries.delete("erp.requests");
@@ -208,3 +219,7 @@ erp.queries.set("erp.openrequests", { ...allRequests, permission: "erp.openreque
   const rows = allRequests.run(space, input, actor, principal) as ReturnType<typeof requests.init>;
   return new Map([...rows].filter(([, row]) => row.remaining > 0));
 } });
+erp.queries.set("erp.partyopenrequests", { permission: "erp.partyopenrequests", schema: object({ party: string }),
+  outputSchema: { type: "object" }, run(space, { party }) {
+    return new Map([...rebuild(space, requests)].filter(([, row]) => row.party === party && row.remaining > 0));
+  } });

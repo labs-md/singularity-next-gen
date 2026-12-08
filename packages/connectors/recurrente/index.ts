@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { isObject } from "@singularity/kernel";
-import type { Checkout, Notification } from "../payment";
+import { PermanentCheckoutError, type Checkout, type Notification } from "../payment";
 
 export interface Config { base: string; secret: string; signing: string }
 export function recurrenteDriver(config: Config, call = fetch, now = Date.now) {
@@ -15,6 +15,8 @@ export function recurrenteDriver(config: Config, call = fetch, now = Date.now) {
     const response = await call(base.href.replace(/\/$/, "") + path, { ...init, redirect: "error",
       signal: AbortSignal.timeout(15000), headers: { "X-SECRET-KEY": config.secret, ...init.headers } });
     if (init.method === undefined && response.status === 404) return {};
+    if (init.method === "POST" && response.status >= 400 && response.status < 500 &&
+        response.status !== 409 && response.status !== 429) throw new PermanentCheckoutError("Checkout rejected.");
     if (!response.ok) throw new Error("Checkout API unavailable.");
     return response.json();
   }

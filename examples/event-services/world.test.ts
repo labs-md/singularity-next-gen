@@ -25,6 +25,20 @@ for (const name of Object.keys(faultCoverage)) {
   });
 }
 
+test("the deposit worker reads one party's requests and has one reply for the deposit message", async () => {
+  const { lines } = await run(world, scenarios.find(s => s.name === "deposit-link")!);
+  const reads = lines.filter(l => l.kind === "action" && l.caller.actor.id === "contact-worker");
+  expect(reads).toContainEqual(expect.objectContaining({
+    operation: "erp.partyopenrequests", input: { party: "party-request-a" },
+  }));
+  expect(reads.some(l => l.kind === "action" && l.operation === "erp.openrequests")).toBe(false);
+  const grant = lines.find(l => l.kind === "event" && l.event.type === "mandate.granted" &&
+    l.event.stream === "mandate:help-desk");
+  expect(grant).toMatchObject({ event: { data: { mandate: { grants: [{ type: "contact.reply", count: 1,
+    conditions: [{ path: ["id"], op: "eq", value: "request-a" }, { path: ["message"], op: "eq", value: "deposit" }],
+  }] } } } });
+});
+
 test("only the steward handling the scripted inquiry stays silent", async () => {
   const scenario = scenarios.find(s => s.name === "workerSilent")!;
   const result = await run(world, scenario, 7);

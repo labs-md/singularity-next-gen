@@ -5,6 +5,7 @@ import { gradeSchema, qualityDefaults, selected, validVerdict, withGrade, window
 import { crm } from "../crm";
 import { notElapsed } from "./deadline";
 import { work } from "../work";
+import { requests as paymentRequests } from "../erp/payments";
 import { knowledge, readPage } from "../knowledge";
 import { object, record, string } from "../schema";
 
@@ -310,8 +311,8 @@ function canResolve(row: Conversation, policy: Config, actor: Actor, timeout: bo
   return actor.kind === "person" || actor.kind === "agent";
 }
 const module = defineModule({
-  name: "contact", projections: { desk, samples, crm: crm.projections.conversations, tasks: work.projections.tasks,
-    assignments: work.projections.assignments },
+  name: "contact", projections: { desk, samples, paymentRequests, crm: crm.projections.conversations,
+    tasks: work.projections.tasks, assignments: work.projections.assignments },
   events: {
     "contact.configured": [{ v: 1, schema: config }, { v: 2, schema: settingsSchema,
       upcast: data => ({ ...data as Config, threshold: Math.min((data as Config).threshold, 2),
@@ -404,12 +405,17 @@ const module = defineModule({
       if (input.status === "delivered" || input.status === "read") return change("contact.delivered", input);
       return change("contact.deliveryrecorded", input);
     } },
-    "contact.reply": { schema: reply, border: true, decide({ desk: { conversations, policy, holds } }, { input,
-      actor }) {
+    "contact.reply": { schema: reply, border: true, decide({ paymentRequests, desk: { conversations, policy, holds } },
+      { input, actor }) {
       const row = conversations.get(input.id);
       if (!policy || !availableTo(row, actor) || !["agent", "person"].includes(actor.kind) ||
           !input.text.trim() || row.needsPerson || (row.handover && input.kind !== "handover")) {
         return refuse("Conversation unavailable for reply.");
+      }
+      for (const request of paymentRequests.values()) {
+        if (request.party !== row.customer && request.url && input.text.includes(request.url)) {
+          return refuse("Payment link belongs to another customer.");
+        }
       }
       const requests = requestCount(row, input);
       if (requests === undefined) return refuse("Classify every pending message consistently.");

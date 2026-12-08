@@ -20,6 +20,7 @@ const fixture = { event_type: "intent.succeeded", status: "succeeded", id: "inte
 const owner: Actor = { kind: "person", id: "owner" };
 const connector: Actor = { kind: "connector", id: "recurrente" };
 let dir: string, kernel: ReturnType<typeof openKernel>, port: Awaited<ReturnType<typeof payments>>;
+let checkoutStatus: number;
 let requests: RequestInit[], unavailable: boolean, clock: number;
 const fake = (async (url: string, init: RequestInit) => {
   expect(init.headers).toMatchObject({ "X-SECRET-KEY": config.secret });
@@ -27,6 +28,7 @@ const fake = (async (url: string, init: RequestInit) => {
   if (url.endsWith("/checkouts/checkout-id")) return Response.json({ metadata: { request_id: "deposit" } });
   expect(url).toBe(config.base + "/checkouts");
   requests.push(init);
+  if (checkoutStatus) return new Response(null, { status: checkoutStatus });
   return unavailable ? new Response(null, { status: 503 }) : Response.json({ checkout_url: link });
 }) as typeof fetch;
 const driver = recurrenteDriver(config, fake, () => now * 1000);
@@ -46,6 +48,7 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "payment-test-"));
   clock = now * 1000;
   requests = [];
+  checkoutStatus = 0;
   unavailable = false;
   await open();
   kernel.bootstrap("owner");
@@ -138,7 +141,6 @@ test.each([
   ["foreign currency", { currency: "USD" }], ["overpayment", { amount_in_cents: 251 }],
   ["unknown request", { metadata: { request_id: "unknown" } }], ["absent metadata", { checkout: {} }],
   ["unknown checkout", { checkout: { id: "missing" } }],
-  ["decline without a request", { checkout: {}, event_type: "intent.failed", status: "failed" }],
 ] as const)("%s creates one owner task and leaves the balance untouched", async (_, changes) => {
   expect((await post(changes)).ok).toBe(true);
   expect((await post(changes)).ok).toBe(true);
@@ -163,8 +165,63 @@ test("declines are recorded once and never posted", async () => {
   const decline = { status: "failed", event_type: "intent.failed" };
   await post(decline);
   await post(decline, "retry");
+  expect(kernel.space.read({ stream: "payment-request:deposit" }).at(-1)?.type).toBe("payment.failed");
   expect(kernel.space.eventsOfType("payment.failed")).toHaveLength(1);
   expect(kernel.space.eventsOfType("movement.posted")).toHaveLength(1);
+});
+const decline = { status: "failed", event_type: "intent.failed" };
+test("a verified success after a decline applies once", async () => {
+  await post(decline);
+  await post({}, "success");
+  await post({}, "retry");
+  expect(kernel.space.eventsOfType("payment.received")).toHaveLength(1);
+  expect(kernel.space.eventsOfType("payment.redelivered")).toHaveLength(1);
+  expect(rebuild(kernel.space, erp.projections.requests).get("deposit")?.remaining).toBe(150);
+  expect(rebuild(kernel.space, work.projections.tasks).size).toBe(0);
+});
+test.each([decline, { amount_in_cents: 75 }, { currency: "USD" }, { metadata: { request_id: "other" } }])(
+  "conflicting notification %o goes to a person and preserves the original receipt", async changes => {
+    await post();
+    await post(changes, "conflict");
+    await post({}, "original-again");
+    expect(kernel.space.eventsOfType("payment.unmatched")).toHaveLength(1);
+    expect(kernel.space.eventsOfType("payment.redelivered")).toHaveLength(1);
+    expect([...rebuild(kernel.space, work.projections.tasks).keys()]).toEqual(["payment-review-recurrente-intent"]);
+    expect(rebuild(kernel.space, erp.projections.requests).get("deposit")?.remaining).toBe(150);
+  });
+test("twenty unreferenced declines record twenty failures and no tasks", async () => {
+  for (let i = 0; i < 20; i++) expect((await post({ ...decline, checkout: {}, id: "decline-" + i }, "d" + i)).ok)
+    .toBe(true);
+  expect(kernel.space.eventsOfType("payment.failed")).toHaveLength(20);
+  expect(rebuild(kernel.space, work.projections.tasks).size).toBe(0);
+  expect(kernel.space.eventsOfType("movement.posted")).toHaveLength(1);
+});
+test("a rejected checkout stays open for immediate owner review", async () => {
+  checkoutStatus = 422;
+  expect(await port.next()).toBe(true);
+  expect(await port.next()).toBe(false);
+  expect(await port.link("deposit")).toBeUndefined();
+  expect(requests).toHaveLength(1);
+  expect(rebuild(kernel.space, erp.projections.requests).get("deposit")).toMatchObject({ remaining: 250 });
+  expect([...rebuild(kernel.space, work.projections.tasks).values()]).toMatchObject([
+    { role: "owner", item: "payment-request:deposit" },
+  ]);
+});
+test.each([409, 429])("checkout HTTP %i retries with the same request", async status => {
+  checkoutStatus = status;
+  await expect(port.next()).rejects.toThrow();
+  checkoutStatus = 0;
+  expect(await port.next()).toBe(true);
+  expect(requests[1]?.body).toBe(requests[0]?.body);
+});
+test("party view includes only that party's outstanding requests", async () => {
+  await accepted("party.create", { id: "other", name: "Other", kind: "person" });
+  await accepted("payment.request", { ...request, id: "other-deposit", party: "other" });
+  const query = () => operations(kernel).call("erp.partyopenrequests", { party: "customer" },
+    { actor: owner, principal: null });
+  expect(await query()).toEqual({ value: { deposit: { ...request, remaining: 250 } } });
+  await post({ amount_in_cents: 250 });
+  expect(await query()).toEqual({ value: {} });
 });
 test("settings, request validation and connector permissions", async () => {
   expect((await cmd("currency.set", { currency: "USD" })).status).toBe("refused");

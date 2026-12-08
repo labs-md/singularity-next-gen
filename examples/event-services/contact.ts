@@ -60,6 +60,7 @@ export async function setupDesk(
   pages: Record<string, string>,
   quoteLimit?: number,
   extraPermissions: string[] = [],
+  replyMessage?: string,
 ) {
   await submit(ctx, "identity.register", deadlineActor);
   await submit(ctx, "delegation.grant", { agent: deadlineActor.id, principal: "owner", cap: deadlineCap });
@@ -105,6 +106,8 @@ export async function setupDesk(
     },
     intent,
   );
+  const replyConditions = [{ path: ["id"], op: "eq", value: id }];
+  if (replyMessage !== undefined) replyConditions.push({ path: ["message"], op: "eq", value: replyMessage });
   const mandate = {
     id: seat,
     version: 1,
@@ -112,7 +115,7 @@ export async function setupDesk(
     intents: [intent],
     expiresAt: "2027-02-01T00:00:00.000Z",
     grants: [
-      { type, count: 10, conditions: [{ path: ["id"], op: "eq", value: id }] },
+      { type, count: replyMessage === undefined ? 10 : 1, conditions: replyConditions },
       ...actions.map((type) => ({ type, count: 1, conditions: [{ path: ["id"], op: "eq", value: id }] })),
       ...(quoteLimit === undefined
         ? []

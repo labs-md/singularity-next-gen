@@ -2,6 +2,7 @@ import { isObject, kernelRecords, rebuild, type openKernel } from "@singularity/
 import type { Operations } from "../../interface";
 import { erp } from "../../modules";
 
+export class PermanentCheckoutError extends Error {}
 export interface Checkout { id: string; amount: number; currency: string }
 export interface Notification {
   request: string; delivery: string; payment: string; amount: number; currency: string; status: "succeeded" | "failed";
@@ -39,7 +40,14 @@ export async function payments(kernel: ReturnType<typeof openKernel>, api: Opera
       await command("payment.reviewcheckout", { id });
       return;
     }
-    const url = await checkout({ id, amount: attempt.amount, currency });
+    let url: string;
+    try {
+      url = await checkout({ id, amount: attempt.amount, currency });
+    } catch (error) {
+      if (!(error instanceof PermanentCheckoutError)) throw error;
+      await command("payment.reviewcheckout", { id });
+      return;
+    }
     await command("payment.link", { id, url });
     return url;
   }
@@ -52,6 +60,7 @@ export async function payments(kernel: ReturnType<typeof openKernel>, api: Opera
     // A checkout awaiting a provider retry must allow other requests to proceed.
     cursor = event.seq;
     await link((event.data as { id: string }).id);
+    // Acknowledging a later event would advance the durable cursor past the pending head.
     if (first.seq === event.seq) await space.writeWhenFree(() => sub.acknowledge(event.seq));
     return true;
   }

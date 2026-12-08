@@ -59,11 +59,20 @@ export const deliveries: Projection<Set<string>> = {
     return new Set(state).add(JSON.stringify([provider, delivery]));
   },
 };
+export function samePaymentTerms(a: Receipt, b: Receipt) {
+  return a.amount === b.amount && a.currency === b.currency && a.request === b.request;
+}
 export const received: Projection<Map<string, Receipt & { outcome: string }>> = {
   outputSchema: { type: "object" }, init: () => new Map(),
   apply(state, e) {
     if (!outcomes.includes(e.type)) return state;
     const row = e.data as Receipt;
-    return new Map(state).set(JSON.stringify([row.provider, row.payment]), { ...row, outcome: e.type });
+    const key = JSON.stringify([row.provider, row.payment]);
+    const previous = state.get(key);
+    // A contradictory report is retained in history without replacing the receipt used for replay checks.
+    if (previous && !(previous.status === "failed" && row.status === "succeeded" && samePaymentTerms(previous, row))) {
+      return state;
+    }
+    return new Map(state).set(key, { ...row, outcome: e.type });
   },
 };
