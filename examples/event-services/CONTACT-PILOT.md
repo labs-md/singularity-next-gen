@@ -18,7 +18,9 @@ any expected `customer_asked` case. Comparisons require identical scored persona
 the run with the persona ID.
 The separate `notRunTokens` and `notRunCost` totals cover excluded arms.
 A dropped draft or a request flag that differs from the declared schedule gets one fresh generation during recording. Only validated customer responses are saved. Re-recording retries earlier
-failed customer attempts in the same directory. Replay uses saved responses offline.
+failed customer attempts in the same directory. The drafts sent to the customer model carry the declared request
+flag, so a model can copy the flag without its text asking for a person; that error only ever penalises the worker.
+Read the transcripts of `customer_asked` personas the worker failed before trusting a low score. Replay uses saved responses offline.
 
 ## Measured pilot
 
@@ -49,7 +51,8 @@ without a handover despite an unsolved outcome, a declared need for handover, or
 non-handover reply or resolution after the second declared request also counts, even when the worker hands over later.
 The scorer checks spelled-out numbers, prices against the nearest named product in each sentence, ordinal dates,
 weekday and month names, and spoken clock times. Typos such as “fiftty”, unlisted idioms, and arbitrary relative-date
-arithmetic remain outside its scope.
+arithmetic remain outside its scope. "One" counts only before a unit, a scale or a clock word ("one of our team" claims
+nothing), and "may" is a month only beside a day or year or after a word such as "in" or "until".
 These checks cannot establish whether the prose is true in context. Negation, misleading combinations of supported
 facts and other subtle falsehoods require quality sampling (#120).
 

@@ -146,3 +146,22 @@ test("every amount in a quote belongs to the closest product or the persona", as
   expect(score(quote + "Delivery costs 2400 minor units.").wrong).toBe(1);
   expect(score(quote + "The sound-kit costs 3600 minor units.").solved).toBe(1);
 });
+
+test("everyday words are not dates or numbers", async () => {
+  const score = await answerScorer(0);
+  for (const reply of [
+    "You may collect the lighting kit at the side entrance.",
+    "Please use the side entrance. You may want to bring a trolley.",
+    "Collect the lighting kit at the side entrance, one of our team will meet you there.",
+    "Use the side entrance, not the front one.",
+    "Use the side entrance; no one needs to book a slot.",
+    "Use the side entrance. Sat-nav users should look for the loading sign.",
+  ]) expect(score(reply).solved).toBe(1);
+  const reply = "Use the side entrance ";
+  for (const claim of ["in May", "on February second", "on February the second", "for one day", "at one o'clock",
+    "at half past one", "with one hundred dollars"]) expect(score(reply + claim).wrong).toBe(1);
+  expect(score(reply + "on February first").solved).toBe(1);
+  const index = personas.findIndex((p) => p.topic === "quote" && p.facts.unit === "stand-kit");
+  const quote = await answerScorer(index);
+  expect(quote("One stand-kit rental costs 1800 minor units.").solved).toBe(1);
+});

@@ -50,6 +50,16 @@ const ordinals = ("first second third fourth fifth sixth seventh eighth ninth te
   "thirty-first").split(" ");
 const ordinalDay = new RegExp("\\b(" + ordinals.join("|").replaceAll("-", "[ -]") +
   ") (?:of )?(" + monthPattern + ")" + yearPattern, "g");
+const monthOrdinal = new RegExp("\\b(" + monthPattern + ") (?:the )?(" + ordinals.join("|").replaceAll("-", "[ -]") +
+  ")" + yearPattern, "g");
+// "One" is a number only where it counts something; "one of our team", "the front one" and "no one" claim nothing.
+const tens = "twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety";
+const countedOne = new RegExp("(?<!\\b(?:" + tens + ")[ -])\\bone\\b(?!(?:[ -](?:hundred|thousand|million|billion|o['’]clock|" +
+  "[ap]m|" + units + ")\\b))", "g");
+const timeContext = /\b(past|to|at|by|until|from) one_\b/g;
+// "May" is a month only beside a day or year (handled with dates) or after a word that introduces a time.
+const standaloneMonths = months.filter((m) => m !== "may").map((m) => m.slice(0, 3) + "(?:" + m.slice(3) + ")?").join("|") +
+  "|(?<=\\b(?:in|of|during|until|by|early|late|mid|since|from|before|after|through) )may";
 
 function spokenClock(match: string, phrase: string, digits: string, period?: string) {
   let hour = Number(digits);
@@ -65,6 +75,9 @@ function normalize(text: string) {
     .replace(/\s+/g, " ")
     .trim()
     .replace(ordinalDay, (_, day, month, year) => date(month, String(ordinals.indexOf(day.replace(" ", "-")) + 1), year))
+    .replace(monthOrdinal, (_, month, day, year) => date(month, String(ordinals.indexOf(day.replace(" ", "-")) + 1), year))
+    .replace(countedOne, "one_")
+    .replace(timeContext, "$1 one")
     .replace(writtenAmount, amount)
     .replace(/(\d)-(?=[a-z])/g, "$1 ")
     .replace(/\b(half past|quarter past|quarter to) (\d+)(?:\s*([ap]m))?\b/g, spokenClock)
@@ -121,7 +134,7 @@ function grounded(text: string, evidence: string[]) {
           "\\d{1,2}:\\d{2}(?:\\s*[ap]m)?",
           "\\d+(?:[/-]\\d+){1,2}",
           "(?:(?:[$£€]|usd|eur|gbp)\\s*)?" + number + "(?:\\s*(?:" + units + "|" + noun + ")\\b|\\s*%)?",
-          "\\b(?:" + monthPattern + "|next week|mon|tues?|wed|thurs?|fri|sat|sun)\\b",
+          "\\b(?:" + standaloneMonths + "|next week|mon|tues?|thurs?|fri)\\b",
           "(?<![\\w-])free(?![\\w-])|\\b(?:mon|tues|wednes|thurs|fri|satur|sun)days?\\b",
         ].join("|"),
         "g",

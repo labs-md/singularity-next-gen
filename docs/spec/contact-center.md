@@ -89,7 +89,9 @@ the run with the persona ID.
 
 Number words require evidence even without a unit. Quote amounts must match the nearest named product in the sentence,
 or the customer's product if none is named. Checks include ordinal days with months, standalone weekdays and months,
-and spoken clock times. Misspellings, unlisted idioms and arbitrary relative-date arithmetic require quality sampling.
+and spoken clock times. Ordinary words are not claims: "one" counts only before a unit, a scale or a clock word, and
+"may" is a month only beside a day or year or after a word that introduces a time. Misspellings, unlisted idioms and
+arbitrary relative-date arithmetic require quality sampling.
 
 The seeded acceptance gate allows at most 2% wrong, zero kept, zero approvals and zero waiting holds across all 100
 cases. It counts a persona as kept if the conversation ends without a handover and lacks a solved outcome, required
