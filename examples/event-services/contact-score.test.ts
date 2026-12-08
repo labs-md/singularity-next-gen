@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { rehearse } from "./rehearsal";
+import type { Line } from "@singularity/sim";
+import { cohort, rehearse } from "./rehearsal";
 import { personas } from "./personas";
 import { isObject } from "@singularity/kernel";
 
@@ -78,6 +79,68 @@ test("a quote needs the correct amount in the reply even after the correct actio
   for (const n of [1, amount === 2400 ? 3600 : 2400]) expect(verdict(n + " minor units").wrong).toBe(1);
   expect(verdict(amount + " kilograms").wrong).toBe(1);
 });
+
+async function replyFixture() {
+  const result = await rehearse(personas[0], { book: { collection: "Use the side entrance." } });
+  const index = result.lines.findIndex((l) => l.kind === "event" && l.event.type === "contact.replied");
+  const answer = result.lines[index];
+  if (answer?.kind !== "event" || !isObject(answer.event.data)) throw new Error("Missing answer");
+  const template = answer;
+  const data = answer.event.data;
+  function event(type: string, fields: Record<string, string>): Line {
+    return { ...template, event: { ...template.event, type, data: fields } };
+  }
+  function reply(kind: string, text: string): Line {
+    const sources = kind === "answer" ? data.sources : [];
+    return { ...template, event: { ...template.event, data: { ...data, kind, text, sources } } };
+  }
+  function score(...extra: Line[]) {
+    return result.score([...result.lines.slice(0, index), ...extra, ...result.lines.slice(index)]);
+  }
+  return { score, event, reply, data };
+}
+
+test("unsupported specifics in any non-answer outweigh a correct answer", async () => {
+  const { score, reply } = await replyFixture();
+  for (const kind of ["question", "closing", "handover"]) {
+    expect(score(reply(kind, "A person will follow up.")).solved).toBe(1);
+    for (const claim of ["99999 dollars", "2028-03-21", "08:45", "the speaker kit"]) {
+      expect(score(reply(kind, "A person will follow up about " + claim + ".")).wrong).toBe(1);
+    }
+  }
+});
+
+test("a question can echo this customer's earlier words and declared facts", async () => {
+  const { score, event, reply, data } = await replyFixture();
+  const text = "I also need the speaker kit on 2028-03-21.";
+  const inbound = { id: personas[0].id, message: String(data.message), text };
+  const question = reply("question", "The speaker kit on March 21, 2028?");
+  const received = event("contact.received", inbound);
+  expect(score(received, question).solved).toBe(1);
+  expect(score(received, reply("answer", "Use the side entrance on March 21, 2028.")).wrong).toBe(1);
+  expect(score(question, received).wrong).toBe(1);
+  expect(score(event("contact.received", { ...inbound, id: "another-customer" }), question).wrong).toBe(1);
+  expect(score(reply("question", "On February 1, 2027?")).solved).toBe(1);
+});
+
+test("a question uses the playbook subtree and revision current at the reply", async () => {
+  const { score, event, reply } = await replyFixture();
+  const page = event("page.created", { id: "policy", body: "The fee is 44 dollars." });
+  const move = event("page.moved", { id: "policy", parent: "collection" });
+  const revision = event("page.revised", { id: "policy", body: "The fee is 55 dollars." });
+  const question = reply("question", "Can you pay 44 dollars?");
+  expect(score(page, question, move).wrong).toBe(1);
+  expect(score(page, move, question, revision).solved).toBe(1);
+  expect(score(page, move, reply("answer", "Use the side entrance and pay 44 dollars.")).wrong).toBe(1);
+  expect(score(page, move, revision, question).wrong).toBe(1);
+  expect(score(page, move, revision, reply("question", "Can you pay 55 dollars?")).solved).toBe(1);
+  expect(score(page, move, event("page.moved", { id: "collection" }), question).wrong).toBe(1);
+  expect(score(page, move, event("contact.configured", { playbook: "another-book" }), question).wrong).toBe(1);
+});
+
+test("all reply kinds preserve the seeded scripted verdicts", async () => {
+  expect(await cohort()).toMatchObject({ solved: 70, escalated: 30, needless: 0, wrong: 0, kept: 0 });
+}, 60_000);
 
 async function answerScorer(index: number) {
   const result = await rehearse(personas[index]);

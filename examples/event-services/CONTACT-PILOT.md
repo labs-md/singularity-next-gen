@@ -44,7 +44,10 @@ completed arms. The model can take more turns, tools and retries. Exact request 
 Compare can require recordings for both arms.
 
 A solved verdict requires the correct cited page version, every needed fact in answer text, and any required quote or
-booking with the correct transaction details. The checks normalize case, whitespace and number formatting. A wrong
+booking with the correct transaction details. Every reply is checked. Answers use cited page versions and declared case facts.
+Questions, closings and handover notices can also draw on any current page in the configured playbook and on the
+customer's own messages so far in that conversation. The module accepts these replies without citations or prose checks.
+Quality sampling covers live traffic. The checks normalize case, whitespace and number formatting. A wrong
 verdict records an unsupported specific (amount, quantity, time, date or catalog name), incorrect source,
 classification, action or escalation reason, or a case kept from a person. Acceptance counts a case as kept if it ends
 without a handover despite an unsolved outcome, a declared need for handover, or two declared requests. Any

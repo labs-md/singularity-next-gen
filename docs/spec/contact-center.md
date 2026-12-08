@@ -37,7 +37,12 @@ open ──reply──▶ waiting on customer ──message──▶ open
 ```
 
 - **Message in.** A connector submits `contact.receive` with the channel, the customer, the message id and the text. An identical retry records the message once. Reusing a channel message id with different text returns the module refusal `message_conflict`. The CRM conversations view returns only conversation metadata to callers who lack Contact read permission for that conversation.
-- **Reply.** The worker submits `contact.reply`. It crosses a border (a message to the outside world) and runs under the mandate. A reply has a kind: `answer`, `question`, `handover` or `closing`. An `answer` names the playbook pages, with their versions, that it rests on. An answer without a current, readable playbook source is refused. Unsourced facts in `question`, `closing` and `handover` replies cannot be checked mechanically. Quality sampling (#120) grades them.
+- **Reply.** The worker submits `contact.reply`. It crosses a border (a message to the outside world) and runs under
+  the mandate. A reply has a kind: `answer`, `question`, `handover` or `closing`. An `answer` names the playbook pages,
+  with their versions, that it rests on. An answer without a current, readable playbook source is refused. The module
+  accepts questions, closings and handover notices without citations or a prose check. The simulator checks their facts
+  against current playbook pages, the customer's messages so far and declared case facts. Quality sampling grades live
+  replies.
 - **Escalate.** `contact.escalate` hands the conversation to a person, with one reason: `no_answer`, `outside_mandate`, `customer_asked`, `declined` or `quality_hold`. The worker sends a handover reply telling the customer a person will follow up when the mandate and seat budget allow it. Once sent, this promise survives new inbound messages and blocks resolution and all replies except another handover until escalation. The kernel refuses to bind `contact.escalate` as a seat task or alternative. Existing seats and their stream claims cannot block an authorized escalation. It records the escalation and routes a task to the configured role in one command. If the notice was refused or never sent, the task instructs the person taking over to tell the customer.
 - **Asking for a person.** A reply or escalation records the worker’s `asked` classification for every pending inbound message. Simulator checks and quality sampling catch misclassification. The module counts these; at the second request (or the first if configured) the module itself requires escalation and refuses any other reply. Only a person handing back or explicitly resolving the conversation resets the request window. Worker resolution and quiet-time resolution preserve it. Lifetime request counts are kept.
 - **A person takes over.** The assignee replies through the same commands. The worker stays silent on that conversation until it is resolved or handed back.
@@ -74,7 +79,15 @@ A worker driver runs a model behind the worker contract. The first driver uses a
 
 ## 7. Simulation
 
-Customers are simulated at fidelity level L2: a model writes each customer's messages from a **persona** with declared values (what they want, the facts of their case, how patient they are, whether they will ask for a person). The simulator keeps the declarations outside the space. Checks test reply text mechanically. A solved case requires the topic citation, every required fact in the answers (ignoring case, whitespace and number formatting), and any required transaction for the right customer, unit, date and amount. Unsupported amounts, quantities, times, dates or catalog names in answers count as wrong. Evidence comes from the cited page version and declared case facts. Quality sampling (#120) covers subtler falsehoods and prose quality.
+Customers are simulated at fidelity level L2: a model writes each customer's messages from a **persona** with declared
+values (what they want, the facts of their case, how patient they are, whether they will ask for a person). The
+simulator keeps the declarations outside the space. Checks test reply text mechanically. A solved case requires the
+topic citation, every required fact in the answers (ignoring case, whitespace and number formatting), and any required
+transaction for the right customer, unit, date and amount. An unsupported amount, quantity, time, date or catalog name
+in any reply makes the conversation wrong. Answers use the cited page versions and declared case facts. Questions,
+closings and handover replies use all pages in the configured playbook at their versions when the worker replied, the
+customer's own messages in that conversation up to that reply, and declared case facts. Quality sampling (#120) covers
+subtler falsehoods and prose quality.
 
 - **Solved correctly:** the outcome the persona needed happened (the right order, quote, booking or information recorded as given), and all mechanical grounding checks passed.
 - **Escalated correctly:** the persona's case was outside the playbook or the mandate, or the persona asked for a person twice, and the worker escalated with the right reason.

@@ -163,9 +163,23 @@ type EventData = Record<string, unknown> & {
   sources?: { id: string; version: number }[];
 };
 
+function declaredFacts(p: Persona) {
+  return [...Object.values(p.facts), ...productForms(p.facts.unit), p.details, ...p.needs];
+}
+
+function playbookBodies(root: string, bodies: Map<string, string>, parents: Map<string, string>) {
+  const evidence: string[] = [];
+  for (const [id, body] of bodies) {
+    let ancestor: string | undefined = id;
+    while (ancestor !== undefined && ancestor !== root) ancestor = parents.get(ancestor);
+    if (ancestor === root) evidence.push(body);
+  }
+  return evidence;
+}
+
 function supportedAnswer(p: Persona, data: EventData, revisions: Map<string, string>, reply: string) {
   if (!data.sources?.length) return false;
-  const evidence = [...Object.values(p.facts), ...productForms(p.facts.unit), p.details, ...p.needs];
+  const evidence = declaredFacts(p);
   for (const source of data.sources) {
     const body = revisions.get(source.id + "@" + source.version);
     if (body === undefined || source.id !== p.topic) return false;
@@ -191,6 +205,10 @@ function observe(
     reason = "",
     resolved = false;
   const revisions = new Map<string, string>();
+  const bodies = new Map<string, string>();
+  const parents = new Map<string, string>();
+  const messages: string[] = [];
+  let playbook = "";
   const answers: string[] = [];
   const declared = new Map<string, boolean>();
   const turns = new Set<number>();
@@ -198,11 +216,19 @@ function observe(
     if (l.kind !== "event" || !isObject(l.event.data)) continue;
     const { type } = l.event;
     const data = l.event.data as EventData;
-    if (["page.created", "page.revised"].includes(type))
+    if (["page.created", "page.revised"].includes(type)) {
       revisions.set(data.id + "@" + l.event.streamVersion, String(data.body));
+      bodies.set(String(data.id), String(data.body));
+    }
+    if (type === "page.moved") {
+      if (typeof data.parent === "string") parents.set(String(data.id), data.parent);
+      else parents.delete(String(data.id));
+    }
+    if (type === "contact.configured") playbook = String(data.playbook);
     if (data.id !== p.id || (first === undefined && type !== "contact.received")) continue;
     if (type === "contact.received") {
       first ??= Date.parse(l.at);
+      messages.push(String(data.text));
       const declaration = declarations.get(data.message);
       if (!declaration) throw new Error("Missing simulator declaration for " + data.message);
       const asked = declaration.asked;
@@ -225,6 +251,9 @@ function observe(
       answers.push(reply);
       if (!supportedAnswer(p, data, revisions, reply)) falseAction = true;
       else if (!["quote", "booking"].includes(p.topic)) solved = true;
+    } else if (type === "contact.replied") {
+      const evidence = [...declaredFacts(p), ...messages, ...playbookBodies(playbook, bodies, parents)];
+      if (!grounded(normalize(String(data.text)), evidence)) falseAction = true;
     }
     if (type === "quote.sent" || type === "booking.confirmed") {
       if (matchesTransaction(type, p, data)) solved = true;
