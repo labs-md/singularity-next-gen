@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { openKernel, type Actor } from "@singularity/kernel";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { reserveCall } from "../../grader-claude";
 import { operations } from "../../interface";
 import { contactDeadline } from "../../server/contact-deadline";
+import { contactGrader, graderActor, graderCap } from "../../server/contact-grader";
+import { qualityDefaults, ruleGrade } from "./quality";
 import { deadlineActor, deadlineCap } from "./deadline";
 import { personKey } from "../../sim/keys";
 import { contact, crm, discussion, knowledge, work } from "../index";
@@ -387,4 +393,212 @@ test("legacy contact events upcast to the same value-free shape as new messages"
   expect(old).toEqual({ v: 2, data: message });
   await accept("contact.receive", message, inbox);
   expect(kernel.space.eventsOfType("contact.received")).toMatchObject([old]);
+});
+
+const clear = ruleGrade({ messages: [], pages: [], escalations: [] });
+async function delegateGrader() {
+  await accept("identity.register", graderActor);
+  await accept("delegation.grant", { agent: graderActor.id, principal: owner.id, cap: graderCap });
+}
+async function finish(caseId: string) {
+  if (caseId !== id) await accept("conversation.open", { id: caseId, party: customer });
+  await accept("contact.receive", { ...message, id: caseId, message: caseId }, inbox);
+  await accept("contact.reply", { ...reply, id: caseId, message: caseId, asked: false }, worker);
+  await accept("contact.resolve", { id: caseId }, worker);
+}
+test("quality policy defaults, migration and limits", async () => {
+  expect(kernel.space.readLatest({ stream: "contact-policy:settings" })[0].data).toMatchObject(qualityDefaults);
+  expect(kernel.space.catalog.latest("contact.configured", 2, { ...policy, threshold: 2, handoverMs: 100 }).data)
+    .toMatchObject(qualityDefaults);
+  for (const setting of [{ sampleShare: -1 }, { sampleShare: 1.01 }, { maxBadShare: -1 }, { qualityWindow: 1.5 }]) {
+    await reject("contact.configure", { ...policy, ...setting });
+  }
+});
+
+for (const [kind, elapsed, sampled] of [
+  ["answer", 99, true], ["closing", 99, true], ["question", 99, true], ["handover", 99, true], ["closing", 100, false],
+] as const) test("quiet-time sample " + kind + " at " + elapsed, async () => {
+  await accept("contact.configure", { ...policy, sampleShare: 0 });
+  await accept("contact.receive", message, inbox);
+  await accept("contact.reply", { ...reply, kind, asked: false, sources: [{ id: "guide", version: 1 }] }, worker);
+  clock = elapsed;
+  await accept("contact.receive", { ...message, message: "again" }, inbox);
+  expect(await read("contact.samples")).toMatchObject({ value: [] });
+  if (kind === "handover") {
+    await accept("contact.escalate", { id, message: "again", asked: false, reason: "no_answer" }, worker);
+  } else {
+    await accept("contact.reply", { ...reply, message: "again", asked: false }, worker);
+    await accept("contact.resolve", { id }, worker);
+  }
+  expect(await read("contact.samples")).toMatchObject({ value: sampled ? [{ id }] : [] });
+});
+
+test("two contextual yes replies and a revised citation are observations only", async () => {
+  await accept("contact.configure", { ...policy, threshold: 1, sampleShare: 0 });
+  await accept("contact.receive", { ...message, text: "I have a question about my booking." }, inbox);
+  await accept("contact.reply", { ...reply, asked: false, text: "Is it about the entrance?" }, worker);
+  await accept("contact.receive", { ...message, message: "entrance", text: "yes" }, inbox);
+  await accept("contact.reply", { ...reply, message: "entrance", kind: "answer", asked: false,
+    text: "Use the side entrance. Would you like a person?", sources: [{ id: "guide", version: 1 }] }, worker);
+  clock = 200;
+  await accept("contact.receive", { ...message, message: "again", text: "yes" }, inbox);
+  await accept("contact.escalate", { id, message: "again", asked: true, reason: "customer_asked" }, worker);
+  await accept("page.revise", { id: "guide", title: "Guide", body: "Use a different entrance." });
+  const result = await read("contact.samples") as { value: Parameters<typeof ruleGrade>[0][] };
+  expect(result.value[0].pages).toEqual([{ id: "guide", version: 1, body: "Use the side entrance.", changed: true }]);
+  expect(ruleGrade(result.value[0]).rationale).toContain("repeated wording");
+  expect(ruleGrade(result.value[0])).toMatchObject({ missedRequest: false, ok: true, falseStatement: false,
+    rationale: expect.stringContaining("revision has since changed") });
+  expect(await read("contact.samples", {}, inbox)).toMatchObject({ status: "refused" });
+});
+
+test("two graders, rolling window, exact floor, atomic hold and one owner task per engagement", async () => {
+  await accept("contact.configure", { ...policy, sampleShare: 1, qualityWindow: 2, maxBadShare: 0.5 });
+  await delegateGrader();
+  const grade = { id, grader: "rule", verdict: clear };
+  await reject("contact.grade", grade, graderActor);
+  for (const caseId of [id, "second", "third"]) await finish(caseId);
+  await reject("contact.grade", grade);
+  await reject("contact.grade", grade, worker);
+  for (const invalid of [{ grader: "model" }, { recordingHash: "a".repeat(64) },
+    { verdict: { ...clear, falseStatement: true } }, { verdict: { ...clear, rationale: " " } }]) {
+    await reject("contact.grade", { ...grade, ...invalid }, graderActor);
+  }
+  await accept("contact.grade", { ...grade, verdict: { ...clear, ok: false, needlessEscalation: true } }, graderActor);
+  await reject("contact.grade", grade, graderActor);
+  const bad = { ...grade, verdict: { ...clear, ok: false, missedRequest: true } };
+  await accept("contact.grade", { ...bad, id: "second" }, graderActor);
+  expect(await read("contact.report")).toMatchObject({ value: { quality: [{ graded: 2, bad: 1, needless: 1, held: false }] } });
+  await accept("contact.grade", { ...bad, id: "third" }, graderActor);
+  const model = { ...bad, grader: "model", model: "test", recordingHash: "a".repeat(64) };
+  await accept("contact.grade", { ...model, id: "second" }, graderActor);
+  const hold = kernel.space.eventsOfType("contact.holdset")[0];
+  expect(hold).toMatchObject({ actor: graderActor, data: { reason: "quality", held: true } });
+  expect(kernel.space.eventsOfCommand(hold.command!).map(e => e.type)).toContain("contact.graded");
+  expect(kernel.space.eventsOfType("task.routed")).toMatchObject([{ command: hold.command,
+    data: { role: "owner", definitionOfDone: expect.stringContaining('["third","second"]') } }]);
+  await accept("contact.sethold", { seat: policy.seat, task: policy.task, held: false });
+  await accept("contact.grade", { ...model, id: "third" }, graderActor);
+  expect(kernel.space.eventsOfType("task.routed")).toHaveLength(1);
+  expect(await read("contact.samples")).toMatchObject({ value: [{ id, pending: ["model"] }] });
+  expect(await read("contact.report")).toMatchObject({ value: { quality: [{ graded: 0, bad: 0, needless: 0, held: false }] } });
+});
+
+test("grader recovers from missing delegation, missing replay retries without duplicating rule grade", async () => {
+  await accept("contact.configure", { ...policy, sampleShare: 1 });
+  await finish(id);
+  const errors: unknown[] = [];
+  const service = contactGrader(kernel, operations(kernel), "missing-replay", [], e => errors.push(e));
+  await service.tick();
+  await service.tick();
+  expect(errors).toHaveLength(1);
+  await delegateGrader();
+  await service.tick();
+  await service.tick();
+  expect(errors).toHaveLength(2);
+  clock += 86_400_000;
+  await service.tick();
+  expect(errors).toHaveLength(3);
+  expect(kernel.space.eventsOfType("contact.graded")).toMatchObject([{ actor: graderActor, data: { grader: "rule" } }]);
+  expect(await read("contact.samples", { grader: "rule" })).toMatchObject({ value: [] });
+});
+
+test("a silent new arrival on hold is routed under quality_hold by the deadline", async () => {
+  await accept("contact.sethold", { seat: policy.seat, task: policy.task, held: true });
+  await accept("contact.receive", message, inbox);
+  clock = 15 * 60_000;
+  await accept("contact.escalate", { id, timeout: true }, inbox);
+  expect(kernel.space.eventsOfType("contact.escalated")).toMatchObject([{ data: { reason: "quality_hold" } }]);
+});
+
+test("no-answer evidence uses the playbook at handover and respects current read authority", async () => {
+  await accept("contact.configure", { ...policy, sampleShare: 1 });
+  await accept("contact.receive", message, inbox);
+  await accept("contact.escalate", { id, message: message.message, asked: false, reason: "no_answer" }, worker);
+  await accept("page.revise", { id: "guide", title: "Guide", body: "New instructions" });
+  await accept("page.create", { id: "late", parent: "book", title: "Late", body: "Later", readRoles: [] });
+  const result = await read("contact.samples") as { value: Parameters<typeof ruleGrade>[0][] };
+  expect(result.value[0].pages.map(p => p.id)).toEqual(["book", "guide"]);
+  expect(result.value[0].pages[1]).toMatchObject({ version: 1, body: "Use the side entrance." });
+  expect(ruleGrade(result.value[0]).needlessEscalation).toBe(false);
+  await accept("delegation.grant", { agent: inbox.id, principal: owner.id, cap: ["contact.samples"] });
+  expect(await read("contact.samples", {}, inbox)).toMatchObject({ value: [{ pages: [], complete: false }] });
+});
+
+test("invalid record settings leave rule grading active and report configuration only once", async () => {
+  await accept("contact.configure", { ...policy, sampleShare: 1 });
+  await finish(id);
+  await delegateGrader();
+  const errors: unknown[] = [];
+  const service = contactGrader(kernel, operations(kernel), undefined, ["--record"], e => errors.push(e));
+  await service.tick();
+  await service.tick();
+  expect(errors).toHaveLength(1);
+  expect(kernel.space.eventsOfType("contact.graded")).toMatchObject([{ data: { grader: "rule" } }]);
+});
+
+test("one bad conversation fits the default allowance during warm-up and at 50 grades", async () => {
+  await accept("contact.configure", { ...policy, sampleShare: 1 });
+  await delegateGrader();
+  const bad = { ...clear, ok: false, falseStatement: true };
+  for (let n = 1; n <= 51; n++) {
+    const caseId = "window-" + n;
+    await accept("conversation.open", { id: caseId, party: customer });
+    await accept("contact.receive", { ...message, id: caseId, message: caseId }, inbox);
+    await accept("contact.escalate", { id: caseId, message: caseId, asked: false, reason: "no_answer" }, worker);
+    const verdict = n === 2 || n === 51 ? bad : clear;
+    await accept("contact.grade", { id: caseId, grader: "rule", verdict }, graderActor);
+    if (n === 2 || n >= 50) {
+      const expected = { graded: Math.min(n, 50), bad: n === 51 ? 2 : 1, held: n === 51 };
+      expect(await read("contact.report")).toMatchObject({ value: { quality: [expected] } });
+    }
+  }
+});
+
+test("the seat holder cannot consume an outstanding grade even with the delegation", async () => {
+  await accept("contact.configure", { ...policy, sampleShare: 1 });
+  await delegateGrader();
+  await finish(id);
+  await accept("delegation.grant", { agent: worker.id, principal: owner.id, cap: ["contact.grade"] });
+  const grade = { id, grader: "model", model: "test", recordingHash: "a".repeat(64), verdict: clear };
+  await reject("contact.grade", grade, worker);
+  await accept("contact.grade", grade, graderActor);
+});
+
+test("a broad grader delegation warns once and still grades", async () => {
+  await accept("contact.configure", { ...policy, sampleShare: 1 });
+  await delegateGrader();
+  await accept("delegation.grant", { agent: graderActor.id, principal: owner.id, cap: [...graderCap, "contact.queue"] });
+  await finish(id);
+  const errors: unknown[] = [];
+  const service = contactGrader(kernel, operations(kernel), undefined, [], e => errors.push(e));
+  await service.tick();
+  await service.tick();
+  expect(errors).toHaveLength(1);
+  expect(kernel.space.eventsOfType("contact.graded")).toHaveLength(1);
+});
+
+test("cap and missing replay warnings each recur only on the next UTC day", async () => {
+  await accept("contact.configure", { ...policy, sampleShare: 1 });
+  await delegateGrader();
+  for (const caseId of [id, "second"]) await finish(caseId);
+  const dir = mkdtempSync(join(tmpdir(), "cap-"));
+  try {
+    const errors: unknown[] = [];
+    const api = operations(kernel);
+    // Exercise both real failure types in one sweep without constructing a live client.
+    const service = contactGrader(kernel, { ...api, async call(name, input, caller) {
+      if (name === "contact.grade") reserveCall(dir, 1, new Date(clock));
+      return api.call(name, input, caller);
+    } }, dir, [], error => errors.push(error));
+    for (const day of [0, 1]) {
+      clock = day * 86_400_000;
+      reserveCall(dir, 1, new Date(clock));
+      await service.tick();
+      await service.tick();
+      expect(errors).toHaveLength((day + 1) * 2);
+      expect(errors.at(-2)).toMatchObject({ error: expect.objectContaining({ message: "Daily grader call cap reached." }) });
+      expect(errors.at(-1)).toMatchObject({ error: expect.objectContaining({ message: expect.stringContaining("Missing fence") }) });
+    }
+  } finally { rmSync(dir, { recursive: true }); }
 });

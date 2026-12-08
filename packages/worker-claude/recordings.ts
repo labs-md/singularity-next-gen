@@ -37,6 +37,7 @@ export type RecordingOptions = {
   beforeLiveCall?: () => void;
   mode: "record" | "replay";
   directory: string;
+  validateResponse?: (response: Anthropic.Message) => void;
   onUsage?: (request: string, usage: Anthropic.Usage) => void;
 };
 
@@ -149,6 +150,10 @@ export class Recordings {
       if (!(await file.exists())) {
         if (this.options.mode === "replay") throw new MissingRecording("Missing recording for request " + id + " attempt " + attempt);
         const outcome = await this.live(request);
+        if (this.options.validateResponse) {
+          if ("failure" in outcome) throw new WorkerFailure(outcome.failure);
+          this.options.validateResponse(outcome.response);
+        }
         const data = JSON.stringify({ request, outcome });
         publish(path, data);
         if (readFileSync(path, "utf8") !== data) throw new Error("Concurrent recordings differ for request " + id);

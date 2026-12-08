@@ -1,10 +1,11 @@
 import { join } from "node:path";
+import { contactGrader } from "./contact-grader";
 import { contactDeadline } from "./contact-deadline";
 import { runtime } from "../interface/runtime";
 import { serveHttp } from "../interface/http";
 import { accessSpace, backup, checkIdentity, expectedId, initialize, lockSpace, restore } from "./storage";
 
-async function serve(dir: string) {
+async function serve(dir: string, args: string[]) {
   const port = process.env.SNG_PORT ?? "3000";
   if (!/^\d+$/.test(port) || Number(port) > 65535) throw new Error("SNG_PORT must be an integer from 0 to 65535.");
   const bind = process.env.SNG_BIND ?? "localhost";
@@ -26,14 +27,15 @@ async function serve(dir: string) {
         const auth = request.headers.get("Authorization");
         return auth?.startsWith("Bearer ") ? app.authenticate(auth.slice(7)) : null;
       }, Number(port), undefined, bind);
-      console.log("Listening on " + server.url);
       // Deliver a durable notification for each command awaiting approval.
       // The sequence lets a log consumer deduplicate after a restart.
       const stopDeadline = deadline.start();
+      const stopGrader = contactGrader(app.kernel, app.api, process.env.SNG_CONTACT_GRADER_RECORDINGS, args).start();
       let running = true;
-      const stop = () => { running = false; stopping.abort(); void stopDeadline(); };
+      const stop = () => { running = false; stopping.abort(); void stopDeadline(); void stopGrader(); };
       process.once("SIGTERM", stop);
       process.once("SIGINT", stop);
+      console.log("Listening on " + server.url);
       try {
         while (running) {
           const next = gates.next();
@@ -51,7 +53,7 @@ async function serve(dir: string) {
       } finally {
         process.off("SIGTERM", stop);
         process.off("SIGINT", stop);
-        await Promise.all([stopDeadline(), server.stop()]);
+        await Promise.all([stopDeadline(), stopGrader(), server.stop()]);
       }
     } finally { app.close(); }
   } finally { lock.close(); }
@@ -61,8 +63,8 @@ async function main() {
   process.umask(0o077);
   const [command, directory, arg, ...extra] = process.argv.slice(2);
   const dir = directory ?? (command === "serve" ? process.env.SNG_DATA_DIR : undefined);
+  if (dir && command === "serve") return serve(dir, process.argv.slice(4));
   if (dir && !extra.length) {
-    if (command === "serve" && !arg) return serve(dir);
     if (command === "init" && !arg) return initialize(dir);
     if (command === "backup" && arg) return backup(dir, arg);
     if (command === "restore" && arg) return restore(dir, arg);

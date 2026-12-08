@@ -1,8 +1,10 @@
-import { defineModule, isObject, kernelRecords, rebuild, type Projection, type ProjectionQuery } from "@singularity/kernel";
+import { defineModule, isObject, kernelRecords, rebuild, type Projection, type ProjectionQuery, type Actor, type Space } from "@singularity/kernel";
+import { gradeSchema, qualityDefaults, selected, validVerdict, windowReport, type Kind, type Sample,
+  type QualityPolicy, type Verdict } from "./quality";
 import { crm } from "../crm";
 import { notElapsed } from "./deadline";
 import { work } from "../work";
-import { readPage } from "../knowledge";
+import { knowledge, readPage } from "../knowledge";
 import { object, record, string } from "../schema";
 
 export const reasons = ["no_answer", "outside_mandate", "customer_asked", "declined", "quality_hold"] as const;
@@ -27,12 +29,12 @@ const escalation = { ...object({ ...latest, reason: { type: "enum", values: reas
 const hold = object({ seat: string, task: string, held: flag });
 const config = object({ seat: string, task: string, role: string, playbook: string, threshold: number, quietMs: number });
 const defaultHandoverMs = 15 * 60_000;
-type Config = { seat: string; task: string; role: string; playbook: string; threshold: number; quietMs: number; handoverMs: number };
+type Config = QualityPolicy & { seat: string; task: string; role: string; playbook: string; threshold: number; quietMs: number; handoverMs: number };
 type State = "open" | "waiting" | "with_person" | "resolved";
 type Reason = typeof reasons[number];
 interface Conversation {
   id: string; channel: string; customer: string; state: State; message: string; asks: number; handledAsks: number; windowStart: number; asked?: boolean;
-  pendingSince?: number; sweepEscalations?: number;
+  receivedOnHold?: boolean; pendingSince?: number; sweepEscalations?: number;
   holder?: string; task?: string; role?: string; updated: number; waitingSince: number; waitMs: number;
   escalations: Reason[]; messages: Record<string, unknown>[]; handover: boolean;
 }
@@ -60,12 +62,12 @@ const conversations: Projection<Map<string, Conversation>> = {
           row.asks++;
           if (index < row.windowStart) row.handledAsks++;
         }
-        return { ...m, asked };
+        return { ...m, asked, ...(event.actor.kind !== "agent" && { classifiedBy: event.actor.kind }) };
       });
       row.asked = data.asked;
     }
     if (event.type === "contact.replied") {
-      row.messages = [...row.messages, { ...event.data as object, direction: "out", at: event.at }];
+      row.messages = [...row.messages, { ...event.data as object, direction: "out", actorKind: event.actor.kind, at: event.at }];
       row.handover = data.kind === "handover" && !row.holder;
       if (row.state !== "with_person") row.state = "waiting";
     }
@@ -126,26 +128,97 @@ function requestCount(row: Conversation, input: Turn): number | undefined {
 function pendingReason(row: Conversation, policy: Config | undefined, holds: Map<string, boolean>) {
   if (!policy || row.state === "resolved" || row.state === "with_person") return;
   if (row.asks - row.handledAsks >= policy.threshold) return "customer_asked";
+  if (row.receivedOnHold && holds.get(JSON.stringify([policy.seat, policy.task]))) return "quality_hold";
   if (row.handover || holds.get(JSON.stringify([policy.seat, policy.task])) ||
       row.messages.some(m => m.direction === "in" && m.asked === undefined)) return "no_answer";
 }
 
-interface Desk { conversations: Map<string, Conversation>; policy?: Config; holds: Map<string, boolean> }
+interface Sampling {
+  rows: Map<string, Sample>;
+  conversations: Map<string, Conversation>;
+  replies: Map<string, number>;
+  wroteAgain: Set<string>;
+  policy?: Config;
+}
+const samples: Projection<Sampling> = {
+  init: () => ({ rows: new Map(), conversations: new Map(), replies: new Map(), wroteAgain: new Set() }),
+  apply(state, event) {
+    const settings = policy.apply(state.policy, event);
+    if (settings !== state.policy) return { ...state, policy: settings };
+    const id = (event.data as { id?: string } | null)?.id;
+    if (!id) return state;
+    const sample = state.rows.get(id);
+    if (sample) {
+      if (event.type !== "contact.graded") return state;
+      const { grader, verdict } = event.data as { grader: Kind; verdict: Verdict };
+      const rows = new Map(state.rows).set(id, { ...sample, firstGrade: sample.firstGrade ?? event.seq,
+        grades: { ...sample.grades, [grader]: verdict } });
+      return { ...state, rows };
+    }
+    const pending = conversations.apply(state.conversations, event);
+    if (pending === state.conversations) return state;
+    const next = { ...state, conversations: pending };
+    const at = Date.parse(event.at);
+    if (event.type === "contact.replied" && event.actor.kind === "agent") {
+      next.replies = new Map(state.replies).set(id, at);
+    }
+    const lastReply = state.replies.get(id);
+    if (settings && event.type === "contact.received" && lastReply !== undefined && at - lastReply < settings.quietMs) {
+      next.wroteAgain = new Set(state.wroteAgain).add(id);
+    }
+    if (!settings || (event.type !== "contact.resolved" && event.type !== "contact.escalated")) return next;
+    const row = pending.get(id)!;
+    if (state.wroteAgain.has(id) || row.escalations.includes("customer_asked") ||
+        selected(event.spaceId ?? event.space, id, settings.sampleShare)) {
+      next.rows = new Map(state.rows).set(id, { id, policy: settings, seq: event.seq, messages: row.messages,
+        escalations: row.escalations, grades: {} });
+      pending.delete(id);
+      next.replies = new Map(next.replies);
+      next.replies.delete(id);
+      next.wroteAgain = new Set(next.wroteAgain);
+      next.wroteAgain.delete(id);
+    }
+    return next;
+  },
+};
+interface Desk {
+  policies: Map<string, Config>;
+  conversations: Map<string, Conversation>;
+  policy?: Config;
+  holds: Map<string, boolean>;
+  lifts: Map<string, number>;
+}
 const desk: Projection<Desk> = {
-  init: () => ({ conversations: new Map(), holds: new Map() }),
+  init: () => ({ conversations: new Map(), holds: new Map(), lifts: new Map(), policies: new Map() }),
   apply(state, event) {
     const settings = policy.apply(state.policy, event);
     const quality = holds.apply(state.holds, event);
     const rows = conversations.apply(state.conversations, event);
+    const id = (event.data as { id?: string } | null)?.id ?? "";
+    let { lifts, policies } = state;
+    if (settings && settings !== state.policy) {
+      policies = new Map(policies).set(JSON.stringify([settings.seat, settings.task]), settings);
+    }
+    const row = rows.get(id);
+    if (row && settings && event.type === "contact.received") {
+      if (!state.conversations.has(id) && quality.get(JSON.stringify([settings.seat, settings.task]))) {
+        rows.set(id, { ...rows.get(id)!, receivedOnHold: true });
+      }
+    }
+    if (event.type === "contact.holdset") {
+      const { seat, task, held } = event.data as { seat: string; task: string; held: boolean };
+      const key = JSON.stringify([seat, task]);
+      if (!held && state.holds.get(key)) lifts = new Map(lifts).set(key, event.seq);
+    }
     const policyChanged = settings !== state.policy || quality !== state.holds;
     if (!policyChanged && rows === state.conversations) return state;
     const next = rows === state.conversations ? new Map(rows) : rows;
-    const affected = policyChanged ? rows.values() : [rows.get((event.data as { id: string }).id)!];
+    const affected = policyChanged ? rows.values() : [next.get(id)!];
     for (const row of affected) {
       const since = pendingReason(row, settings, quality) ? row.pendingSince ?? Date.parse(event.at) : undefined;
       if (since !== row.pendingSince) next.set(row.id, { ...row, pendingSince: since });
     }
-    return { conversations: next, policy: settings, holds: quality };
+    return { lifts, policies, conversations: next, policy: settings, holds: quality };
   },
 };
 function routeHandover(row: Conversation, role: string, tasks: ReadonlyMap<string, unknown>, commandId: string,
@@ -162,13 +235,35 @@ function sweep(row: Conversation, policy: Config, holds: Map<string, boolean>, t
   return routeHandover(row, policy.role, tasks, id, { reason, timeout: true });
 }
 const settingsSchema = object({ ...config.properties, handoverMs: number });
-const configuration = { ...settingsSchema, optional: ["threshold", "handoverMs"] } as const;
+const qualitySettings = object({ ...settingsSchema.properties, sampleShare: number,
+  qualityWindow: number, maxBadShare: number });
+const configuration = { ...qualitySettings,
+  optional: ["threshold", "handoverMs", "sampleShare", "qualityWindow", "maxBadShare"] } as const;
 const escalationCommand = { ...object({ ...escalation.properties, timeout: flag }), optional: ["message", "asked", "reason", "earlier", "timeout"] } as const;
 const escalated = { ...object({ ...escalation.properties, role: string, task: string }), optional: ["earlier"] } as const;
+function positiveInteger(value: number) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+function availableTo(row: Conversation | undefined, actor: Actor): row is Conversation {
+  return !!row && row.state !== "resolved" && (row.state !== "with_person" || row.holder === actor.id);
+}
+function needsHandover(row: Conversation, policy: Config, holds: Map<string, boolean>, requests: number) {
+  return !row.holder && (requests >= policy.threshold || holds.get(JSON.stringify([policy.seat, policy.task])));
+}
+function canResolve(row: Conversation, policy: Config, actor: Actor, timeout: boolean, now: Date) {
+  if (timeout) return row.state === "waiting" && now.getTime() - row.updated >= policy.quietMs;
+  return actor.kind === "person" || actor.kind === "agent";
+}
 const module = defineModule({
-  name: "contact", projections: { desk, crm: crm.projections.conversations, tasks: work.projections.tasks, assignments: work.projections.assignments },
+  name: "contact", projections: { desk, samples, crm: crm.projections.conversations, tasks: work.projections.tasks, assignments: work.projections.assignments },
   events: {
-    "contact.configured": [{ v: 1, schema: config }, { v: 2, schema: settingsSchema, upcast: data => ({ ...data as Config, threshold: Math.min((data as Config).threshold, 2), handoverMs: defaultHandoverMs }) }], "contact.holdset": { v: 1, schema: hold },
+    "contact.configured": [{ v: 1, schema: config }, { v: 2, schema: settingsSchema,
+      upcast: data => ({ ...data as Config, threshold: Math.min((data as Config).threshold, 2),
+        handoverMs: defaultHandoverMs }) },
+      { v: 3, schema: qualitySettings, upcast: data => ({ ...qualityDefaults, ...data as Config }) }],
+    "contact.holdset": [{ v: 1, schema: hold }, { v: 2, schema: { ...object({ ...hold.properties, reason: string }),
+      optional: ["reason"] }, upcast: data => data }],
+    "contact.graded": { v: 1, schema: gradeSchema },
     "contact.received": [{ v: 1, schema: legacyReceive }, { v: 2, schema: receive, upcast: upgradeReceived }],
     "contact.replied": { v: 1, schema: reply },
     "contact.escalated": [{ v: 1, schema: escalated }, { v: 2, schema: { ...object({ ...escalated.properties, timeout: flag }), optional: ["earlier", "timeout", "message", "asked"] }, upcast: data => data }],
@@ -180,9 +275,41 @@ const module = defineModule({
     "contact.configure": { schema: configuration, decide(_, { input, actor }) {
       const handoverMs = input.handoverMs ?? defaultHandoverMs;
       const threshold = input.threshold ?? 2;
-      if (!Number.isSafeInteger(handoverMs) || handoverMs < 1 || actor.kind !== "person" || !Number.isSafeInteger(threshold) || threshold < 1 || threshold > 2 || !Number.isSafeInteger(input.quietMs) || input.quietMs < 1 ||
-          ![input.role, input.playbook, input.seat, input.task].every(s => s.trim())) return refuse("Expected a person and a valid contact policy.");
-      return { events: [{ type: "contact.configured", stream: "contact-policy:settings", v: 2, data: { ...input, threshold, handoverMs } }] };
+      const names = [input.role, input.playbook, input.seat, input.task];
+      if (actor.kind !== "person" || !names.every(s => s.trim()) || !positiveInteger(handoverMs) ||
+          !positiveInteger(input.quietMs) || !positiveInteger(threshold) || threshold > 2) {
+        return refuse("Expected a person and a valid contact policy.");
+      }
+      const quality = { ...qualityDefaults, ...input };
+      if (![quality.sampleShare, quality.maxBadShare].every(n => n >= 0 && n <= 1) ||
+          !Number.isSafeInteger(quality.qualityWindow) || quality.qualityWindow < 1) return refuse("Invalid quality policy.");
+      return { events: [{ type: "contact.configured", stream: "contact-policy:settings", v: 3,
+        data: { ...quality, threshold, handoverMs } }] };
+    } },
+    "contact.grade": { seatless: true, schema: gradeSchema, decide({ desk, samples, tasks }, { input, actor, principal, id }) {
+      const sample = samples.rows.get(input.id);
+      if (!principal || actor.kind === "person" || !sample || sample.grades[input.grader] ||
+          !validVerdict(input.verdict)) return refuse("Expected a delegated grader and an outstanding grade.");
+      if (input.grader === "model") {
+        if (!input.model?.trim() || !/^[a-f0-9]{64}$/.test(input.recordingHash ?? "")) return refuse("Missing model provenance.");
+      } else if (input.model !== undefined || input.recordingHash !== undefined) return refuse("Unexpected model provenance.");
+      const events = change("contact.graded", input).events;
+      const { task, seat } = sample.policy;
+      const key = JSON.stringify([seat, task]);
+      const policy = desk.policies.get(key)!;
+      const updated = new Map(samples.rows).set(sample.id, { ...sample, firstGrade: sample.firstGrade ?? Infinity,
+        grades: { ...sample.grades, [input.grader]: input.verdict } });
+      const measured = windowReport(updated.values(), policy, desk.lifts.get(key));
+      if (measured.bad > Math.floor(policy.maxBadShare * policy.qualityWindow) && !desk.holds.get(key)) {
+        const notice = "quality-" + id;
+        if (tasks.has(notice)) return refuse("Task id already in use.");
+        events.push({ type: "contact.holdset", stream: "contact-policy:holds", v: 2,
+          data: { seat, task, held: true, reason: "quality" } });
+        events.push(...record("task.routed", "task:" + notice, { id: notice, role: "owner", item: "quality:" + task,
+          definitionOfDone: "Quality hold engaged on " + task + ": review the sampled conversations " +
+            JSON.stringify(measured.ids) }).events);
+      }
+      return { events };
     } },
     "contact.sethold": { schema: hold, decide({ desk: { policy } }, { actor, input }) {
       if (actor.kind !== "person" || policy?.seat !== input.seat || policy.task !== input.task) return refuse("Expected a person and the configured task.");
@@ -206,12 +333,13 @@ const module = defineModule({
     } },
     "contact.reply": { schema: reply, border: true, decide({ desk: { conversations, policy, holds } }, { input, actor }) {
       const row = conversations.get(input.id);
-      if (!policy || !row || row.state === "resolved" || !["agent", "person"].includes(actor.kind) || !input.text.trim() ||
-          (row.state === "with_person" && row.holder !== actor.id) || (row.handover && input.kind !== "handover")) return refuse("Conversation unavailable for reply.");
+      if (!policy || !availableTo(row, actor) || !["agent", "person"].includes(actor.kind) ||
+          !input.text.trim() || (row.handover && input.kind !== "handover")) {
+        return refuse("Conversation unavailable for reply.");
+      }
       const requests = requestCount(row, input);
       if (requests === undefined) return refuse("Classify every pending message consistently.");
-      if (!row.holder && input.kind !== "handover" && (requests >= policy.threshold ||
-          holds.get(JSON.stringify([policy.seat, policy.task])))) return refuse("Handover required.");
+      if (input.kind !== "handover" && needsHandover(row, policy, holds, requests)) return refuse("Handover required.");
       return change("contact.replied", input);
     } },
     "contact.escalate": { seatless: true, schema: escalationCommand, decide({ desk: { conversations, policy, holds }, tasks }, { input, id, actor }, { now }) {
@@ -239,10 +367,15 @@ const module = defineModule({
     "contact.resolve": { schema: { ...object({ ...key, timeout: flag }), optional: ["timeout"] }, decide({ desk: { conversations, policy, holds }, tasks }, { input, actor, id }, { now }) {
       const row = conversations.get(input.id);
       if (input.timeout && row?.pendingSince !== undefined && policy) return sweep(row, policy, holds, tasks, id, now);
-      if (!row || !policy || row.state === "resolved" || row.handover || (row.state === "with_person" && row.holder !== actor.id) ||
-          (!row.holder && (row.asks - row.handledAsks >= policy.threshold || holds.get(JSON.stringify([policy.seat, policy.task]))))) return refuse("Conversation unavailable for resolution.");
-      if ((actor.kind !== "person" || input.timeout) && row.messages.some(m => m.direction === "in" && m.asked === undefined)) return refuse("Classify every inbound before resolving.");
-      if (input.timeout ? row.state !== "waiting" || now.getTime() - row.updated < policy.quietMs : !["person","agent"].includes(actor.kind)) return refuse("Resolution unavailable.");
+      if (!policy || !availableTo(row, actor) || row.handover ||
+          needsHandover(row, policy, holds, row.asks - row.handledAsks)) {
+        return refuse("Conversation unavailable for resolution.");
+      }
+      const unclassified = row.messages.some(m => m.direction === "in" && m.asked === undefined);
+      if ((actor.kind !== "person" || input.timeout) && unclassified) {
+        return refuse("Classify every inbound before resolving.");
+      }
+      if (!canResolve(row, policy, actor, !!input.timeout, now)) return refuse("Resolution unavailable.");
       return change("contact.resolved", { ...input, timeout: input.timeout ?? false });
     } },
   },
@@ -274,6 +407,15 @@ module.routes.set("contact.reply", { ...replyRoute, run(space, command, approved
   }
   return replyRoute.run(space, command, approved);
 } });
+function seatHolder(space: Space, seat: string) {
+  return (space.read({ stream: "seat:" + seat })[0]?.data as { holder?: string } | undefined)?.holder;
+}
+const gradeRoute = module.routes.get("contact.grade")!;
+module.routes.set("contact.grade", { ...gradeRoute, run(space, command, approved) {
+  const sample = rebuild(space, samples).rows.get((command.input as { id: string }).id);
+  if (sample && seatHolder(space, sample.policy.seat) === command.actor.id) return refuse("Expected an independent grader.");
+  return gradeRoute.run(space, command, approved);
+} });
 // Escalation runs outside every seat, so a classified escalation by an agent comes only from the
 // configured seat's holder: another agent could otherwise record what the customer asked for.
 // The timeout check stays open to any authorized caller; it only ever moves a customer to a person.
@@ -282,7 +424,7 @@ module.routes.set("contact.escalate", { ...escalateRoute, run(space, command, ap
   const input = command.input as { timeout?: unknown };
   if (command.actor.kind === "agent" && input.timeout !== true) {
     const settings = rebuild(space, policy);
-    const holder = settings && (space.read({ stream: "seat:" + settings.seat })[0]?.data as { holder?: string } | undefined)?.holder;
+    const holder = settings && seatHolder(space, settings.seat);
     if (holder !== command.actor.id) return refuse("Expected the contact seat's holder.");
   }
   return escalateRoute.run(space, command, approved);
@@ -305,17 +447,62 @@ queries.set("contact.queue", { schema: object({}), permission: "contact.queue", 
       ...(row.pendingSince !== undefined && { pending: { reason: pendingReason(row, policy, holds), ageMs: Math.max(0, now - row.pendingSince) } }),
     }));
   } });
+function evidence(space: Space, sample: Sample, actor: Actor, principal: string | null) {
+  const { id, messages, escalations, policy, seq, grades } = sample;
+  const pages = [];
+  let complete = true;
+  const refs = new Map<string, { id: string; version: number }>();
+  for (const message of messages) {
+    if (message.kind !== "answer" || message.direction !== "out") continue;
+    for (const ref of (message.sources ?? []) as { id: string; version: number }[]) {
+      refs.set(JSON.stringify(ref), ref);
+    }
+  }
+  // A no-answer handover has no citation. Recover its playbook at the point of handover.
+  if (escalations.at(-1) === "no_answer") {
+    const historical = rebuild(space, knowledge.projections.pages, { throughSeq: seq });
+    for (const [id, page] of historical) {
+      let ancestor: string | undefined = id;
+      while (ancestor && ancestor !== policy.playbook) ancestor = historical.get(ancestor)?.parent;
+      if (!ancestor) continue;
+      const ref = { id, version: page.history.at(-1)!.version };
+      refs.set(JSON.stringify(ref), ref);
+    }
+  }
+  for (const ref of refs.values()) {
+    const current = readPage(space, ref.id, actor, principal);
+    const revision = current?.history.find(r => r.version === ref.version);
+    if (!revision) { complete = false; continue; }
+    pages.push({ ...ref, body: revision.body, changed: current!.history.at(-1)!.version !== ref.version });
+  }
+  return { id, messages, escalations, pages, complete,
+    pending: (["rule", "model"] as const).filter(kind => !grades[kind]) };
+}
+queries.set("contact.samples", {
+  schema: { ...object({ grader: gradeSchema.properties.grader }), optional: ["grader"] },
+  permission: "contact.samples", outputSchema: { type: "array" },
+  run(space, input, actor, principal) {
+    return space.readTransaction(() => [...rebuild(space, samples).rows.values()]
+      .filter(s => input.grader ? !s.grades[input.grader as Kind] : !s.grades.rule || !s.grades.model)
+      .map(s => evidence(space, s, actor, principal)));
+  } });
 queries.set("contact.report", { schema: object({}), permission: "contact.report", outputSchema: { type: "object" }, run(space) {
   const states = { open: 0, waiting: 0, with_person: 0, resolved: 0 };
   const escalations = Object.fromEntries(reasons.map(reason => [reason, 0]));
   let waitingMs = 0, sweepEscalations = 0;
   const now = space.now().getTime();
-  for (const row of rebuild(space, conversations).values()) {
+  const state = rebuild(space, desk);
+  for (const row of state.conversations.values()) {
     states[row.state]++;
     sweepEscalations += row.sweepEscalations ?? 0;
     for (const reason of row.escalations) escalations[reason]!++;
     waitingMs += row.waitMs + (row.state === "open" ? Math.max(0, now - row.waitingSince) : 0);
   }
-  return { states, escalations, sweepEscalations, waitingMs };
+  const graded = rebuild(space, samples).rows;
+  const quality = [...state.policies].map(([key, policy]) => {
+    const { ids, ...counts } = windowReport(graded.values(), policy, state.lifts.get(key));
+    return { seat: policy.seat, task: policy.task, held: !!state.holds.get(key), ...counts };
+  });
+  return { states, escalations, sweepEscalations, waitingMs, quality };
 } });
-export const contact = { ...module, projections: { conversations, policy, holds }, queries };
+export const contact = { ...module, projections: { conversations, policy, holds, samples }, queries };

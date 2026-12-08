@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@singularity/grader-claude": "workspace:*",
     "@singularity/interface": "workspace:*",
     "@singularity/kernel": "workspace:*"
   }

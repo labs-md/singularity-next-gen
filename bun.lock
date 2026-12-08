@@ -25,6 +25,14 @@
         "@singularity/modules": "workspace:*",
       },
     },
+    "packages/grader-claude": {
+      "name": "@singularity/grader-claude",
+      "dependencies": {
+        "@singularity/kernel": "workspace:*",
+        "@singularity/modules": "workspace:*",
+        "@singularity/worker-claude": "workspace:*",
+      },
+    },
     "packages/interface": {
       "name": "@singularity/interface",
       "bin": {
@@ -48,6 +56,7 @@
     "packages/server": {
       "name": "@singularity/server",
       "dependencies": {
+        "@singularity/grader-claude": "workspace:*",
         "@singularity/interface": "workspace:*",
         "@singularity/kernel": "workspace:*",
       },
@@ -81,6 +90,8 @@
     "@singularity/context": ["@singularity/context@workspace:packages/context"],
 
     "@singularity/examples": ["@singularity/examples@workspace:examples"],
+
+    "@singularity/grader-claude": ["@singularity/grader-claude@workspace:packages/grader-claude"],
 
     "@singularity/interface": ["@singularity/interface@workspace:packages/interface"],
 

@@ -1,0 +1,11 @@
+{
+  "name": "@singularity/grader-claude",
+  "private": true,
+  "type": "module",
+  "exports": "./index.ts",
+  "dependencies": {
+    "@singularity/kernel": "workspace:*",
+    "@singularity/modules": "workspace:*",
+    "@singularity/worker-claude": "workspace:*"
+  }
+}

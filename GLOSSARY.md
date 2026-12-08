@@ -60,6 +60,8 @@
 
 **Projection.** A view of state rebuilt from the event log.
 
+**Quality hold.** A pause on a contact task that routes new conversations to a person when sampled grades exceed its allowed share of bad conversations. A person lifts the hold.
+
 **Role.** A set of permissions and work, held by people. Agents, code and connectors act through delegations, never through roles of their own.
 
 **Seat.** A position, such as a steward, that a person or an agent can hold. Its state belongs to the seat, not to whoever holds it.
