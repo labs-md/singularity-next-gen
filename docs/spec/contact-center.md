@@ -28,8 +28,18 @@ The first version handles text. Channels connect through drivers. The simulator 
 | Channels | Connectors: one contract, message in and message out |
 
 A verified inbound update identifies its channel, external sender, provider message id and provider timestamp.
-The connector creates a CRM party and conversation keyed by channel and sender before submitting the message.
+The connector creates a CRM party and conversation keyed by channel, business account (when scoped) and external sender before submitting the message.
 A durable subscription consumes released replies. Its cursor advances after the connector records the send outcome.
+The channel may report acceptance, an echo and a read receipt. A delivered receipt is optional.
+The send operation receives the released reply's actor kind and the latest inbound message time. The connector
+enforces its own byte limit and time windows on each attempt. A human-only window requires a person-authored reply.
+
+An echo with a known outbound message ID confirms the send. For a reply sent outside the system the connector
+submits `contact.observe`. This records the transcript entry and routes the conversation to a person in one command.
+The worker stays silent and the deadline skips the conversation until human resolution or handback.
+`contact.update` attaches an edit, retraction or reaction to the original provider message ID. Revisions preserve
+the existing request classification and a retraction leaves a marked entry in history. For scoped accounts an
+undelivered reply records its reason and routes an immediate follow-up to the configured role.
 
 The kernel gains mandates and nothing that names a business.
 
@@ -44,7 +54,7 @@ open ──reply──▶ waiting on customer ──message──▶ open
   └──resolve──▶ resolved ──message──▶ open (reopened)
 ```
 
-- **Message in.** A connector submits `contact.receive` with the channel, the customer, the message id and the text. An identical retry records the message once. Reusing a channel message id with different text returns the module refusal `message_conflict`. The CRM conversations view returns only conversation metadata to callers who lack Contact read permission for that conversation.
+- **Message in.** A connector submits `contact.receive` with the channel, the customer, the message id and the text. An identical retry records the message once. Scoped accounts deduplicate by provider message ID even after an edit. For unscoped channels, reusing a message ID with different text returns the module refusal `message_conflict`. The CRM conversations view returns only conversation metadata to callers who lack Contact read permission for that conversation.
 - **Reply.** The worker submits `contact.reply`. It crosses a border (a message to the outside world) and runs under
   the mandate. A reply has a kind: `answer`, `question`, `handover` or `closing`. An `answer` names the playbook pages,
   with their versions, that it rests on. An answer without a current, readable playbook source is refused. The module

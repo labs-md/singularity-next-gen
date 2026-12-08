@@ -6,6 +6,7 @@
     "./channel": "./channel/index.ts",
     "./payment": "./payment/index.ts",
     "./recurrente": "./recurrente/index.ts",
+    "./instagram": "./instagram/index.ts",
     "./whatsapp": "./whatsapp/index.ts"
   },
   "dependencies": {

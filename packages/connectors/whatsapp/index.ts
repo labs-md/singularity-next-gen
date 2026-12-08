@@ -1,4 +1,5 @@
-import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { createHash } from "node:crypto";
+import { signedWebhook } from "../channel/webhook";
 import type { channel, Outcome, Send } from "../channel";
 
 export interface Settings { appSecret: string; verifyToken: string; accessToken: string; phoneId: string }
@@ -69,50 +70,21 @@ export function webhook(config: Settings, port: Port) {
     if (!reported) console.warn("WhatsApp webhook contains an unidentifiable update.");
     reported = true;
   }
-  return async (request: Request) => {
-    const params = new URL(request.url).searchParams;
-    if (request.method === "GET") {
-      if (params.get("hub.mode") === "subscribe" && params.get("hub.verify_token") === config.verifyToken &&
-          params.has("hub.challenge")) return new Response(params.get("hub.challenge"));
-      return new Response(null, { status: 403 });
-    }
-    if (request.method !== "POST") return new Response(null, { status: 405 });
-    const signature = request.headers.get("X-Hub-Signature-256") ?? "";
-    if (!/^sha256=[0-9a-f]{64}$/.test(signature)) return new Response(null, { status: 403 });
-    const chunks: Uint8Array[] = [];
-    let size = 0;
-    const reader = request.body?.getReader();
-    if (!reader) return new Response(null, { status: 400 });
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      size += value.byteLength;
-      if (size > 3 * 1024 * 1024) {
-        await reader.cancel();
-        return new Response(null, { status: 413 });
+  return signedWebhook(config, async payload => {
+    if (payload.object !== "whatsapp_business_account") return new Response(null, { status: 400 });
+    let recorded = true;
+    for (const entry of list(payload.entry) as { changes?: unknown }[]) {
+      if (!entry?.changes) { warn(); continue; }
+      for (const change of list(entry.changes) as { field?: string; value?: Update }[]) {
+        if (!change?.field) { warn(); continue; }
+        if (change.field !== "messages") continue;
+        if (!change.value?.metadata?.phone_number_id) { warn(); continue; }
+        if (change.value.metadata.phone_number_id !== config.phoneId) continue;
+        if (!await consume(change.value, port, warn)) recorded = false;
       }
-      chunks.push(value);
     }
-    const body = Buffer.concat(chunks);
-    const digest = createHmac("sha256", config.appSecret).update(body).digest();
-    if (!timingSafeEqual(digest, Buffer.from(signature.slice(7), "hex"))) return new Response(null, { status: 403 });
-    try {
-      const payload = JSON.parse(body.toString());
-      if (payload.object !== "whatsapp_business_account") return new Response(null, { status: 400 });
-      let recorded = true;
-      for (const entry of list(payload.entry) as { changes?: unknown }[]) {
-        if (!entry?.changes) { warn(); continue; }
-        for (const change of list(entry.changes) as { field?: string; value?: Update }[]) {
-          if (!change?.field) { warn(); continue; }
-          if (change.field !== "messages") continue;
-          if (!change.value?.metadata?.phone_number_id) { warn(); continue; }
-          if (change.value.metadata.phone_number_id !== config.phoneId) continue;
-          if (!await consume(change.value, port, warn)) recorded = false;
-        }
-      }
-      return new Response(null, { status: recorded ? 200 : 503 });
-    } catch { return new Response(null, { status: 503 }); }
-  };
+    return new Response(null, { status: recorded ? 200 : 503 });
+  });
 }
 export function graph(config: Settings, post: typeof fetch = fetch, now = Date.now,
   sleep: (ms: number) => Promise<void> = Bun.sleep): Send {

@@ -3,31 +3,34 @@ import { isObject, kernelRecords, type openKernel } from "@singularity/kernel";
 import type { Operations } from "../../interface";
 
 export const channelCap = ["party.create", "conversation.open", "contact.receive", "contact.delivery"];
+export const observedChannelCap = [...channelCap, "contact.observe", "contact.update"];
 export interface Incoming {
   sender: string; alias?: string; message: string; text: string; receivedAt: number; unsupported?: boolean;
 }
 export interface Outcome {
-  status: "accepted" | "sent" | "delivered" | "read" | "failed";
-  external?: string; reason?: string;
+  status: "accepted" | "echoed" | "sent" | "delivered" | "read" | "failed";
+  external?: string; reason?: string; customerMustWrite?: boolean;
 }
 export interface Dispatch {
   sender: string; text: string; reply: number; lastInbound: () => number;
+  actorKind?: string;
   authorize: () => void;
 }
 export type Send = (dispatch: Dispatch) => Promise<Outcome>;
 
 export async function channel(kernel: ReturnType<typeof openKernel>, api: Operations, name: string, send: Send,
-  warn = console.error) {
+  warn = console.error, account?: string) {
   const { space } = kernel;
   const actor = { kind: "connector", id: name } as const;
   let warnedBroad = false;
-  function authority(required = channelCap) {
+  const capabilities = account ? observedChannelCap : channelCap;
+  function authority(required = capabilities) {
     const policy = space.readLatest({ stream: "contact-policy:settings" }).at(-1);
     if (!policy?.intent) throw new Error("Missing contact policy.");
     const principal = policy.actor.id;
     const cap = kernelRecords(space).delegation(name, principal)?.cap ?? [];
-    const broad = cap.some(p => !channelCap.includes(p));
-    if (broad && !warnedBroad) warn("Narrow the " + name + " connector delegation to " + channelCap.join(", ") + ".");
+    const broad = cap.some(p => !capabilities.includes(p));
+    if (broad && !warnedBroad) warn("Narrow the " + name + " connector delegation to " + capabilities.join(", ") + ".");
     warnedBroad = broad;
     const denied = required.some(p => kernel.checkPermission(actor, principal, p) !== undefined);
     if (denied) throw new Error("Invalid channel delegation.");
@@ -39,7 +42,7 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
     if (!isObject(result) || result.status !== "accepted") throw new Error("Channel operation refused.");
   }
   function key(sender: string) {
-    return createHash("sha256").update(JSON.stringify([name, sender])).digest("hex");
+    return createHash("sha256").update(JSON.stringify(account ? [name, account, sender] : [name, sender])).digest("hex");
   }
   async function ensure(stream: string, type: string, input: unknown) {
     if (space.streamVersion(stream)) return;
@@ -49,14 +52,15 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
       if (!space.streamVersion(stream)) throw error;
     }
   }
-  async function receive(message: Incoming) {
+  async function receive(message: Incoming, observed = false) {
     authority();
     const identities = [...space.eventsOfType("contact.received"), ...space.eventsOfType("contact.senderlinked")];
     const known = identities.find(e => {
       if (e.actor.id !== name || e.actor.kind !== "connector") return false;
-      const d = e.data as Incoming & { channel: string };
+      const d = e.data as Incoming & { channel: string; account?: string };
       const identifiers = [d.sender, d.alias].filter(Boolean);
-      return d.channel === name && (identifiers.includes(message.sender) || identifiers.includes(message.alias));
+      return d.account === account && d.channel === name &&
+        (identifiers.includes(message.sender) || identifiers.includes(message.alias));
     });
     const sender = known ? (known.data as Incoming).sender : message.sender;
     const alias = [message.sender, message.alias].find(identifier => identifier && identifier !== sender);
@@ -64,7 +68,8 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
     const customer = "sender-" + id;
     await ensure("party:" + customer, "party.create", { id: customer, name: customer, kind: "person" });
     await ensure("conversation:" + id, "conversation.open", { id, party: customer });
-    await command("contact.receive", { id, customer, channel: name, ...message, sender, ...(alias && { alias }) });
+    await command(observed ? "contact.observe" : "contact.receive", { id, customer, channel: name, ...message,
+      sender, ...(account && { account }), ...(alias && { alias }) });
   }
   let intake = Promise.resolve();
   function inbound(message: Incoming) {
@@ -72,15 +77,46 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
     intake = recorded.catch(() => {});
     return recorded;
   }
-  const subscription = await space.writeWhenFree(() => space.subscribe("channel." + name, ["contact.replied"]));
+  const subscriber = ["channel", name, account].filter(Boolean).join(".");
+  const subscription = await space.writeWhenFree(() => space.subscribe(subscriber, ["contact.replied"]));
+  // Serialize echoes and sends for one conversation so the acceptance is durable before matching its echo.
+  const turns = new Map<string, Promise<void>>();
+  const observing = new Map<string, number>();
+  async function turn(stream: string, run: () => Promise<void>) {
+    const task = (turns.get(stream) ?? Promise.resolve()).catch(() => {}).then(run);
+    turns.set(stream, task);
+    try { await task; } finally { if (turns.get(stream) === task) turns.delete(stream); }
+  }
+  async function observed(message: Incoming) {
+    const stream = "contact:" + key(message.sender);
+    authority();
+    const records = space.read({ stream });
+    if (records.some(e => e.type === "contact.observed" && (e.data as Incoming).message === message.message)) return;
+    const receipt = { status: "echoed", external: message.message } as const;
+    if (records.some(e => e.type === "contact.deliveryrecorded" && (e.data as Outcome).external === message.message)) {
+      await status(receipt, undefined, message.sender);
+      return;
+    }
+    observing.set(stream, (observing.get(stream) ?? 0) + 1);
+    await turn(stream, async () => {
+      try {
+        if (!await status(receipt, undefined, message.sender))
+          await receive(message, true);
+      } finally {
+        const remaining = observing.get(stream)! - 1;
+        if (remaining) observing.set(stream, remaining);
+        else observing.delete(stream);
+      }
+    });
+  }
   type Reply = NonNullable<ReturnType<typeof subscription.next>>;
   async function dispatch(event: Reply) {
     const { id, text } = event.data as { id: string; text: string };
     const history = () => space.read({ stream: event.stream });
     const records = history();
-    const origin = records.find(e => e.type === "contact.received")?.data as
-      (Incoming & { channel: string }) | undefined;
-    if (origin?.channel === name) {
+    const origin = records.find(e => e.type === "contact.received" || e.type === "contact.observed")?.data as
+      (Incoming & { channel: string; account?: string }) | undefined;
+    if (origin?.channel === name && origin.account === account) {
       const reply = event.seq;
       const prior = records.filter(e => (e.data as { reply?: number }).reply === reply);
       if (!prior.some(e => (e.data as { status: string }).status !== "attempt")) {
@@ -96,7 +132,18 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
             return e.type === "contact.received" && e.actor.id === name && d.sender === origin.sender
               ? Math.max(latest, d.receivedAt) : latest;
           }, -Infinity);
-          outcome = await send({ sender: origin.sender, text, reply, lastInbound, authorize: authority });
+          const superseded = () => event.actor.kind === "agent" && (observing.has(event.stream) ||
+            history().some(e => e.seq > reply && (e.type === "contact.observed" || (!!account && e.type === "contact.taken"))));
+          const authorize = () => {
+            authority();
+            if (superseded()) throw new Error("Reply superseded.");
+          };
+          try { outcome = await send({ sender: origin.sender, text, reply, lastInbound, authorize,
+            actorKind: event.actor.kind }); }
+          catch (error) {
+            if (!superseded()) throw error;
+            outcome = { status: "failed", reason: "person_answered" };
+          }
         }
         await command("contact.delivery", { id, reply, ...outcome });
       }
@@ -111,7 +158,7 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
     let cursor = first.seq - 1;
     const waiting: Reply[] = [];
     function launch(event: Reply) {
-      const task = dispatch(event).then(() => { finished.add(event.seq); })
+      const task = turn(event.stream, () => dispatch(event)).then(() => { finished.add(event.seq); })
         .catch(error => { failure = error; }).finally(() => { active.delete(event.stream); });
       active.set(event.stream, task);
     }
@@ -140,10 +187,11 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
     } finally { await Promise.all(active.values()); }
     return true;
   }
-  async function status(outcome: Outcome, reference?: number) {
+  async function status(outcome: Outcome, reference?: number, sender?: string) {
     const history = ["contact.deliveryrecorded", "contact.delivered", "contact.undelivered"]
       .flatMap(type => space.eventsOfType(type)).filter(e => e.actor.kind === "connector" && e.actor.id === name);
-    const match = history.find(e => {
+    const scoped = sender ? history.filter(e => e.stream === "contact:" + key(sender)) : history;
+    const match = scoped.find(e => {
       const d = e.data as { external?: string; reply?: number; status?: string };
       const sameMessage = outcome.external && d.external === outcome.external;
       return d.reply && (sameMessage || (d.reply === reference && d.status === "attempt"));
@@ -151,11 +199,11 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
     if (match) {
       const { id } = match.data as { id: string };
       await command("contact.delivery", { id, reply: (match.data as { reply: number }).reply, ...outcome });
-      return;
+      return true;
     }
     // A receipt can arrive before the provider returns its message id.
     const pending = new Set<number>();
-    for (const event of history) {
+    for (const event of scoped) {
       const d = event.data as { reply?: number; status?: string };
       if (!d.reply) continue;
       if (d.status === "attempt") pending.add(d.reply);
@@ -163,5 +211,9 @@ export async function channel(kernel: ReturnType<typeof openKernel>, api: Operat
     }
     if (pending.size) throw new Error("Waiting for the provider message id.");
   }
-  return { inbound, next, status, authority };
+  async function update(sender: string, message: string, action: "edit" | "retract" | "reaction",
+    value: string, revision: number) {
+    await command("contact.update", { id: key(sender), message, action, value, revision });
+  }
+  return { inbound, observed, next, status, authority, update };
 }

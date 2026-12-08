@@ -458,7 +458,7 @@ test("a misconfigured schedule warns once and still hands customers to a person"
 });
 test("legacy contact events upcast to the same value-free shape as new messages", async () => {
   const old = kernel.space.catalog.latest("contact.received", 1, { ...message, values: { secret: true } });
-  expect(old).toEqual({ v: 4, data: message });
+  expect(old).toEqual({ v: 5, data: message });
   await accept("contact.receive", message, inbox);
   expect(kernel.space.eventsOfType("contact.received")).toMatchObject([old]);
 });
@@ -817,4 +817,22 @@ test("cap and missing replay warnings each recur only on the next UTC day", asyn
       expect(String(errors.at(-1))).toContain("Model recording is disabled.");
     }
   } finally { rmSync(dir, { recursive: true }); }
+});
+
+test("a reply observed on the channel reserves the conversation until a person returns or resolves it", async () => {
+  await accept("delegation.grant", { agent: inbox.id, principal: owner.id, cap: ["contact.receive", "contact.observe"] });
+  await accept("contact.receive", { ...message, account: "desk", sender: "sender", receivedAt: clock }, inbox);
+  for (const action of ["contact.handback", "contact.resolve"]) {
+    await accept("contact.observe", { ...message, message: action, account: "desk", sender: "sender",
+      receivedAt: clock }, inbox);
+    await reject("contact.reply", reply, worker);
+    clock += 24 * 3600_000;
+    await reject("contact.escalate", { id, timeout: true });
+    const task = (kernel.space.eventsOfType("task.routed").at(-1)!.data as { id: string }).id;
+    await accept("assignment.propose", { id: action, task, assignee: owner.id });
+    await accept("assignment.confirm", { id: action });
+    await accept("contact.takeover", { id, assignment: action });
+    await accept(action, { id });
+    if (action === "contact.handback") await accept("contact.reply", reply, worker);
+  }
 });

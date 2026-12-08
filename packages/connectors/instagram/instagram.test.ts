@@ -1,0 +1,312 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openKernel } from "@singularity/kernel";
+import { operations } from "../../interface";
+import { contact, crm, knowledge, work } from "../../modules";
+import { rebuild } from "@singularity/kernel";
+import { instagram } from "../../server/instagram";
+import { tokenFile } from "../../server/instagram-token";
+import { stat } from "node:fs/promises";
+import { channel, observedChannelCap } from "../channel";
+import { graph, webhook } from "./index";
+
+// Hand-written fixtures in Meta's documented Instagram Login shape. All values are synthetic.
+const config = { appSecret: "fixture-secret", verifyToken: "fixture-verify", account: "42" };
+const initial = 1_700_000_000_000;
+const day = 86_400_000;
+const body = "fixture customer text";
+const sender = "customer";
+const message = { mid: "in", text: body };
+let dir: string, clock: number, kernel: ReturnType<typeof openKernel>, port: Awaited<ReturnType<typeof channel>>;
+let calls: Record<string, unknown>[], logs: string[], delays: number[];
+let respond: () => Response;
+const warn = (s: string) => logs.push(s);
+async function open() {
+  kernel = openKernel(join(dir, "space.db"), [contact, crm, knowledge, work], { clock: () => new Date(clock) });
+  const fake = async (url: string, init: RequestInit) => {
+    expect(url).toBe("https://graph.instagram.com/v27.0/42/messages");
+    expect(init.headers).toMatchObject({ Authorization: "Bearer fixture-access" });
+    calls.push(JSON.parse(String(init.body)));
+    return respond();
+  };
+  const send = graph(config.account, () => "fixture-access", fake, () => clock, async ms => {
+    delays.push(ms);
+    clock += ms;
+  }, warn);
+  port = await channel(kernel, operations(kernel), "instagram", send, warn, config.account);
+}
+async function accepted(type: string, input: unknown) {
+  const result = await kernel.intake({ id: crypto.randomUUID(), type, actor: { id: "owner", kind: "person" },
+    principal: null, intent: { id: "help" }, expects: {}, input });
+  expect(result).toMatchObject({ status: "accepted" });
+}
+beforeEach(async () => {
+  dir = mkdtempSync(join(tmpdir(), "channel-"));
+  clock = initial;
+  calls = []; logs = []; delays = [];
+  respond = () => Response.json({ message_id: "out" });
+  await open();
+  kernel.bootstrap("owner");
+  await accepted("intent.set", { id: "help", goal: "Help", why: "Support", check: "Review", owner: "owner",
+    whatWouldChange: "Needs" });
+  await accepted("identity.register", { id: "worker", kind: "agent" });
+  await accepted("identity.register", { id: "instagram", kind: "connector" });
+  await accepted("delegation.grant", { agent: "instagram", principal: "owner", cap: observedChannelCap });
+  await accepted("seat.create", { id: "desk", holder: "worker", area: "support", budget: 20, intents: ["help"],
+    activation: "report", uncovered: "refuse", tasks: [{ type: "contact.reply", mode: "shadow" }] });
+  await accepted("page.create", { id: "book", title: "Guide", body: "", readRoles: [] });
+  await accepted("contact.configure", { seat: "desk", task: "contact.reply", playbook: "book", role: "owner",
+    quietMs: 100, handoverMs: 10 });
+});
+afterEach(() => { kernel.space.close(); rmSync(dir, { recursive: true, force: true }); });
+function envelope(field: object, outgoing = false) {
+  return JSON.stringify({ object: "instagram", entry: [{ id: config.account, time: clock, messaging: [{
+    sender: { id: outgoing ? config.account : sender }, recipient: { id: outgoing ? sender : config.account },
+    timestamp: clock, ...field }] }] });
+}
+function post(payload: string, signed = payload) {
+  const signature = createHmac("sha256", config.appSecret).update(signed).digest("hex");
+  return webhook(config, port, warn)(new Request("https://fixture.invalid/", { method: "POST", body: payload,
+    headers: { "X-Hub-Signature-256": "sha256=" + signature } }));
+}
+async function incoming() { expect((await post(envelope({ message }))).status).toBe(200); }
+function row() { return [...rebuild(kernel.space, contact.projections.conversations).values()][0]!; }
+function release(kind: "person" | "agent" = "agent", text = "fixture reply") {
+  const { id } = row();
+  kernel.space.append({ stream: "contact:" + id, type: "contact.replied", v: 1, actor: { kind, id: kind },
+    principal: "owner", intent: { id: "help", v: 1 }, command: null,
+    data: { id, message: message.mid, asked: true, kind: "question", text } });
+}
+test("challenge, forged signature, changed bytes and replay after restart", async () => {
+  const get = (token: string) => webhook(config, port)(new Request("https://fixture.invalid/?hub.mode=subscribe" +
+    "&hub.challenge=001&hub.verify_token=" + token));
+  expect((await get("wrong")).status).toBe(403);
+  expect(await (await get(config.verifyToken)).text()).toBe("001");
+  const payload = envelope({ message });
+  expect((await post(payload, "forged")).status).toBe(403);
+  expect((await post(payload + " ", payload)).status).toBe(403);
+  expect(kernel.space.eventsOfType("contact.received")).toHaveLength(0);
+  await incoming();
+  kernel.space.close();
+  await open();
+  await incoming();
+  for (const type of ["party.created", "conversation.opened", "contact.received"])
+    expect(kernel.space.eventsOfType(type)).toHaveLength(1);
+  expect(row()).toMatchObject({ account: config.account, sender });
+});
+test("edits, retractions and reactions preserve classification across replays", async () => {
+  await incoming();
+  release();
+  for (const field of [{ message_edit: { mid: "in", text: "edited", num_edit: 2 } },
+    { message_edit: { mid: "in", text: "older", num_edit: 1 } },
+    { reaction: { mid: "in", action: "react", reaction: "like" } }, { message: { mid: "in", is_deleted: true } }]) {
+    expect((await post(envelope(field))).status).toBe(200);
+    expect((await post(envelope(field))).status).toBe(200);
+  }
+  await incoming();
+  expect(row().messages[0]).toMatchObject({ retracted: true, asked: true, reaction: "like", customerData: { text: "edited" } });
+  expect(row().asks).toBe(1);
+  expect(kernel.space.eventsOfType("contact.updated")).toHaveLength(3);
+});
+test("own echo and read confirm the send, an app reply takes over and suppresses a queued send", async () => {
+  await incoming();
+  release();
+  await port.next();
+  const echo = (mid: string) => envelope({ message: { mid, text: "business reply", is_echo: true } }, true);
+  await post(echo("out"));
+  expect(row().state).toBe("waiting");
+  expect(kernel.space.eventsOfType("contact.deliveryrecorded").at(-1)?.data).toMatchObject({ status: "echoed" });
+  await post(envelope({ read: { mid: "out" } }));
+  expect(kernel.space.eventsOfType("contact.delivered").at(-1)?.data).toMatchObject({ status: "read" });
+  release();
+  await post(echo("native"));
+  await post(echo("native"));
+  await port.next();
+  expect(calls).toHaveLength(1);
+  expect(row().messages.at(-1)).toMatchObject({ direction: "out", actorKind: "person", text: "business reply" });
+  expect(row().state).toBe("with_person");
+  const queue = await operations(kernel).call("contact.queue", {}, { actor: { kind: "person", id: "owner" }, principal: null });
+  expect(queue).toMatchObject({ value: [{ state: "with_person" }] });
+  expect(JSON.stringify(queue)).not.toContain("pending");
+  expect(kernel.space.eventsOfType("task.routed")).toHaveLength(1);
+});
+test("attachment reaches a person without downloading content", async () => {
+  await post(envelope({ message: { mid: "media", attachments: [{ type: "image", payload: { url: "unused" } }] } }));
+  expect(row().needsPerson).toBe(true);
+  clock += 11;
+  await accepted("contact.escalate", { id: row().id, timeout: true });
+  expect(row().state).toBe("with_person");
+});
+for (const [kind, hours, sent, tagged] of [["person", 2, true, false], ["person", 30, true, true],
+  ["agent", 24, false, false], ["person", 192, false, false]] as const) {
+  test(kind + " at " + hours + " hours", async () => {
+    await incoming();
+    release(kind);
+    clock += hours * 3600_000;
+    await port.next();
+    expect(calls).toHaveLength(sent ? 1 : 0);
+    if (sent) {
+      expect(calls[0]).toMatchObject({ recipient: { id: sender }, message: { text: "fixture reply" } });
+      expect(calls[0]?.tag).toBe(tagged ? "HUMAN_AGENT" : undefined);
+    } else {
+      expect(row()).toMatchObject({ state: "with_person", failureReason: "window_closed" });
+      if (hours > 168) expect(row().customerMustWrite).toBe(true);
+    }
+  });
+}
+for (const [code, sub, reason] of [[10, 2534022, "window_closed"], [10, 2018278, "window_closed"],
+  [551, 0, "recipient_unavailable"], [200, 1545041, "recipient_unavailable"], [10, 2534037, "not_thread_owner"],
+  [10, 2018300, "not_thread_owner"], [200, 2534041, "configuration_error"]] as const) {
+  test("Graph error " + code + "/" + sub, async () => {
+    await incoming();
+    respond = () => Response.json({ error: { code, error_subcode: sub, message: body + "fixture-access" } }, { status: 400 });
+    release();
+    release();
+    await port.next();
+    expect(row()).toMatchObject({ state: "with_person", failureReason: reason });
+    expect(kernel.space.eventsOfType("task.routed")).toHaveLength(1);
+    expect(logs.length).toBe(reason === "configuration_error" ? 1 : 0);
+    for (const value of [body, "fixture-access", config.appSecret, config.verifyToken])
+      expect(logs.join(" ")).not.toContain(value);
+  });
+}
+test("UTF-8 byte limit refuses without sending", async () => {
+  await incoming();
+  release("person", "é".repeat(501));
+  await port.next();
+  expect(row()).toMatchObject({ state: "with_person", failureReason: "too_long" });
+  expect(calls).toHaveLength(0);
+});
+test("rate limits back off before retrying and exhausted attempts reach a person", async () => {
+  await incoming();
+  respond = () => Response.json({ error: { code: 613 } }, { status: 400 });
+  release();
+  await port.next();
+  expect(delays).toEqual([1000, 2000]);
+  expect(row()).toMatchObject({ state: "with_person", failureReason: "rate_limited" });
+});
+test("refresh timing, atomic private file and daily redacted failure report", async () => {
+  const path = join(dir, "token");
+  const save = (age: number, remaining: number) => Bun.write(path, JSON.stringify({ token: "fixture-access",
+    issuedAt: clock - age, expiresAt: clock + remaining }));
+  let requests = 0;
+  let fail = false;
+  const fake = async (url: URL) => {
+    requests++;
+    expect(url.searchParams.get("grant_type")).toBe("ig_refresh_token");
+    if (fail) throw new Error(url.href);
+    return Response.json({ access_token: "refreshed", expires_in: 60 * day / 1000 });
+  };
+  const load = () => tokenFile(path, fake as typeof fetch, () => clock, warn);
+  await save(day - 1, day);
+  await (await load()).refresh();
+  await save(day, 10 * day + 1);
+  await (await load()).refresh();
+  expect(requests).toBe(0);
+  await save(day, 10 * day);
+  const tokens = await load();
+  await tokens.refresh();
+  expect(tokens.token()).toBe("refreshed");
+  expect((await stat(path)).mode & 0o777).toBe(0o600);
+  expect(await Bun.file(path).json()).toEqual({ token: "refreshed", issuedAt: clock, expiresAt: clock + 60 * day });
+  fail = true;
+  clock += 51 * day;
+  await tokens.refresh();
+  await tokens.refresh();
+  await (await load()).refresh();
+  clock += day;
+  await tokens.refresh();
+  expect(logs).toHaveLength(2);
+  expect(logs.join(" ")).not.toContain("refreshed");
+  clock += 10 * day;
+  const count = requests;
+  await tokens.refresh();
+  expect(requests).toBe(count);
+});
+
+test("the same external identity and mid on two business accounts open separate conversations", async () => {
+  await incoming();
+  const second = await channel(kernel, operations(kernel), "instagram", async () => ({ status: "accepted" }),
+    warn, "43");
+  await second.inbound({ sender, receivedAt: clock, message: message.mid, text: body });
+  expect(kernel.space.eventsOfType("party.created")).toHaveLength(2);
+  expect(kernel.space.eventsOfType("contact.received")).toHaveLength(2);
+});
+test("a native reply observed during rate-limit backoff prevents another worker attempt", async () => {
+  await incoming();
+  release();
+  let observed: Promise<Response> | undefined;
+  const fake = async () => {
+    calls.push({});
+    return new Response(null, { status: 429 });
+  };
+  const send = graph(config.account, () => "fixture-access", fake, () => clock, async () => {
+    observed = post(envelope({ message: { mid: "native", text: "native", is_echo: true } }, true));
+    await Bun.sleep(5);
+  });
+  port = await channel(kernel, operations(kernel), "instagram", send, warn, config.account);
+  await port.next();
+  expect((await observed)?.status).toBe(200);
+  expect(calls).toHaveLength(1);
+  expect(row().messages.at(-1)).toMatchObject({ text: "native", direction: "out" });
+  expect(row().state).toBe("with_person");
+});
+test("the service reports partial configuration safely and serves signed intake with four files", async () => {
+  const api = operations(kernel);
+  const env: Record<string, string> = {};
+  expect(await instagram(kernel, api, env, warn)).toBeUndefined();
+  expect(logs).toHaveLength(0);
+  for (const [name, value] of Object.entries({ VERIFY_TOKEN: config.verifyToken, APP_SECRET: config.appSecret,
+    ACCOUNT_ID: config.account, ACCESS_TOKEN: JSON.stringify({ token: "fixture-access", issuedAt: Date.now(),
+      expiresAt: Date.now() + 60 * day }) })) {
+    const path = join(dir, name);
+    await Bun.write(path, value);
+    env["SNG_INSTAGRAM_" + name + "_FILE"] = path;
+    if (name === "VERIFY_TOKEN") expect(await instagram(kernel, api, env, warn)).toBeUndefined();
+  }
+  expect(logs).toEqual(["Instagram connector unavailable. Check the four connector files and account ID."]);
+  const service = await instagram(kernel, api, env, warn);
+  try {
+    const payload = envelope({ message });
+    const signature = createHmac("sha256", config.appSecret).update(payload).digest("hex");
+    const res = await service!.handle(new Request("https://fixture.invalid/", { method: "POST", body: payload,
+      headers: { "X-Hub-Signature-256": "sha256=" + signature } }));
+    expect(res.status).toBe(200);
+    expect(row().account).toBe(config.account);
+  } finally { await service?.stop(); }
+});
+
+test("misaddressed accounts warn once and malformed entries preserve valid siblings for replay", async () => {
+  const handler = webhook(config, port, warn);
+  const entry = JSON.parse(envelope({ message })).entry[0];
+  const payload = JSON.stringify({ object: "instagram", entry: [null, { ...entry, id: "43" }, entry] });
+  for (let retry = 0; retry < 2; retry++) {
+    const sig = createHmac("sha256", config.appSecret).update(payload).digest("hex");
+    const res = await handler(new Request("https://fixture.invalid/", { method: "POST", body: payload,
+      headers: { "X-Hub-Signature-256": "sha256=" + sig } }));
+    expect(res.status).toBe(503);
+  }
+  expect(logs).toHaveLength(2);
+  expect(logs.join(" ")).not.toContain(body);
+  expect(kernel.space.eventsOfType("contact.received")).toHaveLength(1);
+});
+
+test("an echo during the Graph request waits for its accepted ID", async () => {
+  await incoming();
+  release();
+  let echo: Promise<Response> | undefined;
+  const fake = async () => {
+    echo = post(envelope({ message: { mid: "early", text: "fixture reply", is_echo: true } }, true));
+    await Bun.sleep(5);
+    return Response.json({ message_id: "early" });
+  };
+  port = await channel(kernel, operations(kernel), "instagram", graph(config.account, () => "fixture-access",
+    fake, () => clock), warn, config.account);
+  await port.next();
+  expect((await echo)?.status).toBe(200);
+  expect(kernel.space.eventsOfType("contact.observed")).toHaveLength(0);
+  expect(kernel.space.eventsOfType("contact.deliveryrecorded").at(-1)?.data).toMatchObject({ status: "echoed" });
+});

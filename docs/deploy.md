@@ -199,3 +199,47 @@ and request id within the provider's 24-hour idempotency window. If that window 
 the owner receives a reconciliation task. Look up the checkout in the provider dashboard before arranging a new
 request. Service warnings contain no provider response bodies, customer URLs or credentials. If intake returns 503,
 restore the connector delegation, intent and API access, then replay the delivery from the provider dashboard.
+
+## Instagram direct messages
+
+Create a Business app in the Meta App Dashboard, add Instagram and select **API setup with Instagram Login**.
+Use the business's own professional account (business or creator). Add it under App Roles, configure the OAuth redirect
+and deauthorization callback, and supply a data-deletion callback or an instructions URL in the dashboard. Describe how
+customers request deletion in the privacy policy. Enable message access for the account. Request
+`instagram_business_basic` and `instagram_business_manage_messages`. Exchange the authorization code server-side for
+a short-lived Instagram User token, then exchange it for a long-lived token with `ig_exchange_token`.
+
+Configure Contact and staff the handover role as described above. Register `instagram` with kind `connector`.
+The person who configured Contact grants exactly `party.create`, `conversation.open`, `contact.receive`,
+`contact.delivery`, `contact.observe` and `contact.update`. Set the following environment variables to absolute
+paths outside the repository, restrict the files to the service account and restart the service.
+
+| Variable | File contents |
+|---|---|
+| SNG_INSTAGRAM_APP_SECRET_FILE | The app secret used to sign webhook deliveries |
+| SNG_INSTAGRAM_VERIFY_TOKEN_FILE | A random verification token matching the callback configuration |
+| SNG_INSTAGRAM_ACCOUNT_ID_FILE | Numeric professional account ID |
+| SNG_INSTAGRAM_ACCESS_TOKEN_FILE | JSON with string `token` and numeric `issuedAt` and `expiresAt` in Unix milliseconds |
+
+Provision the token file with mode 0600 in a private directory writable by the service. The service checks at startup
+and hourly. It refreshes an unexpired token at least 24 hours old with at most ten days remaining and replaces the
+file atomically. On a refresh warning, restore access before expiry. For an expired token, authorize again, replace
+the file and restart. Keep tokens, query strings, headers and message bodies out of service and proxy logs.
+
+Expose GET and POST on `/connectors/instagram/webhook` over public HTTPS. Verify the callback in the dashboard,
+subscribe to messages (including echoes and deletions), message edits, message reactions and seen receipts, and
+subscribe the account via `POST graph.instagram.com/v27.0/<IG_ID>/subscribed_apps` with the corresponding
+`subscribed_fields` (`messages`, `message_edit` where available, `message_reactions`, `messaging_seen`).
+Set the app Live. Monitor webhook failures and subscription status. During an outage staff the Instagram inbox and
+restore the subscription if Meta disables it.
+
+Worker replies use the 24-hour window. Manual replies from 24 hours until seven days carry the Human Agent tag.
+Confirm feature access and tag acceptance on the deployed app. After seven days the customer must write first.
+Click-to-Direct ad extensions are ignored. Staff should review undelivered replies and choose a permitted follow-up.
+
+Two live checks remain **unverified**:
+
+1. With Standard Access, can a customer with no app role exchange messages and trigger webhooks? If access fails,
+   determine which Advanced Access permissions, Business Verification and App Review Meta requires.
+2. Does a reply typed in the Instagram app produce an echo on the configured account? Verify it appears once in the
+   transcript and stops worker replies before enabling automation alongside the native inbox.

@@ -1,3 +1,4 @@
+import { instagram } from "./instagram";
 import { whatsapp } from "./whatsapp";
 import { recurrente } from "./recurrente";
 import { join } from "node:path";
@@ -27,8 +28,10 @@ async function serve(dir: string, args: string[]) {
       const deadline = contactDeadline(app.kernel, app.api, process.env.SNG_CONTACT_INTERVAL_MS);
       const connector = await whatsapp(app.kernel, app.api);
       const payment = await recurrente(app.kernel, app.api);
+      const direct = await instagram(app.kernel, app.api);
       const hooks = new Map<string, (request: Request) => Promise<Response>>();
       if (connector) hooks.set("/connectors/whatsapp/webhook", connector.handle);
+      if (direct) hooks.set("/connectors/instagram/webhook", direct.handle);
       if (payment) hooks.set("/connectors/recurrente/webhook", payment.handle);
       const server = serveHttp(app.api, request => {
         const auth = request.headers.get("Authorization");
@@ -60,7 +63,7 @@ async function serve(dir: string, args: string[]) {
       } finally {
         process.off("SIGTERM", stop);
         process.off("SIGINT", stop);
-        await Promise.all([stopDeadline(), stopGrader(), connector?.stop(), payment?.stop(), server.stop()]);
+        await Promise.all([stopDeadline(), stopGrader(), connector?.stop(), direct?.stop(), payment?.stop(), server.stop()]);
       }
     } finally { app.close(); }
   } finally { lock.close(); }
